@@ -74,8 +74,10 @@ const COPY_QUESTION = 'Should a copied notebook start private, or keep the shari
 
 export class DemoAgents {
   /** @param {{connect: () => Promise<{call: Function, read: Function, close: Function}>, today?: () => Date}} opts */
-  constructor({ connect, today = () => new Date() }) {
+  constructor({ connect, today = () => new Date(), callbackUrl = '' }) {
     this.connect = connect;
+    // Where QA asks the board to send the owner's answer, if anywhere (try mode listens on one).
+    this.callbackUrl = callbackUrl;
     this.today = today;
     this.turn = 0;
     this.ideas = 0;
@@ -446,6 +448,8 @@ export class DemoAgents {
           'Asking the owner about the second one. (demo)',
         ].join('\n'),
         needs_you: COPY_QUESTION,
+        urgency: 'blocking',
+        ...(this.callbackUrl ? { callback_url: this.callbackUrl } : {}),
       }, 'qa');
       await mcp.call('board_work_item', { path: 'lantern/rc-4.2/LAN-230', title: 'Export a notebook to PDF', kind: this.kindFor('lantern/rc-4.2/LAN-230'), record_only: true, summary: 'Dana’s ticket. In the same release, so it’s here for the record. (demo)' });
       // The copy step can't be built until the owner answers, and start work on the ticket says so.

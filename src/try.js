@@ -7,6 +7,7 @@ import { Store } from './store.js';
 import { createBoardServer } from './server.js';
 import { DemoAgents, ROTATION } from './demo-agents.js';
 import { connectMcp } from './mcp-client.js';
+import { createServer } from 'node:http';
 
 const project = 'demo';
 const port = Number(process.env.PORT || 4747);
@@ -23,7 +24,23 @@ server.on('error', (err) => {
 
 server.listen(port, '127.0.0.1', async () => {
   const url = `http://127.0.0.1:${port}`;
-  const agents = new DemoAgents({ connect: () => connectMcp({ url, project }) });
+  // Stands in for an agent's own server: QA's question asks the board to POST
+  // your answer here, and this prints what arrives.
+  const inbox = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      res.end('ok');
+      try {
+        console.log(`${new Date().toLocaleTimeString()}  Callback for QA: ${JSON.parse(body).message}`);
+      } catch {
+        console.log('Callback for QA arrived.');
+      }
+    });
+  });
+  await new Promise((r) => inbox.listen(0, '127.0.0.1', r));
+  const callbackUrl = `http://127.0.0.1:${inbox.address().port}/qa-inbox`;
+  const agents = new DemoAgents({ connect: () => connectMcp({ url, project }), callbackUrl });
   try {
     await agents.seed(async (text, role) => store.humanMessage(project, 'ask', { text, role }), {
       ownerNote: async (text, category) => store.remember(project, { text, category }),

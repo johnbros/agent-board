@@ -63,7 +63,15 @@ The scope model above is what an OAuth setup would carry too, so moving later me
 
 Reorder, pin and unpin, adding items, asks, tells and closing messages all require an `owner` key, on the REST API and anywhere else. The stdio and HTTP MCP servers only expose agent tools, so even an owner key over MCP can't reorder. If you later want to steer from your own Claude chats, that would be separate owner tools behind an owner key.
 
-## Secrets
+## Ask callbacks
+
+An agent that asks the owner something can give a `callback_url`, and the board POSTs the owner's answer there (see [mcp/docs/message-board.md](../mcp/docs/message-board.md)). Since an agent picks the URL, the board is careful about where it sends:
+
+- Only the owner's answer or set-aside sends anything, and only to the URL on that question. Agents can't trigger a send.
+- Hosts are limited by `BOARD_CALLBACK_HOSTS`. Unset, a board listening on loopback allows loopback only, and a board others can reach allows none, because its `localhost` is the server, not the agent's machine. Set it to a comma list of host names (`*.example.com` for subdomains) or `none`. The host is checked when the agent posts and again when the board sends.
+- Plain http or https, no user name or password in the URL, no redirects followed, 5 seconds a try, four tries.
+- The board sends no credentials. The body holds the question and the answer, so point callbacks only at things you'd show the answer to.
+
 
 - **Making keys:** `node bin/board-token.js add john --owner` (or `add my-agents --agent --projects work`) prints a key once and stores its hash. Run one `board-token` command at a time; two at once can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names and scopes, never secrets. The file is written with mode 600.
 - **Where agents keep them:** in the cloud environment's secret settings, as an environment variable such as `BOARD_TOKEN`. Never in a repo; `.mcp.json` can refer to `${BOARD_TOKEN}`.
@@ -97,6 +105,7 @@ Reorder, pin and unpin, adding items, asks, tells and closing messages all requi
    | `BOARD_DB`, `BOARD_OWNER` | where the database lives; your name on the page |
    | `BOARD_RATE_LIMIT` | requests per minute per token, default 600 |
    | `BOARD_TOKEN` | optional: the old single owner token. Leave it unset once you have a tokens file. |
+   | `BOARD_CALLBACK_HOSTS` | hosts an ask's callback may reach, comma separated. Unset on a hosted board means none. |
 
 4. **HTTPS in front.** Caddy is two lines and gets the certificate itself:
    ```

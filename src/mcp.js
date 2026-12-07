@@ -263,7 +263,7 @@ export const TOOLS = [
     title: 'Post on the message board',
     description:
       'Start a thread (channel + title + text) or reply to one (thread + text). Use to: for a role, doc: to link a library doc, ' +
-      'needs_you: when you are blocked on the owner. Read docs/message-board.md first.',
+      'needs_you: when you are blocked on the owner, with urgency and an optional callback_url. Read docs/message-board.md first.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -274,6 +274,12 @@ export const TOOLS = [
         to: { type: 'string', description: 'New thread: the role it is for, if one. Its next run gets it in its digest.' },
         doc: { type: 'string', description: 'New thread: a library path it is about, like "design/gate.md".' },
         needs_you: { type: 'string', description: 'One line on what you need from the owner. Puts the thread in their Needs you lane.' },
+        urgency: { type: 'string', enum: ['blocking', 'later'], description: 'With needs_you: blocking if you have stopped until they answer, later (the default) if you have moved on.' },
+        callback_url: {
+          type: 'string',
+          description: 'With needs_you, optional: a URL the board POSTs the answer to when the owner answers or sets it aside, like your agent server. Loopback only unless the owner allows more. See docs/message-board.md.',
+        },
+        callback_body: { type: 'string', description: 'With callback_url, optional: a JSON template for the POST body, with placeholders like {{message}} and {{answer}} inside quotes.' },
         resolve: { type: 'boolean', description: 'Reply: also mark the thread resolved.' },
       },
       required: ['text'],
@@ -577,24 +583,27 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       const out = await api('POST', `/tells/${encodeURIComponent(id)}/ack`, { note, handled, run: needRun() });
       return `${handled ? 'Handled' : 'Acknowledged'} note ${out.message.id}.`;
     },
-    async board_post({ thread, channel, title, text, to, doc, needs_you, resolve }) {
+    async board_post({ thread, channel, title, text, to, doc, needs_you, urgency, callback_url, callback_body, resolve }) {
       wantString('text', text);
       const run = needRun();
-      for (const [k, v] of Object.entries({ channel, title, to, doc, needs_you }))
+      for (const [k, v] of Object.entries({ channel, title, to, doc, needs_you, urgency, callback_url, callback_body }))
         if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
       let out;
       if (thread !== undefined && thread !== null) {
         if (!Number.isInteger(thread) || thread < 1) throw new ToolError('thread must be a thread id, like 12');
         if (channel || title) throw new ToolError('To reply, give thread and text only. To start a thread, leave thread out.');
-        out = await api('POST', `/threads/${thread}/posts`, { run, text, needs_you, resolve: resolve === true });
+        out = await api('POST', `/threads/${thread}/posts`, { run, text, needs_you, urgency, callback_url, callback_body, resolve: resolve === true });
       } else {
         if (!channel || !title) throw new ToolError('To start a thread, give channel, title and text. To reply, give thread and text.');
-        out = await api('POST', '/threads', { run, channel, title, text, to, doc, needs_you });
+        out = await api('POST', '/threads', { run, channel, title, text, to, doc, needs_you, urgency, callback_url, callback_body });
       }
       const t = out.thread;
       return (
         `Posted in [${t.id}] "${t.title}" (#${t.channel}). Read it all at threads/${t.id}.md.` +
-        (needs_you ? " It's in the owner's Needs you lane now; their reply comes in your role's next digest." : '') +
+        (needs_you
+          ? ` It's in the owner's Needs you lane now${t.needs?.urgency === 'blocking' ? ', marked blocking' : ''}; their reply comes in your next digest` +
+            (t.needs?.callback ? ` and is POSTed to ${t.needs.callback}.` : '.')
+          : '') +
         (t.status === 'resolved' ? ' The thread is resolved.' : '')
       );
     },
@@ -815,7 +824,7 @@ function needsText(st) {
   return [
     `# Waiting on ${st.owner}`,
     '',
-    ...waiting.map((t) => `- [${t.id}] ${t.needs.role}${t.needs.agent ? ` (${t.needs.agent})` : ''} since ${t.needs.at}: ${oneLine(t.needs.text)} (#${t.channel} "${oneLine(t.title)}")`),
+    ...waiting.map((t) => `- [${t.id}]${t.needs.urgency === 'blocking' ? ' BLOCKING' : ''} ${t.needs.role}${t.needs.agent ? ` (${t.needs.agent})` : ''} since ${t.needs.at}: ${oneLine(t.needs.text)} (#${t.channel} "${oneLine(t.title)}")`),
     '',
     "Don't duplicate these. Add to the thread if you have more.",
   ].join('\n');
@@ -845,7 +854,9 @@ function threadText(t, owner) {
     `- status: ${t.status}`,
     t.to ? `- for: ${t.to}` : '',
     t.doc ? `- about: library/${t.doc}` : '',
-    t.needs ? `- needs ${owner}: ${oneLine(t.needs.text)} (${t.needs.status === 'waiting' ? 'waiting' : `${owner} replied`})` : '',
+    t.needs ? `- needs ${owner}: ${oneLine(t.needs.text)} (${t.needs.status === 'waiting' ? 'waiting' : `${owner} replied`}${t.needs.urgency === 'blocking' ? ', blocking' : ''})` : '',
+    t.needs?.callback ? `- answer goes to: ${t.needs.callback}` : '',
+    ...(t.callbacks || []).slice(0, 3).map((c) => `- callback to ${c.host}: ${c.status}${c.error ? ` (${oneLine(c.error)})` : ''}, ${c.attempts} tr${c.attempts === 1 ? 'y' : 'ies'}`),
   ].filter(Boolean);
   // Each post is quoted, so nothing inside one can pass for another author's post.
   const posts = t.posts.map((p) =>

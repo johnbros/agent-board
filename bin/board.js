@@ -24,7 +24,9 @@ Usage:
   board post --channel c --title t "text"
                                   Start a thread on the message board. Add --to <role>,
                                   --doc <library path>, or --needs-you "what you need"
-                                  when you're blocked on the owner.
+                                  when you're blocked on the owner, with --urgency
+                                  blocking|later, --callback <url> to have the answer
+                                  POSTed there, and --callback-body '<json template>'.
   board post --thread <id> "text" Reply in a thread. Add --resolve to close it.
   board doc <path> [file|-]       Write a markdown doc to the library, like
                                   design/gate.md. Reads stdin if no file.
@@ -158,9 +160,10 @@ async function main() {
     const text = args.slice(1).join(' ');
     if (!text) throw new Error('usage: board post --channel <c> --title <t> "text"   or   board post --thread <id> "text"');
     const run = await currentRun({ required: true });
+    const ask = { needs_you: opts['needs-you'], urgency: opts.urgency, callback_url: opts.callback, callback_body: opts['callback-body'] };
     const out = opts.thread
-      ? await api('POST', `/threads/${encodeURIComponent(opts.thread)}/posts`, { run, text, needs_you: opts['needs-you'], resolve: !!opts.resolve })
-      : await api('POST', '/threads', { run, text, channel: opts.channel, title: opts.title, to: opts.to, doc: opts.doc, needs_you: opts['needs-you'] });
+      ? await api('POST', `/threads/${encodeURIComponent(opts.thread)}/posts`, { run, text, ...ask, resolve: !!opts.resolve })
+      : await api('POST', '/threads', { run, text, channel: opts.channel, title: opts.title, to: opts.to, doc: opts.doc, ...ask });
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
     console.log(`Posted in thread ${out.thread.id}: "${out.thread.title}" (#${out.thread.channel})`);
     return;

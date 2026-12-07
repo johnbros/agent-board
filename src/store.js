@@ -5,6 +5,7 @@ import { digestText } from './digest.js';
 import { THREAD_SCHEMA, threadMethods } from './threads.js';
 import { MEMORY_SCHEMA, memoryMethods } from './memory.js';
 import { DECLARED_SCHEMA, declaredMethods } from './declared.js';
+import { CALLBACK_SCHEMA, callbackMethods, LOOPBACK_HOSTS } from './callbacks.js';
 
 export { digestText };
 
@@ -142,7 +143,7 @@ const roleOf = (v, what = 'role') => checkName(v, what).toLowerCase();
 export class Store {
   /**
    * @param {string} path  SQLite file path, or ':memory:'
-   * @param {{owner?: string, now?: () => Date}} [opts]
+   * @param {{owner?: string, now?: () => Date, callbackHosts?: string[]}} [opts]
    */
   constructor(path, opts = {}) {
     this.db = new DatabaseSync(path);
@@ -151,13 +152,19 @@ export class Store {
     this.db.exec(THREAD_SCHEMA);
     this.db.exec(MEMORY_SCHEMA);
     this.db.exec(DECLARED_SCHEMA);
+    this.db.exec(CALLBACK_SCHEMA);
     this.addColumn('work_nodes', 'fields', "TEXT NOT NULL DEFAULT '{}'");
     // Columns added after a database may already exist.
     this.addColumn('runs', 'agent', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('runs', 'seen_post_id', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumn('audit', 'role', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('audit', 'agent', "TEXT NOT NULL DEFAULT ''");
+    this.addColumn('threads', 'needs_urgency', "TEXT NOT NULL DEFAULT ''");
+    this.addColumn('threads', 'callback_url', "TEXT NOT NULL DEFAULT ''");
+    this.addColumn('threads', 'callback_body', "TEXT NOT NULL DEFAULT ''");
     this.owner = opts.owner || 'Owner';
+    // Hosts an ask's callback may go to (see callbacks.js). Loopback unless told otherwise.
+    this.callbackHosts = opts.callbackHosts ?? [...LOOPBACK_HOSTS];
     this.now = opts.now || (() => new Date());
     this.listeners = new Set();
     this.rebuildSearch();
@@ -846,4 +853,4 @@ function publicRun(r) {
   };
 }
 
-Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods);
+Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods, callbackMethods);

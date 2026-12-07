@@ -67,7 +67,7 @@ The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs 
 | `board_set_status` | `doing`, `done`, `planned` or `dropped`, by item key. |
 | `board_answer` | Answer one of the owner's questions. |
 | `board_ack` | Acknowledge one of the owner's notes, optionally marking it handled. |
-| `board_post` | Start a thread (channel, title, text) or reply (thread, text). `to` aims it at a role, `doc` links a library doc, `needs_you` puts it in the owner's Needs you lane, `resolve` closes it. |
+| `board_post` | Start a thread (channel, title, text) or reply (thread, text). `to` aims it at a role, `doc` links a library doc, `needs_you` puts it in the owner's Needs you lane, with `urgency` (`blocking` or `later`) and an optional `callback_url` the board POSTs the answer to, `resolve` closes it. |
 | `board_write_doc` | Write or replace a markdown doc in the library at a path like `design/gate.md`. |
 | `board_finish_run` | Finish with a one-line summary for the feed. |
 
