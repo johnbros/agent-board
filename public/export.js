@@ -9,9 +9,10 @@ const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 const STYLE = `
-:root { color-scheme: light dark; --fg: #1d1f23; --muted: #5d6470; --line: #e3e5e9; --code: #f3f4f6; --link: #2f5fd0; }
-@media (prefers-color-scheme: dark) { :root { --fg: #e6e8eb; --muted: #9aa1ac; --line: #30343b; --code: #23262c; --link: #8fb0ff; } }
-body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: Canvas; }
+:root { color-scheme: light dark; --bg: #fffcf6; --fg: #1f1c17; --muted: #655d50; --line: #e0d8c7; --code: #f3efe6; --link: #0b6b66; }
+@media (prefers-color-scheme: dark) { :root { --bg: #16140f; --fg: #efe9dc; --muted: #aba291; --line: #343026; --code: #201d17; --link: #5fcbbf; } }
+body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+header h1, h2, h3 { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Charter, Georgia, serif; }
 main { max-width: 760px; margin: 0 auto; padding: 40px 20px 60px; }
 header { border-bottom: 1px solid var(--line); margin-bottom: 24px; padding-bottom: 12px; }
 header h1 { margin: 0 0 6px; font-size: 1.8em; line-height: 1.25; }

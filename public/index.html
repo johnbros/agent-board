@@ -5,14 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>agent-board</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <div class="app">
     <nav class="rail" aria-label="Board">
-      <div class="brand">
-        <span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        <span class="brand-name">agent-board</span>
+      <div class="brand" role="img" aria-label="agent-board">
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+          <rect class="frame" width="24" height="24" rx="6"/>
+          <rect class="card" x="4" y="5" width="4.5" height="5" rx="1"/><rect class="card" x="4" y="11.5" width="4.5" height="4" rx="1"/>
+          <rect class="card" x="9.75" y="5" width="4.5" height="7" rx="1"/>
+          <rect class="card" x="15.5" y="5" width="4.5" height="4" rx="1"/><rect class="card" x="15.5" y="10.5" width="4.5" height="4" rx="1"/>
+          <circle class="pin" cx="12" cy="17.6" r="2.4"/>
+        </svg>
+        <span class="brand-name" aria-hidden="true">agent<span class="pin-dot"></span>board</span>
       </div>
       <label class="project">
         <span class="sr">Board</span>

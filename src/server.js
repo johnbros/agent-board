@@ -17,6 +17,9 @@ const STATIC = {
   '/md.js': ['md.js', 'text/javascript; charset=utf-8'],
   '/export.js': ['export.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+  // Fraunces (SIL Open Font License, public/fonts/OFL.txt), Latin, for headings and the wordmark.
+  '/fonts/fraunces.woff2': ['fonts/fraunces.woff2', 'font/woff2'],
 };
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_BODY = 1_000_000;
