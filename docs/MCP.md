@@ -1,0 +1,113 @@
+# The board over MCP
+
+Status: first version built, December 7, 2026. `bin/board-mcp.js` is a stdio MCP server over the same HTTP API the `board` CLI uses.
+
+## The pattern, from the sources
+
+The idea going around: don't describe a tool to an agent with a long list of tool schemas up front. Lay it out like a small filesystem the agent can browse, with the documentation as files in that tree, so the agent reads only what it needs, when it needs it. Here's what the primary sources actually say.
+
+- **OpenAI, [mcpfs](https://github.com/openai/mcpfs)** (open-sourced December 1, 2026, Apache-2.0). A Rust tool that mounts any MCP server as a read-only filesystem on Linux (FUSE, or virtio-fs for VMs). Tools become executable Bash scripts under `tools/` whose comments and `--help` hold the description and schemas; resources become files under `resources/`; skills become `skills/<name>/SKILL.md`; a `search` file greps names and descriptions. Writes happen only by running a tool script. The README calls it "a developer demo, not production ready". I found no separate OpenAI blog post; the README is the source, and the rest is people posting about it.
+- **Anthropic, [Code execution with MCP](https://www.anthropic.com/engineering/code-execution-with-mcp)** (November 4, 2025). Present MCP tools as code files in a tree (`servers/<server>/<tool>.ts`). The agent lists the folder and reads only the tool files it needs, which the post calls progressive disclosure; its example drops from 150,000 to 2,000 tokens. It also suggests a `search_tools` tool and saving working code with a `SKILL.md` next to it.
+- **Anthropic, [Seeing like an agent](https://claude.com/blog/seeing-like-an-agent)** (April 10, 2026). How Claude Code's own tools are designed: few tools ("the bar to add a new tool is high"), let the agent find context by searching rather than stuffing it into the prompt, and Agent Skills as the formal version of progressive disclosure.
+- **MCP's [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)** (SEP-2640, final). A server can ship `SKILL.md` and supporting files as `skill://` resources. Client support is thin so far: the [support matrix](https://modelcontextprotocol.io/extensions/client-matrix) lists ChatGPT and a few tools as partial, and doesn't list Claude Code.
+- **Cloudflare, [Code Mode](https://blog.cloudflare.com/code-mode-mcp/)** (February 20, 2026). The same instinct for a big API: two tools, `search` and `execute`, about 1,000 tokens for 2,500 endpoints.
+
+How this differs from the version in John's head: both companies did write about it, but not the same thing. OpenAI shipped a tool (mcpfs) that turns any existing MCP server into files on the agent's side; Anthropic wrote the pattern (tools as files, docs found by browsing) a year ago and has since folded it into Skills. Neither says "build your custom tool as a filesystem MCP" in those words. The practical lesson for a custom tool is the same from all of them:
+
+1. Put the documentation in files the agent can browse, starting from one short README, instead of in tool descriptions or in every prompt.
+2. Keep the tool list short and each description to a line or two that points at the docs.
+3. Reads are files; writes are a few explicit verbs.
+
+A plain MCP server built that way also mounts cleanly under mcpfs, so agents with only a shell get the same tree.
+
+## What the board looks like over MCP
+
+### Files (read only, free)
+
+Every file is available two ways: as an MCP resource at `board://<path>`, and through the `board_read` tool, for clients that show tools to the model but not resources.
+
+| Path | What it is |
+| --- | --- |
+| `README.md` | Start here: the run loop and the rules that matter. |
+| `run.md` | This session's run: id and role, or how to start one. |
+| `plan.md`, `plan.json` | The ranked plan, top first, with pins and who's on what. |
+| `inbox/<role>.md` | Open questions and notes for a role. |
+| `messages/<id>.md` | One question or note: text, answer, acknowledgements, receipts. |
+| `runs.md` | The latest run of each role and its summary. |
+| `feed.md` | Recent activity, with receipts. |
+| `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md` | The detail, read when the run needs it. |
+
+The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs use the board is an edit there, not in every Cards prompt.
+
+`board_read` on a folder (or an empty path) lists it like `ls`, with a line on what each entry is.
+
+### Tools (write)
+
+| Tool | What it does |
+| --- | --- |
+| `board_read` | Read a file or list a folder. |
+| `board_start_run` | Start a run for a role. Returns the digest and records the owner's receipts. |
+| `board_post_plan` | Post the ranked plan. Returns notes (pinned items you ranked elsewhere) and the plan as it stands. |
+| `board_set_status` | `doing`, `done`, `planned` or `dropped`, by item key. |
+| `board_answer` | Answer one of the owner's questions. |
+| `board_ack` | Acknowledge one of the owner's notes, optionally marking it handled. |
+| `board_finish_run` | Finish with a one-line summary for the feed. |
+
+The server's `instructions` (sent at connect) say one thing: read `README.md` first.
+
+### Choices, and why
+
+- **Reads are files, writes are tools.** A write needs an answer back (the merge notes, an error the agent can fix), which a file write can't give. mcpfs is read-only for the same reason.
+- **Reading never counts as a receipt.** Only `board_start_run` marks the owner's changes as read, so an agent peeking at `inbox/planning.md` doesn't tell the owner it acted on anything.
+- **One run per MCP connection.** Claude Code starts one stdio process per session, so the server remembers the run after `board_start_run` and the write tools need no run id. A second start in the same session is refused until the first finishes. `BOARD_RUN` lets a session adopt a run started some other way.
+- **Seven tools, short descriptions.** Each description is under 300 characters (a test checks it) and points at a doc instead of explaining the rules itself.
+- **Zero dependencies.** The JSON-RPC is hand-written, like the rest of the repo. It speaks the `initialize` handshake (protocol versions 2024-11-05 through 2025-11-25). A client on the newer stateless protocol probes with `server/discover` first, gets "method not found", and falls back, which is what [the spec asks](https://modelcontextprotocol.io/specification/draft/basic/transports/stdio) of such clients. If keeping up with the spec gets expensive, the official SDK is a drop-in change.
+- **Not a Skill yet.** `README.md` already reads like a `SKILL.md`. Once Claude Code supports the Skills extension, the server can also serve it as `skill://agent-board/SKILL.md`. Until then, resources plus `board_read` reach every client.
+
+## How it relates to the CLI
+
+Both are thin clients over the same HTTP API, and they share `src/client.js`. Nothing about the board changed; a run can use either, or start with the CLI and continue over MCP with `BOARD_RUN`.
+
+What MCP changes is the prompt. With the CLI, each Cards prompt file carries the board instructions. With MCP, a prompt says "Use the board MCP server; read its README first", and the instructions live here, versioned with the board.
+
+The CLI stays: it's the simplest thing for shell scripts and curl, and it's what an mcpfs mount would give a shell-only agent anyway.
+
+## Connecting a run
+
+**Claude Code on the same machine as the board** (or anywhere that can reach it):
+
+```sh
+claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=cards -e BOARD_TOKEN=... -- node /path/to/agent-board/bin/board-mcp.js
+```
+
+Add `-s user` (before the `--`) to have it in every project. Or commit a `.mcp.json` next to the prompts:
+
+```json
+{
+  "mcpServers": {
+    "board": {
+      "command": "node",
+      "args": ["/opt/agent-board/bin/board-mcp.js"],
+      "env": { "BOARD_URL": "https://board.example.com", "BOARD_PROJECT": "cards", "BOARD_TOKEN": "${BOARD_TOKEN}" }
+    }
+  }
+}
+```
+
+**Runs on John's machine or server.** The stdio server runs next to Claude Code and talks to the board at a LAN or Tailscale address. Nothing to host publicly. This works today.
+
+**Cloud runs.** A cloud run can only start a stdio server that exists inside its environment, so it would need this repo checked out there, plus a public HTTPS address for the board. The cleaner path is the next step below: serve MCP over HTTP from the board itself, so a cloud run connects with a URL and a token (`claude mcp add --transport http board https://board.example.com/mcp --header "Authorization: Bearer ..."`) and runs nothing extra. Not built yet, because it only matters once the board is hosted.
+
+**Shell-only agents** can mount the server with mcpfs on Linux and use `cat resources/board/README.md` and `tools/board_start_run --role dev`. That should work because the server is standard MCP, but it's untested here.
+
+## Next steps
+
+1. Streamable HTTP at `/mcp` on the board server, sharing the same handlers, for cloud runs.
+2. Per-run or per-role tokens, so an agent's token can only act as its role.
+3. Serve `README.md` as a Skill once Claude Code supports the extension.
+
+## Open questions for John
+
+1. **Where do the Cards runs execute?** On your machine, the stdio server is enough and nothing needs public hosting. Cloud runs need the board on a public HTTPS address and the `/mcp` endpoint above. This is the same question as in DESIGN.md, and it decides what gets built next.
+2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That needs a separate owner token so an agent can't make your moves. Built today: agent tools only.
+3. **One token per role?** Today any token holder can act as any role. Per-role tokens are cheap and stop a dev run from posting the plan. I'd do it when the board is hosted.

@@ -1,0 +1,530 @@
+// The board as an MCP server: a small tree of files to read, and a handful of
+// tools that write. See docs/MCP.md for why it's shaped this way.
+//
+// Files are either agent-facing docs from mcp/ (read straight from disk) or
+// views of the board rendered from GET /state. Reading never changes the board;
+// only the board_* write tools do, through the same HTTP API the CLI uses.
+
+import { readFile, readdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+import { digestText, planLines } from './digest.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const DOCS_DIR = join(here, '..', 'mcp');
+export const VERSION = '0.1.0';
+// Newest first. We speak the initialize-handshake versions; a client that
+// probes with server/discover gets "method not found" and falls back.
+export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const SCHEME = 'board://';
+
+export const INSTRUCTIONS =
+  'The agent board is where the owner steers scheduled agent runs. Before anything else, read README.md ' +
+  '(board_read with path "README.md", or the resource board://README.md). It explains the run loop: ' +
+  'board_start_run, answer and acknowledge, do your work, board_finish_run.';
+
+const STATUSES = ['planned', 'doing', 'done', 'dropped'];
+
+export const TOOLS = [
+  {
+    name: 'board_read',
+    title: 'Read the board',
+    description:
+      'Read a file on the board, or list a folder. Start with README.md. Paths: README.md, run.md, plan.md, ' +
+      'inbox/<role>.md, messages/<id>.md, docs/... An empty path lists the top folder. Reading changes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'A file or folder, like "plan.md" or "inbox". Empty for the top.' } },
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_start_run',
+    title: 'Start a run',
+    description:
+      "Start your run for a role and get your digest: the owner's questions and notes for you, their plan changes " +
+      'since your role last ran, and the plan. Call this first; it records the owner\'s read receipt. See README.md.',
+    inputSchema: {
+      type: 'object',
+      properties: { role: { type: 'string', description: 'planning, dev, qa, language, retro, ...' } },
+      required: ['role'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'board_post_plan',
+    title: 'Post the ranked plan',
+    description:
+      "Post your ranked plan, top first: the next 10-15 items. Items match by key; the owner's pins keep their " +
+      'place. Read docs/plan-format.md and docs/ordering.md first.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string' },
+              title: { type: 'string' },
+              role: { type: 'string' },
+              link: { type: 'string' },
+              detail: { type: 'string' },
+            },
+            required: ['key', 'title'],
+          },
+        },
+      },
+      required: ['items'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_set_status',
+    title: 'Mark progress on an item',
+    description: 'Set a plan item\'s status by key: "doing" when you pick it up, "done" when it\'s finished, "planned" to reopen, "dropped" to drop.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string' },
+        status: { type: 'string', enum: STATUSES },
+        note: { type: 'string', description: 'Optional one line for the feed.' },
+      },
+      required: ['key', 'status'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_answer',
+    title: "Answer the owner's question",
+    description: "Answer one of the owner's questions from your digest, by its id. The owner sees the answer under their question.",
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'integer' }, text: { type: 'string' } },
+      required: ['id', 'text'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'board_ack',
+    title: "Acknowledge the owner's note",
+    description:
+      "Acknowledge one of the owner's notes from your digest, by its id, with what you did about it. " +
+      'Set handled to true only when it no longer needs repeating to any role.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'integer' }, note: { type: 'string' }, handled: { type: 'boolean' } },
+      required: ['id'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'board_finish_run',
+    title: 'Finish the run',
+    description: 'Finish your run with a one-line summary of what you did. That line is what the owner reads in the feed.',
+    inputSchema: {
+      type: 'object',
+      properties: { summary: { type: 'string' } },
+      required: ['summary'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+  },
+];
+
+class ToolError extends Error {}
+class NotFound extends Error {}
+
+/**
+ * The protocol side, independent of transport.
+ * @param {{api: Function, run?: string, docsDir?: string}} opts
+ */
+export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
+  // One MCP process serves one agent session, so it remembers that session's run.
+  let current = run ? { id: run, role: '' } : null;
+
+  // ---- files ---------------------------------------------------------------
+
+  async function docFiles() {
+    const out = [];
+    async function walk(dir, prefix) {
+      for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        if (e.name.startsWith('.')) continue;
+        if (e.isDirectory()) await walk(join(dir, e.name), `${prefix}${e.name}/`);
+        else if (e.name.endsWith('.md')) out.push(`${prefix}${e.name}`);
+      }
+    }
+    await walk(docsDir, '');
+    return out.sort();
+  }
+
+  async function readDoc(path) {
+    const docs = await docFiles();
+    if (!docs.includes(path)) return null;
+    return readFile(join(docsDir, ...path.split('/')), 'utf8');
+  }
+
+  const state = () => api('GET', '/state');
+
+  /** Every file, with a one-line description: [path, description]. */
+  async function files() {
+    const s = await state();
+    const docs = (await docFiles()).map((p) => [p, docDescription(p)]);
+    return [
+      ...docs.filter(([p]) => p === 'README.md'),
+      ['run.md', 'Your run: its id and role, or how to start one.'],
+      ['plan.md', 'The ranked plan, top first.'],
+      ['plan.json', 'The ranked plan as JSON.'],
+      ['runs.md', 'The latest run of each role.'],
+      ['feed.md', 'Recent activity, with receipts.'],
+      ...s.roles.map((r) => [`inbox/${encodeURIComponent(r)}.md`, `Open questions and notes for ${r}.`]),
+      ...s.messages.map((m) => [`messages/${m.id}.md`, `${m.kind === 'ask' ? 'Question' : 'Note'} ${m.id} (${m.status}): ${short(m.text, 60)}`]),
+      ...docs.filter(([p]) => p !== 'README.md'),
+    ];
+  }
+
+  async function readPath(raw) {
+    const path = normalize(raw);
+    const doc = await readDoc(path);
+    if (doc !== null) return { text: doc, mimeType: 'text/markdown' };
+    const s = () => state();
+    let x;
+    if (path === 'run.md') return md(runText(current));
+    if (path === 'plan.md') {
+      const st = await s();
+      return md(['# Plan (top first)', '', ...planLines(st.plan, st.owner)].join('\n'));
+    }
+    if (path === 'plan.json') return { text: JSON.stringify((await s()).plan, null, 2), mimeType: 'application/json' };
+    if (path === 'runs.md') return md(runsText(await s()));
+    if (path === 'feed.md') return md(feedText(await s()));
+    if ((x = path.match(/^inbox\/([^/]+)\.md$/))) return md(inboxText(await s(), decode(x[1]).toLowerCase()));
+    if ((x = path.match(/^messages\/(\d+)\.md$/))) {
+      const st = await s();
+      const m = st.messages.find((m) => m.id === Number(x[1]));
+      if (!m) throw new NotFound(`No question or note ${x[1]} among the recent ones`);
+      return md(messageText(m, st.owner));
+    }
+    throw new NotFound(`No file "${path}". Try board_read with an empty path to list what's here.`);
+  }
+
+  /** A folder listing like `ls`, with what each entry is. */
+  async function listPath(raw) {
+    const dir = normalize(raw).replace(/\/$/, '');
+    const all = await files();
+    const prefix = dir ? `${dir}/` : '';
+    const seen = new Map();
+    for (const [p, d] of all) {
+      if (!p.startsWith(prefix)) continue;
+      const rest = p.slice(prefix.length);
+      const slash = rest.indexOf('/');
+      if (slash === -1) seen.set(rest, d);
+      else if (!seen.has(`${rest.slice(0, slash)}/`)) seen.set(`${rest.slice(0, slash)}/`, folderDescription(rest.slice(0, slash)));
+    }
+    if (!seen.size) return null;
+    return [`# ${dir || 'board'}/`, '', ...[...seen].map(([n, d]) => `- ${n}  ${d}`)].join('\n');
+  }
+
+  // ---- tools ---------------------------------------------------------------
+
+  function needRun() {
+    if (!current) throw new ToolError('No run yet. Call board_start_run with your role first.');
+    return current.id;
+  }
+
+  const handlers = {
+    async board_read({ path = '' }) {
+      if (typeof path !== 'string') throw new ToolError('path must be a string');
+      if (/\.(md|json)$/.test(path)) return (await readPath(path)).text;
+      const listing = await listPath(path);
+      if (listing !== null) return listing;
+      return (await readPath(path)).text;
+    },
+    async board_start_run({ role }) {
+      wantString('role', role);
+      if (current && !current.finished)
+        throw new ToolError(`Run ${current.id}${current.role ? ` (${current.role})` : ''} is still open. Finish it with board_finish_run first.`);
+      const out = await api('POST', '/runs', { role });
+      current = { id: out.run.id, role: out.run.role, startedAt: out.run.startedAt };
+      return digestText({ ...out, owner: out.owner || 'the owner', role: out.run.role, via: 'mcp' });
+    },
+    async board_post_plan({ items }) {
+      if (!Array.isArray(items)) throw new ToolError('items must be an array of {key, title, ...}');
+      const out = await api('PUT', '/plan', { run: needRun(), items });
+      const owner = (await state()).owner;
+      return [...out.notes.map((n) => `Note: ${n}`), ...(out.notes.length ? [''] : []), '# Plan now', ...planLines(out.plan, owner)].join('\n');
+    },
+    async board_set_status({ key, status, note }) {
+      wantString('key', key);
+      if (!STATUSES.includes(status)) throw new ToolError(`status must be one of ${STATUSES.join(', ')}`);
+      const out = await api('POST', `/items/by-key/${encodeURIComponent(key)}/status`, { status, note, run: needRun() });
+      return `${out.item.title} [${out.item.key}]: ${out.item.status}`;
+    },
+    async board_answer({ id, text }) {
+      wantId(id);
+      wantString('text', text);
+      const out = await api('POST', `/asks/${encodeURIComponent(id)}/answer`, { text, run: needRun() });
+      return `Answered question ${out.message.id}. The owner sees it under their question.`;
+    },
+    async board_ack({ id, note, handled = false }) {
+      handled = handled === true;
+      wantId(id);
+      const out = await api('POST', `/tells/${encodeURIComponent(id)}/ack`, { note, handled, run: needRun() });
+      return `${handled ? 'Handled' : 'Acknowledged'} note ${out.message.id}.`;
+    },
+    async board_finish_run({ summary = '' }) {
+      const id = needRun();
+      try {
+        const out = await api('POST', `/runs/${encodeURIComponent(id)}/finish`, { summary });
+        current = { ...current, finished: true };
+        return `Finished ${out.run.role} run ${out.run.id}.`;
+      } catch (err) {
+        if (!String(err.message).startsWith('409')) throw err;
+        current = { ...current, finished: true };
+        return `Run ${id} was already finished, so there was nothing to do.`;
+      }
+    },
+  };
+
+  // ---- JSON-RPC ------------------------------------------------------------
+
+  async function dispatch(method, params) {
+    params ??= {};
+    if (typeof params !== 'object') throw rpcError(-32602, 'params must be an object');
+    switch (method) {
+      case 'initialize': {
+        const asked = params.protocolVersion;
+        return {
+          protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
+          capabilities: { tools: { listChanged: false }, resources: { listChanged: false, subscribe: false } },
+          serverInfo: { name: 'agent-board', title: 'Agent board', version: VERSION },
+          instructions: INSTRUCTIONS,
+        };
+      }
+      case 'ping':
+        return {};
+      case 'tools/list':
+        return { tools: TOOLS };
+      case 'tools/call': {
+        const fn = Object.hasOwn(handlers, params.name) ? handlers[params.name] : null;
+        if (!fn) throw rpcError(-32602, `Unknown tool: ${params.name}`);
+        try {
+          const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+          const text = await fn(args);
+          return { content: [{ type: 'text', text }] };
+        } catch (err) {
+          // Board errors go back to the model as a tool result it can read and act on.
+          return { content: [{ type: 'text', text: err.message }], isError: true };
+        }
+      }
+      case 'resources/list':
+        return {
+          resources: (await files()).map(([p, d]) => ({
+            uri: SCHEME + p,
+            name: p,
+            description: d,
+            mimeType: p.endsWith('.json') ? 'application/json' : 'text/markdown',
+          })),
+        };
+      case 'resources/templates/list':
+        return {
+          resourceTemplates: [
+            { uriTemplate: `${SCHEME}inbox/{role}.md`, name: 'inbox', description: 'Open questions and notes for a role.', mimeType: 'text/markdown' },
+            { uriTemplate: `${SCHEME}messages/{id}.md`, name: 'message', description: 'One question or note with its answer and receipts.', mimeType: 'text/markdown' },
+          ],
+        };
+      case 'resources/read': {
+        const uri = String(params.uri || '');
+        if (!uri.startsWith(SCHEME)) throw rpcError(-32002, `Resource not found: ${uri}`);
+        try {
+          const { text, mimeType } = await readPath(uri.slice(SCHEME.length));
+          return { contents: [{ uri, mimeType, text }] };
+        } catch (err) {
+          if (err instanceof NotFound) throw rpcError(-32002, err.message);
+          throw rpcError(-32603, err.message);
+        }
+      }
+      default:
+        throw rpcError(-32601, `Method not found: ${method}`);
+    }
+  }
+
+  /** Handle one parsed JSON-RPC message. Resolves to the response, or null for notifications. */
+  async function handle(msg) {
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+      if (msg && typeof msg === 'object' && !('method' in msg) && ('result' in msg || 'error' in msg)) return null; // a response; we send no requests
+      return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'Invalid request' } };
+    }
+    const isNotification = !('id' in msg);
+    try {
+      const result = await dispatch(msg.method, msg.params);
+      return isNotification ? null : { jsonrpc: '2.0', id: msg.id, result };
+    } catch (err) {
+      if (isNotification) return null;
+      const error = err.rpc ? err.rpc : { code: -32603, message: err.message };
+      return { jsonrpc: '2.0', id: msg.id, error };
+    }
+  }
+
+  return { handle, readPath, listPath, files, get run() { return current; } };
+}
+
+/**
+ * Serve over stdio: one JSON-RPC message per line in, one per line out.
+ * Messages are handled one at a time, in order, so a run's writes land in the
+ * order it sent them.
+ */
+export function serveStdio(server, { input = process.stdin, output = process.stdout } = {}) {
+  const rl = createInterface({ input, crlfDelay: Infinity });
+  const write = (obj) => output.write(JSON.stringify(obj) + '\n');
+  // The client hung up; nobody is left to answer.
+  output.on?.('error', () => process.exit(0));
+  let queue = Promise.resolve();
+  rl.on('line', (line) => {
+    if (!line.trim()) return;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      return;
+    }
+    if (Array.isArray(msg)) {
+      // JSON-RPC batches were dropped from MCP in 2025-06-18; we don't take them.
+      write({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Batches are not supported; send one message per line' } });
+      return;
+    }
+    queue = queue.then(() => server.handle(msg)).then((res) => res && write(res), (err) => console.error(err));
+  });
+  return new Promise((resolve) => rl.on('close', () => queue.then(resolve)));
+}
+
+// ---- rendering -------------------------------------------------------------
+
+function rpcError(code, message) {
+  const e = new Error(message);
+  e.rpc = { code, message };
+  return e;
+}
+
+function normalize(p) {
+  p = String(p ?? '').trim().replace(/^board:\/\//, '').replace(/^\/+/, '').replace(/^\.\//, '');
+  if (p.split('/').some((seg) => seg === '..')) throw new NotFound('No ".." in board paths');
+  return p;
+}
+
+function wantString(name, v) {
+  if (typeof v !== 'string' || !v.trim()) throw new ToolError(`${name} is required`);
+}
+
+function wantId(id) {
+  if (!Number.isInteger(id) || id < 1) throw new ToolError('id must be the number shown in brackets in your digest, like 3');
+}
+
+function decode(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** Fold newlines so one message stays one list item. */
+function oneLine(s) {
+  return String(s ?? '').replace(/\s*\n\s*/g, ' / ');
+}
+
+function md(text) {
+  return { text, mimeType: 'text/markdown' };
+}
+
+function short(s, n = 80) {
+  s = String(s ?? '').replace(/\s+/g, ' ');
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+const DOC_DESCRIPTIONS = {
+  'README.md': 'Start here: how a run uses the board.',
+  'docs/plan-format.md': 'What a plan item looks like.',
+  'docs/ordering.md': "How your plan merges with the owner's pins.",
+  'docs/asks-and-tells.md': 'How questions and notes move, and who closes them.',
+};
+const docDescription = (p) => DOC_DESCRIPTIONS[p] || 'Documentation.';
+const folderDescription = (f) =>
+  ({ inbox: 'Open questions and notes, one file per role.', messages: 'Recent questions and notes, one file each.', docs: 'How the board works.' })[f] ||
+  'Folder.';
+
+function runText(run) {
+  if (!run) return '# Your run\n\nNo run yet. Call board_start_run with your role to start one and get your digest.';
+  if (run.finished) return `# Your run\n\nRun ${run.id} (${run.role}) is finished. Start another with board_start_run only if you are doing a new run.`;
+  const role = run.role || '(started elsewhere; role unknown here)';
+  return [`# Your run`, '', `- id: ${run.id}`, `- role: ${role}`, run.startedAt ? `- started: ${run.startedAt}` : '', '', 'Finish with board_finish_run when you are done.']
+    .filter((l, i, a) => l !== '' || a[i - 1] !== '')
+    .join('\n');
+}
+
+function runsText(st) {
+  if (!st.runs.length) return '# Runs\n\nNo runs yet.';
+  return [
+    '# Latest run of each role',
+    '',
+    ...st.runs.map(
+      (r) => `- **${r.role}** ${r.id}, started ${r.startedAt}${r.finishedAt ? `, finished ${r.finishedAt}${r.summary ? `: ${r.summary}` : ''}` : ', still open'}`,
+    ),
+  ].join('\n');
+}
+
+function feedText(st) {
+  const events = st.events.slice(0, 40);
+  if (!events.length) return '# Feed\n\nNothing yet.';
+  return [
+    '# Feed (newest first)',
+    '',
+    ...events.map((e) => {
+      const who = e.actorKind === 'human' ? st.owner : e.actor;
+      const receipt =
+        e.actorKind === 'human' && e.kind !== 'ask.created' && e.kind !== 'tell.created'
+          ? e.readBy.length
+            ? ` (read by ${[...new Set(e.readBy.map((r) => r.role))].join(', ')})`
+            : ' (not read by a run yet)'
+          : '';
+      return `- ${e.at} ${who}: ${oneLine(e.text)}${receipt}`;
+    }),
+  ].join('\n');
+}
+
+function inboxText(st, role) {
+  const open = st.messages
+    .filter((m) => m.status === 'open' && (!m.role || m.role === role))
+    .sort((a, b) => a.id - b.id);
+  if (!open.length) return `# Inbox for ${role}\n\nNothing open.`;
+  const asks = open.filter((m) => m.kind === 'ask');
+  const tells = open.filter((m) => m.kind === 'tell');
+  const lines = [`# Inbox for ${role}`, ''];
+  if (asks.length) {
+    lines.push('## Questions', '', ...asks.map((m) => `- [${m.id}] (${m.role ? `to ${m.role}` : 'to any role'}) ${oneLine(m.text)}`), '');
+  }
+  if (tells.length) {
+    lines.push('## Notes', '', ...tells.map((m) => `- [${m.id}] (${m.role ? `for ${m.role}` : 'for every role'}) ${oneLine(m.text)}`), '');
+  }
+  lines.push('This is a preview. They count as read when your run starts (board_start_run).');
+  return lines.join('\n');
+}
+
+function messageText(m, owner) {
+  const lines = [
+    `# ${m.kind === 'ask' ? 'Question' : 'Note'} ${m.id} from ${owner}`,
+    '',
+    `- to: ${m.role || (m.kind === 'ask' ? 'any role' : 'every role')}`,
+    `- status: ${m.status}`,
+    `- asked: ${m.createdAt}`,
+    '',
+    '> ' + String(m.text).split('\n').join('\n> '),
+    '',
+  ];
+  if (m.answer) lines.push(`## Answer (${m.answeredBy}, ${m.answeredAt})`, '', m.answer, '');
+  if (m.acks.length) lines.push('## Acknowledged', '', ...m.acks.map((a) => `- ${a.role} at ${a.at}${a.note ? `: ${a.note}` : ''}`), '');
+  lines.push(
+    m.readBy.length ? `Read by ${[...new Set(m.readBy.map((r) => r.role))].join(', ')}.` : 'Not read by a run yet.',
+  );
+  return lines.join('\n');
+}

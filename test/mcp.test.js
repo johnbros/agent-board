@@ -1,0 +1,223 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Store } from '../src/store.js';
+import { createBoardServer } from '../src/server.js';
+import { boardApi } from '../src/client.js';
+import { createMcpServer, TOOLS } from '../src/mcp.js';
+
+const bin = fileURLToPath(new URL('../bin/board-mcp.js', import.meta.url));
+
+async function boot() {
+  const store = new Store(':memory:', { owner: 'John' });
+  const http = createBoardServer({ store, token: 'secret' });
+  await new Promise((r) => http.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${http.address().port}`;
+  const project = `m${Math.random().toString(36).slice(2, 8)}`;
+  const api = boardApi({ url, token: 'secret', project });
+  const mcp = createMcpServer({ api });
+  let id = 0;
+  const rpc = async (method, params) => {
+    const res = await mcp.handle({ jsonrpc: '2.0', id: ++id, method, params });
+    if (res.error) throw Object.assign(new Error(res.error.message), { code: res.error.code });
+    return res.result;
+  };
+  const call = async (name, args = {}) => {
+    const r = await rpc('tools/call', { name, arguments: args });
+    return { text: r.content[0].text, isError: !!r.isError };
+  };
+  return { store, http, url, project, mcp, rpc, call, close: () => http.close() };
+}
+
+test('handshake: initialize, instructions, tools and server/discover fallback', async () => {
+  const b = await boot();
+  try {
+    const init = await b.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    assert.equal(init.protocolVersion, '2025-06-18');
+    assert.match(init.instructions, /README\.md/);
+    assert.ok(init.capabilities.tools && init.capabilities.resources);
+
+    const unknown = await b.rpc('initialize', { protocolVersion: '1999-01-01' });
+    assert.equal(unknown.protocolVersion, '2025-11-25', 'answers with our newest version');
+
+    const { tools } = await b.rpc('tools/list');
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ['board_read', 'board_start_run', 'board_post_plan', 'board_set_status', 'board_answer', 'board_ack', 'board_finish_run'],
+    );
+    for (const t of TOOLS) assert.ok(t.description.length < 300, `${t.name} keeps its description short; details live in the docs`);
+
+    // Modern clients probe with server/discover first; an error tells them to fall back to initialize.
+    await assert.rejects(b.rpc('server/discover', {}), (e) => e.code === -32601);
+    assert.equal(await b.mcp.handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+  } finally {
+    b.close();
+  }
+});
+
+test('the file tree: README first, docs, listings and live views', async () => {
+  const b = await boot();
+  try {
+    b.store.humanMessage(b.project, 'ask', { text: 'Why is the theme low?', role: 'planning' });
+    b.store.startRun(b.project, 'planning');
+
+    const { resources } = await b.rpc('resources/list');
+    const names = resources.map((r) => r.name);
+    assert.equal(names[0], 'README.md');
+    for (const n of ['plan.md', 'plan.json', 'run.md', 'feed.md', 'runs.md', 'inbox/planning.md', 'messages/1.md', 'docs/ordering.md'])
+      assert.ok(names.includes(n), `lists ${n}`);
+    assert.ok(resources.every((r) => r.uri === `board://${r.name}` && r.description));
+
+    const readme = await b.rpc('resources/read', { uri: 'board://README.md' });
+    assert.match(readme.contents[0].text, /board_start_run/);
+
+    const top = await b.call('board_read', { path: '' });
+    assert.match(top.text, /- README\.md  Start here/);
+    assert.match(top.text, /- inbox\/  Open questions/);
+    assert.match((await b.call('board_read', { path: 'docs' })).text, /plan-format\.md/);
+    assert.match((await b.call('board_read', { path: 'inbox/planning.md' })).text, /\[1\] \(to planning\) Why is the theme low\?/);
+    assert.match((await b.call('board_read', { path: 'inbox/dev.md' })).text, /Nothing open/);
+    assert.match((await b.call('board_read', { path: '/messages/1.md' })).text, /Question 1 from John/);
+
+    const missing = await b.call('board_read', { path: 'nope.md' });
+    assert.ok(missing.isError);
+    assert.match((await b.call('board_read', { path: '../package.json' })).text, /No "\.\."/);
+    await assert.rejects(b.rpc('resources/read', { uri: 'board://nope.md' }), (e) => e.code === -32002);
+  } finally {
+    b.close();
+  }
+});
+
+test('a whole run through the tools: start, answer, ack, plan, status, finish', async () => {
+  const b = await boot();
+  try {
+    const ask = b.store.humanMessage(b.project, 'ask', { text: 'What first?' });
+    const tell = b.store.humanMessage(b.project, 'tell', { text: 'The server has 16 GB.', role: 'planning' });
+
+    const early = await b.call('board_post_plan', { items: [] });
+    assert.ok(early.isError);
+    assert.match(early.text, /board_start_run/);
+
+    const digest = await b.call('board_start_run', { role: 'Planning' });
+    assert.match(digest.text, /# Board digest for planning/);
+    assert.match(digest.text, /board_answer tool/, 'the digest names the tools, not the CLI');
+    assert.doesNotMatch(digest.text, /board answer <id>/);
+    assert.match(digest.text, new RegExp(`\\[${tell.id}\\] \\(for planning\\) The server has 16 GB`));
+    assert.match((await b.call('board_read', { path: 'run.md' })).text, /role: planning/);
+
+    const again = await b.call('board_start_run', { role: 'dev' });
+    assert.ok(again.isError, 'one run per session');
+
+    assert.match((await b.call('board_answer', { id: ask.id, text: 'The gate.' })).text, /Answered question/);
+    assert.match((await b.call('board_ack', { id: tell.id, note: 'Sized tables for it', handled: true })).text, /Handled note/);
+
+    const plan = await b.call('board_post_plan', {
+      items: [
+        { key: 'cards#1', title: 'Gate', role: 'dev' },
+        { key: 'cards#2', title: 'Memory' },
+      ],
+    });
+    assert.match(plan.text, /1\. Gate \[cards#1\] \(role: dev\)/);
+    assert.match((await b.call('board_set_status', { key: 'cards#1', status: 'doing' })).text, /Gate \[cards#1\]: doing/);
+    assert.match((await b.call('board_read', { path: 'plan.md' })).text, /in progress/);
+
+    const msg = await b.call('board_read', { path: `messages/${ask.id}.md` });
+    assert.match(msg.text, /## Answer \(planning, /);
+    assert.match(msg.text, /The gate\./);
+
+    assert.match((await b.call('board_finish_run', { summary: 'Ranked 2' })).text, /Finished planning run r_/);
+    assert.match((await b.call('board_read', { path: 'runs.md' })).text, /finished .*: Ranked 2/);
+    assert.match((await b.call('board_read', { path: 'feed.md' })).text, /Planning finished: Ranked 2/);
+
+    const state = b.store.state(b.project);
+    assert.equal(state.messages.find((m) => m.id === ask.id).answeredBy, 'planning');
+    assert.equal(state.plan[0].status, 'doing');
+  } finally {
+    b.close();
+  }
+});
+
+test('board errors come back as tool errors, and a dead board says where it looked', async () => {
+  const b = await boot();
+  try {
+    await b.call('board_start_run', { role: 'dev' });
+    const bad = await b.call('board_set_status', { key: 'nope', status: 'done' });
+    assert.ok(bad.isError);
+    assert.match(bad.text, /404/);
+  } finally {
+    b.close();
+  }
+  const dead = createMcpServer({ api: boardApi({ url: 'http://127.0.0.1:9' }) });
+  const res = await dead.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'board_start_run', arguments: { role: 'dev' } } });
+  assert.ok(res.result.isError);
+  assert.match(res.result.content[0].text, /Can't reach the board at http:\/\/127\.0\.0\.1:9/);
+});
+
+test('stdio: newline-delimited JSON-RPC through the real binary', async () => {
+  const b = await boot();
+  const child = spawn(process.execPath, [bin], {
+    env: { ...process.env, BOARD_URL: b.url, BOARD_TOKEN: 'secret', BOARD_PROJECT: b.project },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  try {
+    const lines = [];
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) !== -1) {
+        lines.push(JSON.parse(buf.slice(0, i)));
+        buf = buf.slice(i + 1);
+      }
+    });
+    const send = (m) => child.stdin.write(JSON.stringify(m) + '\n');
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    child.stdin.write('not json\n');
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'board_start_run', arguments: { role: 'qa' } } });
+    child.stdin.end();
+    const code = await new Promise((r) => child.on('exit', r));
+    assert.equal(code, 0, 'exits when stdin closes');
+    assert.equal(lines.length, 3, 'nothing but responses on stdout');
+    assert.equal(lines.find((l) => l.id === 1).result.serverInfo.name, 'agent-board');
+    assert.equal(lines.find((l) => l.id === null).error.code, -32700);
+    assert.match(lines.find((l) => l.id === 2).result.content[0].text, /Board digest for qa/);
+  } finally {
+    child.kill();
+    b.close();
+  }
+});
+
+test('review fixes: odd roles, docs without a board, stuck finish, bad arguments', async () => {
+  const b = await boot();
+  try {
+    b.store.humanMessage(b.project, 'tell', { text: 'Line one\nline two', role: 'code review' });
+    b.store.startRun(b.project, 'code review');
+    const { resources } = await b.rpc('resources/list');
+    const inbox = resources.find((r) => r.name.startsWith('inbox/code'));
+    assert.equal(inbox.uri, 'board://inbox/code%20review.md');
+    const read = await b.rpc('resources/read', { uri: inbox.uri });
+    assert.match(read.contents[0].text, /Line one \/ line two/);
+
+    await assert.rejects(b.rpc('tools/call', { name: 'constructor', arguments: {} }), (e) => e.code === -32602);
+
+    const run = await b.call('board_start_run', { role: 'dev' });
+    const runId = run.text.match(/run (r_\w+)/)[1];
+    const tell = b.store.humanMessage(b.project, 'tell', { text: 'x', role: 'dev' });
+    await b.call('board_ack', { id: tell.id, handled: 'false' });
+    assert.equal(b.store.messageById(b.project, tell.id).status, 'open', 'only a real true marks it handled');
+    assert.match((await b.call('board_answer', { id: 'abc', text: 'x' })).text, /id must be the number/);
+    assert.match((await b.call('board_set_status', { status: 'done' })).text, /key is required/);
+
+    b.store.finishRun(b.project, runId, 'finished elsewhere');
+    assert.match((await b.call('board_finish_run', { summary: 'again' })).text, /already finished/);
+    assert.ok(!(await b.call('board_start_run', { role: 'dev' })).isError, 'not stuck after that');
+  } finally {
+    b.close();
+  }
+  const dead = createMcpServer({ api: boardApi({ url: 'http://127.0.0.1:9' }) });
+  const res = await dead.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'board_read', arguments: { path: 'README.md' } } });
+  assert.match(res.result.content[0].text, /board_start_run/, 'docs read even when the board is down');
+  assert.equal((await dead.handle({ jsonrpc: '2.0', id: 2, method: 'initialize', params: null })).result.serverInfo.name, 'agent-board');
+});

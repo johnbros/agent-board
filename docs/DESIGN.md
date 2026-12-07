@@ -1,6 +1,6 @@
 # agent-board design
 
-Status: draft, December 7, 2026. See, Reorder, Ask and Tell work in this repo, with a try mode that simulates agent runs (`npm run try`).
+Status: draft, December 7, 2026. See, Reorder, Ask and Tell work in this repo, with a try mode that simulates agent runs (`npm run try`) and an MCP server for agents ([MCP.md](MCP.md)).
 
 ## The problem
 
@@ -40,7 +40,7 @@ Every one of these gets a **receipt** the owner can see: "Read by Planning at 7:
  └─────────────────────────┘
         ▲  HTTPS + bearer token
         │
- Scheduled agent runs ── `board` CLI (or curl, later an MCP server)
+ Scheduled agent runs ── `board` CLI, MCP server (bin/board-mcp.js), or curl
 ```
 
 A run's life on the board:
@@ -80,7 +80,7 @@ Asks and tells are delivered only to the roles they're for, so they don't show u
 
 **A CLI first** (`bin/board.js`), with plain HTTP underneath. Scheduled Claude Code runs already have a shell, so a CLI works with no MCP configuration in each scheduled task, and the same commands are easy to put in a prompt file. Its output is plain text written for a model to read. Every command also takes `--json`.
 
-**An MCP server later**, wrapping the same API, for agents without a shell or for live sessions that want board tools. It adds nothing the CLI can't do, so it waits.
+**An MCP server** (`bin/board-mcp.js`, stdio), wrapping the same API. It lays the board out as a few files to read (the plan, each role's inbox, the feed, and the agent-facing docs in `mcp/`) plus seven tools that write, so a run learns the board from its own docs instead of from its prompt. See [MCP.md](MCP.md) for the pattern it follows and the choices.
 
 API, all JSON, under `/api/p/<project>`:
 
@@ -158,7 +158,7 @@ Owner-added items have keys like `owner-1a2b3c4d`. Planning keeps them in its pl
 2. **Ask and Tell** (built): questions routed to a role with answers on the board; notes that stay in every relevant digest until handled; try mode with simulated runs.
 3. **Cards on the board:** host it where the runs can reach it, add the board steps above to the Cards prompts, retire the `next` and `from-john` labels.
 4. **Better receipts:** each run's finish says what it did about your changes ("moved 2 items, started on your memory item"), not only that it read them. A run that never finishes gets flagged. Agents can ask you questions too.
-5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. An MCP server and per-run tokens come in around here.
+5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. Per-run tokens and MCP over HTTP for cloud runs come in around here (the stdio MCP server is built; see MCP.md).
 
 ## Open questions
 

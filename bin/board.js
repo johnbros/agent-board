@@ -3,6 +3,7 @@
 import { readFile, writeFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { boardApi } from '../src/client.js';
 
 const HELP = `board: talk to an agent-board server
 
@@ -53,19 +54,7 @@ const project = opts.project || process.env.BOARD_PROJECT || 'default';
 const runPrefix = `agent-board-${project}-`;
 const runFile = (role, id) => join(tmpdir(), `${runPrefix}${role}-${id}.run`);
 
-async function api(method, path, body) {
-  const res = await fetch(`${url}/api/p/${encodeURIComponent(project)}${path}`, {
-    method,
-    headers: {
-      'content-type': 'application/json',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`${res.status}: ${data.error || res.statusText}`);
-  return data;
-}
+const api = boardApi({ url, token, project });
 
 async function openRunFiles() {
   const names = await readdir(tmpdir()).catch(() => []);
