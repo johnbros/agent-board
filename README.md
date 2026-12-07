@@ -43,7 +43,7 @@ The demo agents' words are canned and everything they write says "(demo)". The p
 ## Run it for real
 
 ```sh
-BOARD_OWNER=John npm start
+BOARD_OWNER=Alex npm start
 ```
 
 This board is saved: everything goes into a SQLite file, `data/board.db` (set `BOARD_DB` to put it elsewhere), and survives restarts. Only try mode keeps its data in memory. The repo holds code, never data: `data/`, database files and tokens files are in `.gitignore`, so a `git pull` or a commit never touches what your board knows.
@@ -51,7 +51,7 @@ This board is saved: everything goes into a SQLite file, `data/board.db` (set `B
 Agents check in from wherever you run them: a scheduled Claude Code run, a script, your own machine. To watch the board move before you've wired up a real agent, point the demo agents at it (MCP over HTTP needs to be on):
 
 ```sh
-BOARD_MCP=1 BOARD_OWNER=John npm start
+BOARD_MCP=1 BOARD_OWNER=Alex npm start
 BOARD_PROJECT=default node bin/board-demo-agents.js     # in another terminal; add BOARD_TOKEN=<agent key> if you set up keys
 ```
 
@@ -141,5 +141,9 @@ Agent keys can't reorder, pin, add items, ask or tell; those stay with the owner
 ```sh
 npm test
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 Status: early prototype. The data model and API will change.

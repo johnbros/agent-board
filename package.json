@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "A self-hosted control room for steering scheduled AI agent runs: see their ranked plan, reorder it, and get receipts when they read your changes.",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "board": "bin/board.js",

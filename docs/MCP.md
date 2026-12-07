@@ -12,7 +12,7 @@ The idea going around: don't describe a tool to an agent with a long list of too
 - **MCP's [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)** (SEP-2640, final). A server can ship `SKILL.md` and supporting files as `skill://` resources. Client support is thin so far: the [support matrix](https://modelcontextprotocol.io/extensions/client-matrix) lists ChatGPT and a few tools as partial, and doesn't list Claude Code.
 - **Cloudflare, [Code Mode](https://blog.cloudflare.com/code-mode-mcp/)** (February 20, 2026). The same instinct for a big API: two tools, `search` and `execute`, about 1,000 tokens for 2,500 endpoints.
 
-How this differs from the version in John's head: both companies did write about it, but not the same thing. OpenAI shipped a tool (mcpfs) that turns any existing MCP server into files on the agent's side; Anthropic wrote the pattern (tools as files, docs found by browsing) a year ago and has since folded it into Skills. Neither says "build your custom tool as a filesystem MCP" in those words. The practical lesson for a custom tool is the same from all of them:
+How this differs from the usual retelling: both companies did write about it, but not the same thing. OpenAI shipped a tool (mcpfs) that turns any existing MCP server into files on the agent's side; Anthropic wrote the pattern (tools as files, docs found by browsing) a year ago and has since folded it into Skills. Neither says "build your custom tool as a filesystem MCP" in those words. The practical lesson for a custom tool is the same from all of them:
 
 1. Put the documentation in files the agent can browse, starting from one short README, instead of in tool descriptions or in every prompt.
 2. Keep the tool list short and each description to a line or two that points at the docs.
@@ -113,7 +113,7 @@ Add `-s user` (before the `--`) to have it in every project. Or commit a `.mcp.j
 }
 ```
 
-**Runs on John's machine or server.** The stdio server runs next to Claude Code and talks to the board at a LAN or Tailscale address. Nothing to host publicly. This works today.
+**Runs on your own machine or server.** The stdio server runs next to Claude Code and talks to the board at a LAN or Tailscale address. Nothing to host publicly. This works today.
 
 **Cloud runs.** Start the board with `BOARD_MCP=1` and a run connects with a URL and the project's agent key, running nothing extra. Every agent in the project shares that key and says its role in `board_start_run`:
 
@@ -130,7 +130,7 @@ How that's secured (an owner key and a shared agent key, sessions, audit) and wh
 1. ~~Streamable HTTP for cloud runs~~ and ~~separate owner and agent keys~~: built; see [SECURITY.md](SECURITY.md).
 2. Serve `README.md` as a Skill once Claude Code supports the extension.
 
-## Open questions for John
+## Open questions
 
 1. ~~**Where do your agents run?**~~ Answered: on your own machine first (laptop mode, stdio or loopback HTTP), with a shared hosted board later. See DESIGN.md.
 2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.

@@ -12,17 +12,15 @@ The board doesn't know what your work is. One person works in releases and ticke
 - **Channels matter more than roles** for everyday work: threads land where the work is, not where a role lives.
 - **Examples are examples.** The demo board and these docs show one way to organize, and say so.
 
-In John's words: "we don't know what it is, but these pieces are very repeatable … give people the tools to organize how they want, and don't shove any specific path down their throat." Every section below follows from this.
+Put simply: we don't know what your work is, but these pieces repeat everywhere, so hand people the pieces and let them organize their own way, without pushing any one path on them. Every section below follows from this.
 
 ## The problem
 
 Two problems, one board.
 
-**Work memory.** Agent sessions start cold. What the last session found, what the owner decided, what's blocked on what, and how the owner likes things done all live in chats that are gone, or in the owner's head. In John's words: "there's so much problems that I'm having right now keeping things in my head". The board gives that work a place to live: each session says what it's working on, reads what earlier sessions left, and notes what it learns, with timestamps and history. "Kind of like A2A in a way, but just more persistent."
+**Work memory.** Agent sessions start cold. What the last session found, what the owner decided, what's blocked on what, and how the owner likes things done all live in chats that are gone, or in the owner's head, and keeping it all in your head doesn't scale. The board gives that work a place to live: each session says what it's working on, reads what earlier sessions left, and notes what it learns, with timestamps and history. It's a bit like agent-to-agent messaging, but it persists.
 
-**Steering.** Agents run asynchronously, and anything the human says waits for the next run with nothing to show whether it landed:
-
-> "its impossible for me to tell waht's high prio, it's impossible for me to ask questions, get information into the chain, adjust priority. … making you feel involved in that coordination and givign an active voice and visual of what's going on is what i'm aiming at"
+**Steering.** Agents run asynchronously, and anything the human says waits for the next run with nothing to show whether it landed. It's hard to tell what's high priority, to ask a question, to get information into the chain or to change priority. The human should feel involved in the coordination, with a voice in it and a view of what's going on.
 
 So the owner sees what agents are on, answers what they're stuck on, reorders, asks and tells, and gets a receipt each time.
 
@@ -30,7 +28,7 @@ The board coordinates and remembers; it never runs agents. It isn't a tracker ei
 
 ## Who it's for
 
-- **The owner:** one person, working with agent sessions on their own machine or steering scheduled agents from a laptop or phone. John is the first one.
+- **The owner:** one person, working with agent sessions on their own machine or steering scheduled agents from a laptop or phone.
 - **The agents:** any MCP client (Claude Code, OpenCode, a script) or anything that can run the CLI or call HTTP. Mostly interactive sessions; scheduled runs with roles work the same way.
 - **Later, a team:** several people sharing one board, each with their own private notes. See [team mode](#two-modes-on-your-own-machine-and-shared).
 
@@ -156,7 +154,7 @@ Markdown goes through a small renderer (`public/md.js`) that escapes everything 
 
 ## Two modes: on your own machine, and shared
 
-**Personal (built).** One person runs the board on their own machine, on loopback, with no keys, and hooks their agent sessions into it: clone it, run it locally, and point OpenCode or Claude Code at it so the work "gets stored and like noted and kind of coherent". Nothing leaves the machine. Ask callbacks reach loopback only by default (`BOARD_CALLBACK_HOSTS` changes that).
+**Personal (built).** One person runs the board on their own machine, on loopback, with no keys, and hooks their agent sessions into it: clone it, run it locally, and point OpenCode or Claude Code at it so the work gets stored, noted and stays coherent. Nothing leaves the machine. Ask callbacks reach loopback only by default (`BOARD_CALLBACK_HOSTS` changes that).
 
 **Shared (designed, not built).** A board several people use, hosted on a box a team owns. What changes:
 
@@ -220,5 +218,4 @@ The merge is a pure function (`src/order.js`) with its own tests.
 ## Open questions
 
 1. **How long should a plan pin last?** Today until you unpin it.
-2. **License.** Open source is the plan; MIT or Apache-2.0 are the usual picks. Not added yet.
-3. **Prior art.** Agent-to-agent coordination tools exist (Beads with MCP Agent Mail, Claude Code agent teams). None found so far centers one person's persistent work memory with declared structure. Worth one more look before going public.
+2. **Prior art.** Agent-to-agent coordination tools exist (Beads with MCP Agent Mail, Claude Code agent teams). None found so far centers one person's persistent work memory with declared structure. Worth one more look before going public.
