@@ -106,7 +106,7 @@ One page, no build step: the plan on the left; "Talk to the agents" (ask or tell
 
 ## Stack and why
 
-- **Node 22 with its built-in SQLite.** Zero dependencies: nothing to install, nothing to audit, and one command to run. SQLite is plenty for one owner and a handful of runs. (Node marks `node:sqlite` experimental; the start script hides that warning. If it changes under us, `better-sqlite3` is a near drop-in.)
+- **Node 26 (the current LTS) with its built-in SQLite.** Zero dependencies: nothing to install, nothing to audit, and one command to run. SQLite is plenty for one owner and a handful of runs. (`node:sqlite` loads without a warning on 26; the scripts still pass `--disable-warning=ExperimentalWarning` in case a later feature is flagged. If it changes under us, `better-sqlite3` is a near drop-in.)
 - **Plain JavaScript page.** The page is small. A framework would add a build step before it adds value. If the page grows (Ask threads, a timeline view), moving it to a framework is a contained change.
 - **Server-sent events** for live updates: one-way, works through proxies, no extra library.
 - **One shared token** for now. See open questions.
