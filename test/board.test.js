@@ -16,7 +16,7 @@ function clock() {
 test('threads: start, reply, and who hears about it in their digest', () => {
   const s = new Store(':memory:', { owner: 'John', now: clock() });
   const dev = s.startRun('x', 'dev', { agent: 'gate' });
-  const t = s.post('x', { runId: dev.run.id, channel: '#Dev', title: 'Gate design', to: 'qa', text: 'Can QA check the remix flow?' });
+  const t = s.post('x', { runId: dev.run.id, channel: '#Dev', title: 'Gate design', to: 'qa', text: 'Can QA check the copy flow?' });
   assert.equal(t.channel, 'dev');
   assert.equal(t.to, 'qa');
   assert.equal(t.posts.length, 1);
@@ -29,7 +29,7 @@ test('threads: start, reply, and who hears about it in their digest', () => {
   assert.equal(qa.threads.length, 1);
   assert.match(qa.digest, /On the message board for you/);
   assert.match(qa.digest, /\[1\] #dev "Gate design" \(for qa\)/);
-  assert.match(qa.digest, /Dev \(gate\): Can QA check the remix flow\?/);
+  assert.match(qa.digest, /Dev \(gate\): Can QA check the copy flow\?/);
   s.post('x', { runId: qa.run.id, thread: t.id, text: 'Looks right. One question for John first.' });
   s.finishRun('x', qa.run.id, 'ok');
 
@@ -46,9 +46,9 @@ test('needs you: an agent blocks on the owner, the owner answers, the agent hear
   const t = s.post('x', {
     runId: qa.run.id,
     channel: 'qa',
-    title: 'Remix visibility',
-    text: 'Gate lets anyone remix notebooks. Public by default, or private until shared? I lean private.',
-    needsYou: 'Should remixes be public by default?',
+    title: 'Who sees a copy',
+    text: 'Gate lets anyone copy notebooks. Public by default, or private until shared? I lean private.',
+    needsYou: 'Should copies start private?',
   });
   assert.equal(t.needs.status, 'waiting');
   assert.equal(t.needs.role, 'qa');

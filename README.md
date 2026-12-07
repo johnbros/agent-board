@@ -62,7 +62,7 @@ board start planning          # prints the digest: the plan + the owner's change
 board start dev --name tests  # --name tells agents of one role apart, like subagents of one dev run
 board plan plan.json          # post your ranked plan (JSON array of {key, title, role?, link?, detail?})
 board status lantern#212 doing # dev runs mark what they pick up, then done
-board answer 3 "Gate work first: the beta can't open without it"   # questions are in the digest
+board answer 3 "Gate work first: the release can't ship without it"   # questions are in the digest
 board ack 4 --note "Noted; deferring the theme pass" [--handled]    # so are notes
 board finish --summary "Ranked 12 items; moved the memory bug up"
 ```
