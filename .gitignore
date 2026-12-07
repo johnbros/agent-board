@@ -1,5 +1,21 @@
+# This repo holds code, never data. Everything a board stores (notes, docs,
+# threads, tokens) lives in data/ or wherever BOARD_DB / BOARD_TOKENS_FILE
+# point, and none of it is committed.
 node_modules/
+
+# The board's data: the SQLite database, its WAL and journal files, the tokens file.
 data/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+tokens.json
+
+# HTML exports of docs, and local settings.
+exports/
+.env
+.env.*
