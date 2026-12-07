@@ -1,0 +1,18 @@
+{
+  "name": "agent-board",
+  "version": "0.1.0",
+  "description": "A self-hosted control room for steering scheduled AI agent runs: see their ranked plan, reorder it, and get receipts when they read your changes.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "board": "bin/board.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "demo": "node --disable-warning=ExperimentalWarning bin/board.js demo",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+  }
+}
