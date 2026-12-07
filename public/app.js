@@ -1420,7 +1420,10 @@ function connect(fresh = true) {
   const used = token;
   const ctl = new AbortController();
   streamAbort = ctl;
-  if (fresh) refresh();
+  if (fresh) {
+    setLive(false, 'connecting');
+    refresh();
+  }
   // A reconnect reloads once it's back, to catch what changed while it was away.
   readStream(ctl.signal, () => fresh || refresh())
     .then(() => null, (err) => err)

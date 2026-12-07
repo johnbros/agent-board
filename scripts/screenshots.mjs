@@ -29,9 +29,11 @@ await new Promise((resolve, reject) => {
   server.on('exit', (code) => reject(new Error(`try mode exited with ${code}`)));
 });
 
-const base = `http://127.0.0.1:${port}/#/demo`;
+const root = `http://127.0.0.1:${port}/`;
+const base = `${root}#/demo`;
 const shots = [
   ['board', '/board'],
+  ['website', '#/website/board'],
   ['threads', '/threads'],
   ['thread', '/threads/t/2'],
   ['memory', '/memory'],
@@ -55,8 +57,11 @@ try {
     page.on('pageerror', (e) => errors.push(`${look.name}: ${e.message}`));
     page.on('console', (m) => m.type() === 'error' && errors.push(`${look.name}: ${m.text()}`));
     for (const [name, hash] of shots) {
-      await page.goto(base + hash);
+      await page.goto(hash.startsWith('#') ? root + hash : base + hash);
       await page.waitForSelector('#live.on', { state: 'attached', timeout: 10_000 });
+      // A board switch keeps the page; wait until it shows the board asked for.
+      const want = (hash.startsWith('#') ? hash : `#/demo${hash}`).split('/')[1];
+      await page.waitForFunction((b) => document.querySelector('#project')?.value === b, want, { timeout: 10_000 });
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(out, `${name}-${look.name}.png`), fullPage: look.name === 'phone' });
     }

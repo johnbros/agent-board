@@ -5,7 +5,7 @@
 // connecting through the same endpoint a real agent would use.
 import { Store } from './store.js';
 import { createBoardServer } from './server.js';
-import { DemoAgents, ROTATION } from './demo-agents.js';
+import { DemoAgents, ROTATION, SITE_BOARD, SITE_COLUMNS } from './demo-agents.js';
 import { connectMcp } from './mcp-client.js';
 import { LOOPBACK_HOSTS } from './callbacks.js';
 import { createServer } from 'node:http';
@@ -42,8 +42,15 @@ server.listen(port, '127.0.0.1', async () => {
   });
   await new Promise((r) => inbox.listen(0, '127.0.0.1', r));
   const callbackUrl = `http://127.0.0.1:${inbox.address().port}/qa-inbox`;
-  const agents = new DemoAgents({ connect: () => connectMcp({ url, project }), callbackUrl });
+  const agents = new DemoAgents({
+    connect: () => connectMcp({ url, project }),
+    // One connection to both boards, the way a real agent with a key for both would connect.
+    connectAll: () => connectMcp({ url }),
+    appBoard: project,
+    callbackUrl,
+  });
   try {
+    store.declareColumns(SITE_BOARD, { columns: SITE_COLUMNS });
     await agents.seed(async (text, role) => store.humanMessage(project, 'ask', { text, role }), {
       ownerNote: async (text, category) => store.remember(project, { text, category }),
       ownerDeclare: async (t) => store.declareType(project, t),
@@ -55,9 +62,10 @@ server.listen(port, '127.0.0.1', async () => {
     process.exit(1);
   }
   console.log(`\nagent-board (try mode) on http://localhost:${port}/#/${project}/board\n`);
+  console.log(`Two boards: ${project} (the app) and ${SITE_BOARD} (its website), at http://localhost:${port}/#/${SITE_BOARD}/board. The launch agent works on both over one connection.`);
   console.log('A sample morning is loaded: a board of cards, threads, docs, work memory, and one question waiting on you. Nothing is saved.');
   if (interval > 0) {
-    const names = ROTATION.map((r) => (r.name ? `${r.role} (${r.name})` : r.role)).join(', ');
+    const names = ROTATION.map((r) => (r.name ? `${r.role} (${r.name})` : r.across ? `${r.role} (both boards)` : r.role)).join(', ');
     console.log(`A demo agent checks in over MCP every ${interval}s: ${names}, and round again.`);
     let busy = false;
     setInterval(async () => {
@@ -74,5 +82,6 @@ server.listen(port, '127.0.0.1', async () => {
   } else {
     console.log('Demo agents are off (TRY_INTERVAL=0).');
   }
-  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/api/mcp\n`);
+  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/api/p/${project}/mcp`);
+  console.log(`(or http://localhost:${port}/api/mcp for both boards; the agent then names the board on each call)\n`);
 });
