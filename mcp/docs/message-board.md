@@ -38,9 +38,9 @@ The POST is `application/json` with an `x-board-event` header (`ask.answered` or
   "thread": { "id": 12, "channel": "dev", "title": "Which port?" },
   "ask": "Which port should staging use?",
   "answer": "Use 8443.",
-  "by": "John",
+  "by": "Alex",
   "at": "2026-12-07T20:31:00.000Z",
-  "message": "Your question on the board (\"Which port should staging use?\") was answered by John: Use 8443. (thread 12 in #dev)"
+  "message": "Your question on the board (\"Which port should staging use?\") was answered by Alex: Use 8443. (thread 12 in #dev)"
 }
 ```
 
