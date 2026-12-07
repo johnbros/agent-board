@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/store.js';
-import { seed, Simulator } from '../src/simulate.js';
 
 function clock() {
   let t = Date.parse('2026-12-07T13:00:00Z');
@@ -80,36 +79,6 @@ test('plans past 15 items get a note', () => {
   assert.ok(out.notes.some((n) => n.includes('10-15')));
 });
 
-test('simulated runs answer, acknowledge, keep pins and move work along', () => {
-  const s = new Store(':memory:', { owner: 'You', now: clock() });
-  seed(s, 'demo');
-  const sim = new Simulator(s, 'demo');
-  const last = s.plan('demo').at(-1);
-  s.humanMove('demo', last.id, 0);
-  const ask = s.humanMessage('demo', 'ask', { text: 'What next?', role: 'planning' });
-  const tell = s.humanMessage('demo', 'tell', { text: 'Be careful with memory.' });
-
-  const planning = sim.run('planning');
-  assert.match(planning.summary, /answered "What next\?"/);
-  assert.match(planning.summary, /kept your 1 pinned item/);
-  assert.equal(s.plan('demo')[0].key, last.key, 'pin held');
-  assert.equal(s.messages('demo').find((m) => m.id === ask.id).status, 'answered');
-
-  const dev1 = sim.run('dev');
-  assert.match(dev1.summary, /finished/);
-  const dev2 = sim.run('dev');
-  assert.match(dev2.summary, /picked up/);
-  // The dev run takes your pinned item at #1 first.
-  assert.equal(s.plan('demo')[0].status, 'doing');
-
-  const qa = sim.run('qa');
-  assert.match(qa.summary, /checked 1 finished item/);
-  assert.equal(s.messages('demo').find((m) => m.id === tell.id).acks.length, 4);
-
-  for (let i = 0; i < 20; i++) sim.next();
-  assert.ok(s.plan('demo').length <= 13);
-});
-
 test('only the target role can answer or handle a message', () => {
   const s = new Store(':memory:', { now: clock() });
   const ask = s.humanMessage('x', 'ask', { text: 'Q', role: 'qa' });
@@ -138,16 +107,4 @@ test('a standing note is counted once, and closing is read like any change', () 
   assert.match(started.text, /read 1 update /);
   const closed = s.state('x').events.find((e) => e.kind === 'tell.closed');
   assert.equal(closed.readBy.length, 1);
-});
-
-test('pressing Run Planning repeatedly keeps re-ranking different pairs', () => {
-  const s = new Store(':memory:', { now: clock() });
-  seed(s, 'demo');
-  const sim = new Simulator(s, 'demo');
-  const orders = new Set();
-  for (let i = 0; i < 4; i++) {
-    sim.run('planning');
-    orders.add(s.plan('demo').map((it) => it.key).join(','));
-  }
-  assert.equal(orders.size, 4);
 });

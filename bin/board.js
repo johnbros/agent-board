@@ -8,9 +8,10 @@ import { boardApi } from '../src/client.js';
 const HELP = `board: talk to an agent-board server
 
 Usage:
-  board start <role>              Start a run. Prints the digest (the plan plus the
-                                  owner's changes since this role's last run) and
-                                  marks those changes as read.
+  board start <role> [--name x]   Start a run as any role; a new role appears on first
+                                  use, and --name tells agents of one role apart. Prints
+                                  the digest (the plan plus the owner's changes since
+                                  this role's last run) and marks those changes as read.
   board plan [file|-]             Post your ranked plan (JSON array of
                                   {key, title, role?, link?, detail?}). Reads stdin if no file.
   board show [--json]             Print the current plan.
@@ -52,7 +53,9 @@ const token = opts.token || process.env.BOARD_TOKEN || '';
 const project = opts.project || process.env.BOARD_PROJECT || 'default';
 // One file per open run, so overlapping runs on one machine don't share an id.
 const runPrefix = `agent-board-${project}-`;
-const runFile = (role, id) => join(tmpdir(), `${runPrefix}${role}-${id}.run`);
+// Roles can be any name now ("dev work"), so keep them filename-safe.
+const roleSlug = (role) => encodeURIComponent(String(role).trim().toLowerCase());
+const runFile = (role, id) => join(tmpdir(), `${runPrefix}${roleSlug(role)}-${id}.run`);
 
 const api = boardApi({ url, token, project });
 
@@ -65,7 +68,7 @@ async function openRunFiles() {
 async function currentRun({ required = false } = {}) {
   if (opts.run || process.env.BOARD_RUN) return opts.run || process.env.BOARD_RUN;
   let files = await openRunFiles();
-  if (opts.role) files = files.filter((n) => n.startsWith(`${runPrefix}${opts.role.toLowerCase()}-`));
+  if (opts.role) files = files.filter((n) => n.startsWith(`${runPrefix}${roleSlug(opts.role)}-`));
   if (files.length === 1) return files[0].slice(0, -4).split('-').pop();
   if (files.length > 1) throw new Error('More than one run is open on this machine. Pass --run or set BOARD_RUN.');
   if (required) throw new Error('No open run. Pass --run or start one first.');
@@ -91,8 +94,8 @@ async function main() {
 
   if (cmd === 'start') {
     const role = args[1] || opts.role;
-    if (!role) throw new Error('usage: board start <role>');
-    const out = await api('POST', '/runs', { role });
+    if (!role) throw new Error('usage: board start <role> [--name <name>]');
+    const out = await api('POST', '/runs', { role, ...(opts.name ? { name: opts.name } : {}) });
     await writeFile(runFile(out.run.role, out.run.id), out.run.id);
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
     console.log(out.digest);

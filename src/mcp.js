@@ -32,7 +32,7 @@ export const TOOLS = [
     title: 'Read the board',
     description:
       'Read a file on the board, or list a folder. Start with README.md. Paths: README.md, run.md, plan.md, ' +
-      'inbox/<role>.md, messages/<id>.md, docs/... An empty path lists the top folder. Reading changes nothing.',
+      'inbox/<role>.md (or .json), messages/<id>.md, docs/... An empty path lists the top folder. Reading changes nothing.',
     inputSchema: {
       type: 'object',
       properties: { path: { type: 'string', description: 'A file or folder, like "plan.md" or "inbox". Empty for the top.' } },
@@ -43,11 +43,18 @@ export const TOOLS = [
     name: 'board_start_run',
     title: 'Start a run',
     description:
-      "Start your run for a role and get your digest: the owner's questions and notes for you, their plan changes " +
-      'since your role last ran, and the plan. Call this first; it records the owner\'s read receipt. See README.md.',
+      "Start your run as a role and get your digest: the owner's questions and notes for you, their plan changes " +
+      "since your role last ran, and the plan. Call this first; it records the owner's read receipt. Any role name " +
+      'works; a new one appears the first time it is used. See README.md.',
     inputSchema: {
       type: 'object',
-      properties: { role: { type: 'string', description: 'planning, dev, qa, language, retro, ...' } },
+      properties: {
+        role: { type: 'string', description: 'The role you are acting as: planning, dev work, qa, language, retro, ...' },
+        name: {
+          type: 'string',
+          description: 'Optional: your own name within the role, like "tests" or "subagent-2", so several agents of one role show apart in the feed.',
+        },
+      },
       required: ['role'],
     },
     annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
@@ -175,9 +182,12 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       ['run.md', 'Your run: its id and role, or how to start one.'],
       ['plan.md', 'The ranked plan, top first.'],
       ['plan.json', 'The ranked plan as JSON.'],
-      ['runs.md', 'The latest run of each role.'],
+      ['runs.md', 'The latest run of each role (and each named agent).'],
       ['feed.md', 'Recent activity, with receipts.'],
-      ...s.roles.map((r) => [`inbox/${encodeURIComponent(r)}.md`, `Open questions and notes for ${r}.`]),
+      ...s.roles.flatMap((r) => [
+        [`inbox/${encodeURIComponent(r)}.md`, `Open questions and notes for ${r}.`],
+        [`inbox/${encodeURIComponent(r)}.json`, `The same, as JSON.`],
+      ]),
       ...s.messages.map((m) => [`messages/${m.id}.md`, `${m.kind === 'ask' ? 'Question' : 'Note'} ${m.id} (${m.status}): ${short(m.text, 60)}`]),
       ...docs.filter(([p]) => p !== 'README.md'),
     ];
@@ -198,6 +208,10 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
     if (path === 'runs.md') return md(runsText(await s()));
     if (path === 'feed.md') return md(feedText(await s()));
     if ((x = path.match(/^inbox\/([^/]+)\.md$/))) return md(inboxText(await s(), decode(x[1]).toLowerCase()));
+    if ((x = path.match(/^inbox\/([^/]+)\.json$/))) {
+      const open = inboxOpen(await s(), decode(x[1]).toLowerCase()).map(({ id, kind, role, text, createdAt }) => ({ id, kind, to: role || '', text, createdAt }));
+      return { text: JSON.stringify(open, null, 2), mimeType: 'application/json' };
+    }
     if ((x = path.match(/^messages\/(\d+)\.md$/))) {
       const st = await s();
       const m = st.messages.find((m) => m.id === Number(x[1]));
@@ -239,12 +253,13 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       if (listing !== null) return listing;
       return (await readPath(path)).text;
     },
-    async board_start_run({ role }) {
+    async board_start_run({ role, name }) {
       wantString('role', role);
+      if (name !== undefined && typeof name !== 'string') throw new ToolError('name must be a string');
       if (current && !current.finished)
         throw new ToolError(`Run ${current.id}${current.role ? ` (${current.role})` : ''} is still open. Finish it with board_finish_run first.`);
-      const out = await api('POST', '/runs', { role });
-      current = { id: out.run.id, role: out.run.role, startedAt: out.run.startedAt };
+      const out = await api('POST', '/runs', { role, ...(name ? { name } : {}) });
+      current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
       return digestText({ ...out, owner: out.owner || 'the owner', role: out.run.role, via: 'mcp' });
     },
     async board_post_plan({ items }) {
@@ -329,6 +344,7 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
         return {
           resourceTemplates: [
             { uriTemplate: `${SCHEME}inbox/{role}.md`, name: 'inbox', description: 'Open questions and notes for a role.', mimeType: 'text/markdown' },
+            { uriTemplate: `${SCHEME}inbox/{role}.json`, name: 'inbox-json', description: 'Open questions and notes for a role, as JSON.', mimeType: 'application/json' },
             { uriTemplate: `${SCHEME}messages/{id}.md`, name: 'message', description: 'One question or note with its answer and receipts.', mimeType: 'text/markdown' },
           ],
         };
@@ -457,7 +473,7 @@ function runText(run) {
   if (!run) return '# Your run\n\nNo run yet. Call board_start_run with your role to start one and get your digest.';
   if (run.finished) return `# Your run\n\nRun ${run.id} (${run.role}) is finished. Start another with board_start_run only if you are doing a new run.`;
   const role = run.role || '(started elsewhere; role unknown here)';
-  return [`# Your run`, '', `- id: ${run.id}`, `- role: ${role}`, run.startedAt ? `- started: ${run.startedAt}` : '', '', 'Finish with board_finish_run when you are done.']
+  return [`# Your run`, '', `- id: ${run.id}`, `- role: ${role}`, run.agent ? `- name: ${run.agent}` : '', run.startedAt ? `- started: ${run.startedAt}` : '', '', 'Finish with board_finish_run when you are done.']
     .filter((l, i, a) => l !== '' || a[i - 1] !== '')
     .join('\n');
 }
@@ -465,10 +481,10 @@ function runText(run) {
 function runsText(st) {
   if (!st.runs.length) return '# Runs\n\nNo runs yet.';
   return [
-    '# Latest run of each role',
+    '# Latest run of each role (and each named agent)',
     '',
     ...st.runs.map(
-      (r) => `- **${r.role}** ${r.id}, started ${r.startedAt}${r.finishedAt ? `, finished ${r.finishedAt}${r.summary ? `: ${r.summary}` : ''}` : ', still open'}`,
+      (r) => `- **${r.role}**${r.agent ? ` (${r.agent})` : ''} ${r.id}, started ${r.startedAt}${r.finishedAt ? `, finished ${r.finishedAt}${r.summary ? `: ${r.summary}` : ''}` : ', still open'}`,
     ),
   ].join('\n');
 }
@@ -492,10 +508,12 @@ function feedText(st) {
   ].join('\n');
 }
 
+function inboxOpen(st, role) {
+  return st.messages.filter((m) => m.status === 'open' && (!m.role || m.role === role)).sort((a, b) => a.id - b.id);
+}
+
 function inboxText(st, role) {
-  const open = st.messages
-    .filter((m) => m.status === 'open' && (!m.role || m.role === role))
-    .sort((a, b) => a.id - b.id);
+  const open = inboxOpen(st, role);
   if (!open.length) return `# Inbox for ${role}\n\nNothing open.`;
   const asks = open.filter((m) => m.kind === 'ask');
   const tells = open.filter((m) => m.kind === 'tell');

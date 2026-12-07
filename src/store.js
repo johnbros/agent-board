@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS runs (
   started_at TEXT NOT NULL,
   finished_at TEXT,
   summary TEXT NOT NULL DEFAULT '',
-  seen_event_id INTEGER NOT NULL DEFAULT 0
+  seen_event_id INTEGER NOT NULL DEFAULT 0,
+  agent TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY,
@@ -89,7 +90,9 @@ CREATE TABLE IF NOT EXISTS audit (
   method TEXT NOT NULL,
   project TEXT,
   path TEXT NOT NULL,
-  status INTEGER NOT NULL
+  status INTEGER NOT NULL,
+  role TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT ''
 );
 `;
 
@@ -103,6 +106,8 @@ export class BoardError extends Error {
 // "planning" -> "Planning"; short roles like "qa" -> "QA".
 export const label = (role) =>
   !role ? 'Agent' : role.length <= 2 ? role.toUpperCase() : role[0].toUpperCase() + role.slice(1);
+/** "Dev work", or "Dev work (tester)" when the agent gave a name. */
+export const runLabel = (run) => (run?.agent ? `${label(run.role)} (${run.agent})` : label(run?.role));
 const clean = (s, max = 500) => String(s ?? '').trim().slice(0, max);
 
 export class Store {
@@ -114,9 +119,18 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
+    // Columns added after a database may already exist.
+    this.addColumn('runs', 'agent', "TEXT NOT NULL DEFAULT ''");
+    this.addColumn('audit', 'role', "TEXT NOT NULL DEFAULT ''");
+    this.addColumn('audit', 'agent', "TEXT NOT NULL DEFAULT ''");
     this.owner = opts.owner || 'Owner';
     this.now = opts.now || (() => new Date());
     this.listeners = new Set();
+  }
+
+  addColumn(table, column, def) {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
   }
 
   onChange(fn) {
@@ -207,10 +221,10 @@ export class Store {
   }
 
   /** Append one line to the audit log. Keeps the newest AUDIT_KEEP lines. */
-  audit({ who, scope = '', ip = '', via = 'http', method, project = null, path, status }) {
+  audit({ who, scope = '', ip = '', via = 'http', method, project = null, path, status, role = '', agent = '' }) {
     const r = this.db
-      .prepare('INSERT INTO audit (at, who, scope, ip, via, method, project, path, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(this.stamp(), who || '-', scope, ip, via, method, project, String(path).slice(0, 300), status);
+      .prepare('INSERT INTO audit (at, who, scope, ip, via, method, project, path, status, role, agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(this.stamp(), who || '-', scope, ip, via, method, project, String(path).slice(0, 300), status, clean(role, 40), clean(agent, 40));
     if (Number(r.lastInsertRowid) % 1000 === 0) {
       this.db.prepare('DELETE FROM audit WHERE id <= ?').run(Number(r.lastInsertRowid) - AUDIT_KEEP);
     }
@@ -247,7 +261,7 @@ export class Store {
       .prepare(
         `SELECT r.* FROM runs r
          WHERE r.project = ? AND r.rowid = (
-           SELECT r2.rowid FROM runs r2 WHERE r2.project = r.project AND r2.role = r.role
+           SELECT r2.rowid FROM runs r2 WHERE r2.project = r.project AND r2.role = r.role AND r2.agent = r.agent
            ORDER BY r2.started_at DESC, r2.rowid DESC LIMIT 1)
          ORDER BY r.started_at DESC`,
       )
@@ -288,8 +302,10 @@ export class Store {
    * change the human made since this role's last run. Those changes are
    * marked as read by this run, which is what the human sees as a receipt.
    */
-  startRun(project, role) {
+  /** @param {{agent?: string}} [opts] agent: an optional name, so several agents of one role can tell themselves apart */
+  startRun(project, role, { agent = '' } = {}) {
     role = clean(role, 40).toLowerCase();
+    agent = clean(agent, 40);
     if (!role) throw new BoardError(400, 'role is required');
     return this.tx(project, () => {
       const prev = this.db
@@ -301,8 +317,8 @@ export class Store {
       const id = 'r_' + randomBytes(5).toString('hex');
       const at = this.stamp();
       this.db
-        .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id) VALUES (?, ?, ?, ?, ?)')
-        .run(id, project, role, at, seen);
+        .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id, agent) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, project, role, at, seen, agent);
       // Plan changes since this role's last run. Asks and tells are delivered
       // separately, only to the roles they are for.
       const since = this.db
@@ -333,7 +349,7 @@ export class Store {
         actorKind: 'agent',
         runId: id,
         kind: 'run.started',
-        text: `${label(role)} started and read ${n} update${n === 1 ? '' : 's'} from ${this.owner}`,
+        text: `${runLabel({ role, agent })} started and read ${n} update${n === 1 ? '' : 's'} from ${this.owner}`,
         data: { read: since.map((e) => e.id) },
       });
       const plan = this.plan(project);
@@ -367,7 +383,7 @@ export class Store {
         actorKind: 'agent',
         runId,
         kind: 'run.finished',
-        text: `${label(run.role)} finished${summary ? `: ${summary}` : ''}`,
+        text: `${runLabel(run)} finished${summary ? `: ${summary}` : ''}`,
         data: { counts: Object.fromEntries(counts.map((c) => [c.kind, c.n])) },
       });
       return publicRun(this.run(project, runId));
@@ -478,7 +494,7 @@ export class Store {
         runId: run?.id,
         kind: 'plan.updated',
         text:
-          `${label(actor)} posted a plan of ${n} item${n === 1 ? '' : 's'}` +
+          `${run ? runLabel(run) : label(actor)} posted a plan of ${n} item${n === 1 ? '' : 's'}` +
           (added ? `, ${added} new` : '') +
           (dropped.length ? `, dropped ${dropped.length}` : ''),
         data: { added, dropped: dropped.map((d) => d.title), notes },
@@ -512,7 +528,7 @@ export class Store {
         runId: run?.id,
         kind: 'item.status',
         itemId: it.id,
-        text: `${label(actor)} marked "${it.title}" ${status}${note ? `: ${note}` : ''}`,
+        text: `${run ? runLabel(run) : label(actor)} marked "${it.title}" ${status}${note ? `: ${note}` : ''}`,
         data: { from: it.status, to: status },
       });
       return publicItem(this.db.prepare('SELECT * FROM items WHERE id = ?').get(it.id));
@@ -593,7 +609,7 @@ export class Store {
         actorKind: 'agent',
         runId: run?.id,
         kind: 'ask.answered',
-        text: `${label(actor)} answered "${short(m.text)}": ${short(text, 160)}`,
+        text: `${run ? runLabel(run) : label(actor)} answered "${short(m.text)}": ${short(text, 160)}`,
         data: { messageId: m.id },
       });
       return this.messageById(project, m.id);
@@ -621,7 +637,7 @@ export class Store {
         runId: run.id,
         kind: handled ? 'tell.handled' : 'tell.acked',
         text:
-          `${label(run.role)} ${handled ? 'handled' : 'acknowledged'} "${short(m.text)}"` + (note ? `: ${short(note, 160)}` : ''),
+          `${runLabel(run)} ${handled ? 'handled' : 'acknowledged'} "${short(m.text)}"` + (note ? `: ${short(note, 160)}` : ''),
         data: { messageId: m.id },
       });
       return this.messageById(project, m.id);
@@ -769,6 +785,7 @@ function publicRun(r) {
   return {
     id: r.id,
     role: r.role,
+    agent: r.agent || '',
     startedAt: r.started_at,
     finishedAt: r.finished_at,
     summary: r.summary,

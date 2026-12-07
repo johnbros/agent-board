@@ -4,8 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, BoardError } from './store.js';
-import { ROTATION } from './simulate.js';
-import { Auth, AuthError, RateLimit, canProject, needOwner, needRole } from './auth.js';
+import { Auth, AuthError, RateLimit, canProject, needOwner, normRole } from './auth.js';
 import { createMcpHttp } from './mcp-http.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -28,8 +27,7 @@ const STREAMS_PER_TOKEN = 10;
  * @param {{
  *   store: Store,
  *   token?: string,            one owner token for everything (the original setup)
- *   auth?: Auth,               per-role tokens; built from `token` when absent
- *   simulator?: import('./simulate.js').Simulator,
+ *   auth?: Auth,               owner and agent keys; built from `token` when absent
  *   mcp?: boolean,             serve MCP over HTTP at /api/p/<project>/mcp
  *   origins?: string[],        extra browser origins allowed to call the API
  *   allowOpen?: boolean,       no tokens and reachable beyond localhost: skip the Host check
@@ -37,7 +35,7 @@ const STREAMS_PER_TOKEN = 10;
  *   trustProxy?: boolean,      take the client IP from X-Forwarded-For
  * }} opts
  */
-export function createBoardServer({ store, token, auth, simulator, mcp = false, origins = [], allowOpen = false, rateLimit = 600, trustProxy = false }) {
+export function createBoardServer({ store, token, auth, mcp = false, origins = [], allowOpen = false, rateLimit = 600, trustProxy = false }) {
   auth ??= new Auth({ token });
   const limiter = new RateLimit({ perMinute: rateLimit });
   // Wrong tokens are counted per client IP, so guessing can't flood the audit log.
@@ -49,23 +47,30 @@ export function createBoardServer({ store, token, auth, simulator, mcp = false, 
   async function dispatch(ctx) {
     let status, data, headers;
     try {
-      ({ status, data } = await route(ctx));
+      ({ status, data } = await route(ctx, ctx));
     } catch (err) {
       ({ status, data, headers } = failure(err));
     }
     if (ctx.method !== 'GET' || status === 401 || status === 403) {
-      safeAudit({ who: ctx.who?.name, scope: ctx.who?.scope, ip: ctx.ip, via: ctx.via, method: ctx.method, project: ctx.project, path: ctx.rest, status });
+      safeAudit({
+        who: ctx.who?.name, scope: ctx.who?.scope, ip: ctx.ip, via: ctx.via, method: ctx.method,
+        project: ctx.project, path: ctx.rest, status, role: ctx.role, agent: ctx.agent,
+      });
     }
     return { status, data, headers };
   }
 
-  // Which role an agent call acts as: its run's role, or the role it names.
-  function actingRole(project, b) {
-    if (b.run !== undefined && b.run !== null && b.run !== '') return store.run(project, String(b.run)).role;
-    return b.role;
+  // Note which role (and agent name) a call acts as, for the audit log: its
+  // run's, or the role it names. Agents declare their role; there's no per-role key.
+  function acting(ctx, project, b) {
+    if (b.run !== undefined && b.run !== null && b.run !== '') {
+      const run = store.run(project, String(b.run));
+      ctx.role = run.role;
+      ctx.agent = run.agent;
+    } else ctx.role = normRole(b.role) || 'agent';
   }
 
-  async function route({ method, rest, project, who, body, query }) {
+  async function route({ method, rest, project, who, body, query }, ctx) {
     const r = `${method} ${rest}`;
     let x;
 
@@ -80,56 +85,41 @@ export function createBoardServer({ store, token, auth, simulator, mcp = false, 
 
     if (!canProject(who, project)) throw new AuthError(403, `This token isn't for project ${project}`, { scope: `project:${project}` });
 
-    if (r === 'GET /state') {
-      const state = store.state(project);
-      if (simulator?.project !== project) return ok({ ...state, simulated: false });
-      // Only offer roles that actually run in try mode.
-      return ok({ ...state, simulated: true, roles: [...new Set(ROTATION)] });
-    }
-    if (r === 'POST /simulate') {
-      needOwner(who);
-      if (simulator?.project !== project) return reply(404, { error: 'No simulated agents here' });
-      const b = await body();
-      try {
-        return ok({ run: b.role ? simulator.run(b.role) : simulator.next() });
-      } catch (err) {
-        if (err instanceof BoardError) throw err;
-        return reply(400, { error: err.message });
-      }
-    }
+    if (r === 'GET /state') return ok(store.state(project));
     if (r === 'GET /plan') return ok({ plan: store.plan(project) });
 
-    // Agent side: the owner may act as any role; an agent token only as its own.
+    // Agent side: any agent key (or the owner) acts as the role it declares.
     if (r === 'POST /runs') {
       const b = await body();
-      needRole(who, b.role);
-      return reply(201, store.startRun(project, b.role));
+      ctx.role = normRole(b.role);
+      ctx.agent = String(b.name ?? '').trim().slice(0, 40);
+      return reply(201, store.startRun(project, b.role, { agent: b.name }));
     }
     if ((x = rest.match(/^\/runs\/([^/]+)\/finish$/)) && method === 'POST') {
       const id = decodeURIComponent(x[1]);
-      needRole(who, store.run(project, id).role);
+      acting(ctx, project, { run: id });
       const b = await body();
       return ok({ run: store.finishRun(project, id, b.summary) });
     }
     if (r === 'PUT /plan') {
       const b = await body();
-      needRole(who, actingRole(project, b));
+      acting(ctx, project, b);
       return ok(store.pushPlan(project, { runId: b.run, role: b.role, items: b.items }));
     }
     if ((x = rest.match(/^\/items\/by-key\/(.+)\/status$/)) && method === 'POST') {
       const b = await body();
-      needRole(who, actingRole(project, b));
+      acting(ctx, project, b);
       const item = store.setStatus(project, decodeURIComponent(x[1]), b.status, { runId: b.run, role: b.role, note: b.note });
       return ok({ item });
     }
     if ((x = rest.match(/^\/asks\/(\d+)\/answer$/)) && method === 'POST') {
       const b = await body();
-      needRole(who, actingRole(project, b));
+      acting(ctx, project, b);
       return ok({ message: store.answer(project, Number(x[1]), { runId: b.run, role: b.role, text: b.text }) });
     }
     if ((x = rest.match(/^\/tells\/(\d+)\/ack$/)) && method === 'POST') {
       const b = await body();
-      needRole(who, actingRole(project, b));
+      acting(ctx, project, b);
       return ok({ message: store.ack(project, Number(x[1]), { runId: b.run, role: b.role, note: b.note, handled: !!b.handled }) });
     }
 

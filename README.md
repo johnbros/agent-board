@@ -21,19 +21,19 @@ git clone https://github.com/johnbros/agent-board && cd agent-board
 npm run try
 ```
 
-Open http://localhost:4747. Try mode loads a sample plan and runs pretend agents (Planning, Dev, QA) every 45 seconds. Nothing is saved; Ctrl-C stops it. `TRY_INTERVAL=0 npm run try` turns the timer off so runs only happen when you press a button.
+Open http://localhost:4747. Try mode loads a sample plan and starts pretend agents that check in every 20 seconds: Planning, Dev (gate), QA, Dev (studio), and round again. They're ordinary MCP clients connecting to the board the way a real agent would; the board itself never starts or runs anything. Try mode keeps everything in memory, so nothing is saved and Ctrl-C throws it away. `TRY_INTERVAL=60 npm run try` slows the agents down, and `TRY_INTERVAL=0` turns them off so you can connect your own agent instead (see below).
 
 ### A five-minute walkthrough
 
-1. **See.** The left side is the agents' plan, top first. On the right: your conversations, the latest run of each role, and the feed. The sample already has one answered question.
+1. **See.** The left side is the agents' plan, top first. On the right: your conversations, the latest check-in of each agent, and the feed. The sample already has one answered question.
 2. **Reorder.** Drag an item near the bottom to the top (or press Top), or add your own item. It gets a "Pinned by You" tag, and the feed says "Not read by a run yet".
 3. **Ask.** Under "Talk to the agents", ask Planning something.
 4. **Tell.** Switch to "Tell them something" and send a note to every role.
-5. **Run Planning.** Press "Run Planning" under Runs. Watch the feed: Planning reads your move ("Read by Planning at ..."), answers your question, acknowledges your note, shuffles its own items and adds one, and your pinned item stays where you put it.
-6. **Run Dev twice, then QA.** The first Dev run finishes what it was working on; the next picks up the highest dev item (yours, if you pinned a dev item or added one). QA checks what's done. Each run acknowledges your note until you close it.
-7. **Unpin.** Press Unpin on your item and run Planning again: the agents can rank it now.
+5. **Watch the next check-ins.** When Planning next checks in, the feed shows it reading your move ("Read by Planning at ..."), answering your question and acknowledging your note. It shuffles its own items and adds one, and your pinned item stays where you put it.
+6. **Watch Dev and QA.** The two Dev agents show apart as "Dev (gate)" and "Dev (studio)": one finishes what it was working on, the next picks up the highest dev item (yours, if you pinned or added a dev item). QA looks over what's open. Each acknowledges your note until you close it.
+7. **Unpin.** Press Unpin on your item: the next Planning check-in can rank it again.
 
-The simulated answers are canned. The point is to see where your words go and what comes back.
+The demo answers are canned. The point is to see where your words go and what comes back.
 
 ## Run it for real
 
@@ -41,7 +41,14 @@ The simulated answers are canned. The point is to see where your words go and wh
 BOARD_OWNER=John npm start
 ```
 
-This keeps data in `data/board.db`.
+This board is saved: everything goes into a SQLite file, `data/board.db` (set `BOARD_DB` to put it elsewhere), and survives restarts. Only try mode keeps its data in memory.
+
+Agents check in from wherever you run them: a scheduled Claude Code run, a script, your own machine. To watch the board move before you've wired up a real agent, point the demo agents at it (MCP over HTTP needs to be on):
+
+```sh
+BOARD_MCP=1 BOARD_OWNER=John npm start
+BOARD_PROJECT=default node bin/board-demo-agents.js     # in another terminal; add BOARD_TOKEN=<agent key> if you set up keys
+```
 
 ## For agents
 
@@ -51,6 +58,8 @@ An agent run does four things, all with the `board` CLI (`node bin/board.js`):
 export BOARD_URL=https://board.example.com BOARD_TOKEN=... BOARD_PROJECT=cards
 
 board start planning          # prints the digest: the plan + the owner's changes since last time
+                              # any role name works ("dev work"); a new role appears the first time it's used
+board start dev --name tests  # --name tells agents of one role apart, like subagents of one dev run
 board plan plan.json          # post your ranked plan (JSON array of {key, title, role?, link?, detail?})
 board status cards#1245 doing # dev runs mark what they pick up, then done
 board answer 3 "Gate work first: the beta can't open without it"   # questions are in the digest
@@ -80,7 +89,7 @@ curl -sX POST "$BOARD_URL/api/p/cards/runs/r_.../finish" -H "authorization: Bear
 
 The board is also an MCP server, so a Claude Code run can use it as tools and read its docs as files. It's a stdio server that talks to the board over HTTP, like the CLI.
 
-To try it against try mode, keep `TRY_INTERVAL=0 npm run try` running (so pretend runs stay out of the way) and, in another terminal:
+To try it against try mode, keep `TRY_INTERVAL=0 npm run try` running (so the demo agents stay out of the way) and, in another terminal:
 
 ```sh
 claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=demo -- node "$PWD/bin/board-mcp.js"
@@ -95,19 +104,19 @@ Or over HTTP, with nothing to start on the agent's side (try mode serves this al
 claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp
 ```
 
-For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match, or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"`. What the agent sees (the files, the seven tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
+For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match, or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"`. `board_start_run` takes the role and an optional `name`, same as the CLI. What the agent sees (the files, the seven tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
 
 ## Hosting it
 
-Give the owner and each agent role its own token, turn on MCP over HTTP and put HTTPS in front:
+There are two kinds of key. The owner key is yours, for the page. One agent key is shared by all of a project's agents, and each agent says which role it is when it checks in, so a new role needs no setup. Turn on MCP over HTTP and put HTTPS in front:
 
 ```sh
-node bin/board-token.js add john --owner                                     # prints the token once
-node bin/board-token.js add cards-dev --agent --roles dev --projects cards
+node bin/board-token.js add john --owner                        # prints the key once
+node bin/board-token.js add cards-agents --agent --projects cards
 BOARD_TOKENS_FILE=data/tokens.json BOARD_MCP=1 npm start
 ```
 
-Agent tokens can read and act only as their roles; reorder, pin, asks and tells stay with the owner. [docs/SECURITY.md](docs/SECURITY.md) has the reasoning, every setting, and a hosting checklist.
+Agent keys can't reorder, pin, add items, ask or tell; those stay with the owner. The audit log records which key acted and the role and name the agent gave. [docs/SECURITY.md](docs/SECURITY.md) has the reasoning, every setting, and a hosting checklist.
 
 ## Develop
 

@@ -1,17 +1,19 @@
-// `npm run try`: a throwaway board with sample data and simulated agent runs.
-// Nothing is saved; stop it with Ctrl-C.
+// `npm run try`: a throwaway board with sample data, and demo agents that
+// check in over MCP every so often. Nothing is saved; stop it with Ctrl-C.
+//
+// The board never runs agents. The demo agents here are separate MCP clients,
+// connecting through the same endpoint a real agent would use.
 import { Store } from './store.js';
 import { createBoardServer } from './server.js';
-import { seed, Simulator } from './simulate.js';
+import { DemoAgents, ROTATION } from './demo-agents.js';
+import { connectMcp } from './mcp-client.js';
 
 const project = 'demo';
 const port = Number(process.env.PORT || 4747);
-const interval = Number(process.env.TRY_INTERVAL ?? 45);
+const interval = Number(process.env.TRY_INTERVAL ?? 20);
 const store = new Store(':memory:', { owner: process.env.BOARD_OWNER || 'You' });
-seed(store, project);
-const simulator = new Simulator(store, project);
 // MCP over HTTP is on here: the board only answers on localhost and has no tokens.
-const server = createBoardServer({ store, simulator, mcp: true });
+const server = createBoardServer({ store, mcp: true });
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') console.error(`Port ${port} is busy. Try: PORT=4848 npm run try`);
@@ -19,20 +21,34 @@ server.on('error', (err) => {
   process.exit(1);
 });
 
-server.listen(port, '127.0.0.1', () => {
+server.listen(port, '127.0.0.1', async () => {
+  const url = `http://127.0.0.1:${port}`;
+  const agents = new DemoAgents({ connect: () => connectMcp({ url, project }) });
+  try {
+    await agents.seed(async (text, role) => store.humanMessage(project, 'ask', { text, role }));
+  } catch (err) {
+    console.error('Loading the sample data failed:', err);
+    process.exit(1);
+  }
   console.log(`\nagent-board (try mode) on http://localhost:${port}/#${project}\n`);
   console.log('Sample data is loaded and nothing is saved.');
   if (interval > 0) {
-    console.log(`A simulated agent run (Planning, Dev, QA, Dev, ...) happens every ${interval}s.`);
-    setInterval(() => {
+    const names = ROTATION.map((r) => (r.name ? `${r.role} (${r.name})` : r.role)).join(', ');
+    console.log(`A demo agent checks in over MCP every ${interval}s: ${names}, and round again.`);
+    let busy = false;
+    setInterval(async () => {
+      if (busy) return;
+      busy = true;
       try {
-        const run = simulator.next();
-        console.log(`${new Date().toLocaleTimeString()}  ${run.role}: ${run.summary}`);
+        console.log(`${new Date().toLocaleTimeString()}  ${await agents.next()}`);
       } catch (err) {
-        console.error('Simulated run failed:', err);
+        console.error('Demo agent failed:', err.message);
+      } finally {
+        busy = false;
       }
     }, interval * 1000);
+  } else {
+    console.log('Demo agents are off (TRY_INTERVAL=0).');
   }
-  console.log('You can also start a run yourself with the buttons on the page.');
-  console.log(`Agents can connect over MCP: claude mcp add --transport http board http://localhost:${port}/api/p/${project}/mcp\n`);
+  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/api/p/${project}/mcp\n`);
 });

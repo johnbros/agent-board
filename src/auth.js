@@ -4,7 +4,8 @@
 // tokens file, next to a name and a scope:
 //
 //   owner  the human: everything, including reorder, pin, asks and tells.
-//   agent  scheduled runs: read the board, and act only as the roles listed.
+//   agent  everything the owner runs: read the board, and act as whatever role
+//          it says it is on each call. One agent key covers every role.
 //
 // Either kind can be limited to some projects. The old single BOARD_TOKEN still
 // works and counts as an owner token for every project.
@@ -33,7 +34,7 @@ export const newToken = () => `brd_${randomBytes(32).toString('base64url')}`;
 export const normRole = (role) => String(role ?? '').trim().slice(0, 40).toLowerCase();
 
 /** The caller when the server has no tokens at all: the local, single-user demo. */
-export const OPEN = Object.freeze({ name: 'open', scope: 'owner', roles: '*', projects: '*' });
+export const OPEN = Object.freeze({ name: 'open', scope: 'owner', projects: '*' });
 
 /** Check and tidy one tokens-file entry. Throws on anything malformed. */
 export function checkEntry(e) {
@@ -42,15 +43,14 @@ export function checkEntry(e) {
   if (RESERVED.has(e.name)) throw new Error(`${e.name} is a reserved token name`);
   if (!SCOPES.includes(e.scope)) throw new Error(`Token ${e.name}: scope must be owner or agent`);
   if (!HASH.test(e.hash || '')) throw new Error(`Token ${e.name}: hash must be 64 hex characters`);
-  const list = (v, what) => {
-    if (v === undefined || v === '*') return '*';
-    if (!Array.isArray(v) || !v.length || v.some((x) => typeof x !== 'string' || !x.trim()))
-      throw new Error(`Token ${e.name}: ${what} must be "*" or a list of names`);
-    return v.includes('*') ? '*' : v.map((x) => (what === 'roles' ? normRole(x) : x.trim()));
-  };
-  const roles = e.scope === 'owner' ? '*' : list(e.roles, 'roles');
-  if (e.scope === 'agent' && e.roles === undefined) throw new Error(`Token ${e.name}: an agent token needs roles`);
-  return { name: e.name, hash: e.hash, scope: e.scope, roles, projects: list(e.projects, 'projects'), created: e.created || '' };
+  const p = e.projects;
+  let projects = '*';
+  if (p !== undefined && p !== '*') {
+    if (!Array.isArray(p) || !p.length || p.some((x) => typeof x !== 'string' || !x.trim()))
+      throw new Error(`Token ${e.name}: projects must be "*" or a list of names`);
+    projects = p.includes('*') ? '*' : p.map((x) => x.trim());
+  }
+  return { name: e.name, hash: e.hash, scope: e.scope, projects, created: e.created || '' };
 }
 
 export function readTokensFile(path) {
@@ -73,10 +73,9 @@ export function readTokensFile(path) {
 
 export function writeTokensFile(path, entries) {
   const tmp = `${path}.${process.pid}.tmp`;
-  const out = entries.map(({ name, hash, scope, roles, projects, created }) => ({
+  const out = entries.map(({ name, hash, scope, projects, created }) => ({
     name,
     scope,
-    ...(scope === 'agent' ? { roles } : {}),
     projects,
     hash,
     created,
@@ -92,7 +91,7 @@ export function writeTokensFile(path, entries) {
 export class Auth {
   /** @param {{token?: string, tokensFile?: string, recheckMs?: number}} opts */
   constructor({ token = '', tokensFile = '', recheckMs = 3000 } = {}) {
-    this.legacy = token ? { name: 'BOARD_TOKEN', hash: hashToken(token), scope: 'owner', roles: '*', projects: '*' } : null;
+    this.legacy = token ? { name: 'BOARD_TOKEN', hash: hashToken(token), scope: 'owner', projects: '*' } : null;
     this.tokensFile = tokensFile;
     this.recheckMs = recheckMs;
     this.entries = [];
@@ -139,20 +138,14 @@ export class Auth {
     for (const e of this.legacy ? [this.legacy, ...this.entries] : this.entries) {
       if (timingSafeEqual(given, Buffer.from(e.hash, 'hex')) && !found) found = e;
     }
-    return found && { name: found.name, scope: found.scope, roles: found.roles, projects: found.projects };
+    return found && { name: found.name, scope: found.scope, projects: found.projects };
   }
 }
 
 export const canProject = (who, project) => who.projects === '*' || who.projects.includes(project);
-export const canRole = (who, role) => who.roles === '*' || who.roles.includes(normRole(role));
 
 export function needOwner(who) {
   if (who.scope !== 'owner') throw new AuthError(403, 'Only the owner can do this', { scope: 'owner' });
-}
-
-export function needRole(who, role) {
-  if (!canRole(who, role))
-    throw new AuthError(403, `This token can't act as ${normRole(role) || 'agent'}`, { scope: `role:${normRole(role) || 'agent'}` });
 }
 
 /** A fixed-window counter per caller. Enough to stop a runaway loop, not a DDoS shield. */

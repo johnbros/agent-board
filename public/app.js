@@ -1,4 +1,4 @@
-// The human page: a ranked plan you can reorder, runs, and a live feed.
+// The human page: a ranked plan you can reorder, agent check-ins, and a live feed.
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -77,12 +77,6 @@ function renderMessages() {
     })
     .join('');
 
-  $('#sim').hidden = !state.simulated;
-  if (state.simulated && !$('#sim-buttons').childElementCount) {
-    $('#sim-buttons').innerHTML = ['planning', 'dev', 'qa']
-      .map((r) => `<button data-sim="${r}">Run ${cap(r)}</button>`)
-      .join('');
-  }
 }
 
 function render() {
@@ -123,13 +117,13 @@ function render() {
     ? state.runs
         .map(
           (r) => `<li>
-        <span class="role">${esc(cap(r.role))}</span>
-        ${r.finishedAt ? `<span class="when">finished ${when(r.finishedAt)}</span>` : `<span class="running">running since ${when(r.startedAt)}</span>`}
+        <span class="role">${esc(cap(r.role))}${r.agent ? ` (${esc(r.agent)})` : ''}</span>
+        ${r.finishedAt ? `<span class="when">checked out ${when(r.finishedAt)}</span>` : `<span class="running">working since ${when(r.startedAt)}</span>`}
         ${r.summary ? `<div>${esc(r.summary)}</div>` : ''}
       </li>`,
         )
         .join('')
-    : '<li class="empty">No runs yet.</li>';
+    : '<li class="empty">No agent has checked in yet.</li>';
 
   $('#feed').innerHTML = state.events.length
     ? state.events
@@ -227,19 +221,6 @@ $('#messages').addEventListener('click', async (ev) => {
   const btn = ev.target.closest('button[data-close]');
   if (!btn) return;
   await api('POST', p(`/messages/${btn.dataset.close}/close`));
-  await refresh();
-});
-
-$('#sim-buttons').addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('button[data-sim]');
-  if (!btn) return;
-  btn.disabled = true;
-  try {
-    await api('POST', p('/simulate'), { role: btn.dataset.sim });
-  } catch (err) {
-    alert(err.message);
-  }
-  btn.disabled = false;
   await refresh();
 });
 

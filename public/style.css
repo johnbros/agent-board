@@ -60,6 +60,4 @@ aside section { margin-bottom: 24px; }
 #messages .text { margin: 2px 0; overflow-wrap: anywhere; }
 .answer { border-left: 3px solid var(--doing); padding-left: 8px; margin-top: 6px; overflow-wrap: anywhere; }
 .answer .who { font-size: 12px; color: var(--doing); }
-#sim { margin-bottom: 8px; }
-#sim .hint { margin-bottom: 6px; }
 .warn { color: var(--pin); font-size: 13px; margin: 0 0 8px; }
