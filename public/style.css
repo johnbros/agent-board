@@ -41,10 +41,25 @@ ol, ul { list-style: none; margin: 0; padding: 0; }
 .actions button { padding: 2px 8px; font-size: 13px; }
 aside section { margin-bottom: 24px; }
 #runs li, #feed li { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin-bottom: 6px; font-size: 14px; }
-#runs .role { font-weight: 600; text-transform: capitalize; }
+#runs .role { font-weight: 600; }
 .running { color: var(--doing); }
 .when { color: var(--muted); font-size: 12px; }
 #feed li.human { border-left: 4px solid var(--pin); }
 .receipt { font-size: 12px; margin-top: 2px; color: var(--doing); }
 .receipt.waiting { color: var(--muted); }
 .empty { color: var(--muted); font-size: 14px; padding: 8px 0; }
+#talk { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+#talk textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; resize: vertical; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row select { flex: 1; }
+.seg { display: flex; gap: 14px; font-size: 14px; }
+.seg label { display: flex; gap: 4px; align-items: center; cursor: pointer; }
+#messages li { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--pin); border-radius: 10px; padding: 8px 12px; margin-bottom: 6px; font-size: 14px; }
+#messages li.closed, #messages li.handled { opacity: .6; border-left-color: var(--line); }
+#messages .head { display: flex; gap: 6px; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+#messages .text { margin: 2px 0; overflow-wrap: anywhere; }
+.answer { border-left: 3px solid var(--doing); padding-left: 8px; margin-top: 6px; overflow-wrap: anywhere; }
+.answer .who { font-size: 12px; color: var(--doing); }
+#sim { margin-bottom: 8px; }
+#sim .hint { margin-bottom: 6px; }
+.warn { color: var(--pin); font-size: 13px; margin: 0 0 8px; }

@@ -118,3 +118,40 @@ test('bad requests get clear errors', async () => {
     server.close();
   }
 });
+
+test('ask, tell and simulate over HTTP and the CLI', async () => {
+  const { store, server, url } = await boot();
+  const project = `talk${Date.now()}`;
+  const env = { ...process.env, BOARD_URL: url, BOARD_PROJECT: project };
+  const board = (...a) => run(process.execPath, ['--disable-warning=ExperimentalWarning', cli, ...a], { env });
+  const post = (path, b) =>
+    fetch(`${url}/api/p/${project}${path}`, { method: 'POST', body: JSON.stringify(b) }).then(async (r) => ({
+      status: r.status,
+      data: await r.json(),
+    }));
+  try {
+    const ask = await post('/asks', { text: 'Why?', role: 'planning' });
+    assert.equal(ask.status, 201);
+    const tell = await post('/tells', { text: 'FYI' });
+    assert.equal(tell.status, 201);
+
+    let out = await board('start', 'planning');
+    assert.match(out.stdout, new RegExp(`\\[${ask.data.message.id}\\] \\(to planning\\) Why\\?`));
+    assert.match(out.stdout, /Notes from John/);
+    out = await board('answer', String(ask.data.message.id), 'Because', 'reasons');
+    assert.match(out.stdout, /Answered/);
+    out = await board('ack', String(tell.data.message.id), '--note', 'ok', '--handled');
+    assert.match(out.stdout, /Handled/);
+    await board('finish');
+
+    const state = await (await fetch(`${url}/api/p/${project}/state`)).json();
+    const a = state.messages.find((m) => m.kind === 'ask');
+    assert.equal(a.answer, 'Because reasons');
+    assert.equal(state.messages.find((m) => m.kind === 'tell').status, 'handled');
+    assert.equal(state.simulated, false);
+    assert.equal((await post('/simulate', {})).status, 404);
+    assert.equal((await post(`/messages/${a.id}/close`, {})).data.message.status, 'closed');
+  } finally {
+    server.close();
+  }
+});

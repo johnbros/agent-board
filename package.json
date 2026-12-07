@@ -12,7 +12,7 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
-    "demo": "node --disable-warning=ExperimentalWarning bin/board.js demo",
+    "try": "node --disable-warning=ExperimentalWarning src/try.js",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
   }
 }

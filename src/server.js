@@ -18,9 +18,9 @@ const MAX_BODY = 1_000_000;
 
 /**
  * Build the HTTP server. Exported so tests can run it on a random port.
- * @param {{store: Store, token?: string}} opts
+ * @param {{store: Store, token?: string, simulator?: import('./simulate.js').Simulator}} opts
  */
-export function createBoardServer({ store, token }) {
+export function createBoardServer({ store, token, simulator }) {
   const tokenBuf = token ? Buffer.from(token) : null;
 
   function authorized(req, url) {
@@ -58,7 +58,19 @@ export function createBoardServer({ store, token }) {
       const route = `${req.method} ${rest}`;
       let x;
 
-      if (route === 'GET /state') return send(res, 200, store.state(project));
+      if (route === 'GET /state') {
+        return send(res, 200, { ...store.state(project), simulated: simulator?.project === project });
+      }
+      if (route === 'POST /simulate') {
+        if (simulator?.project !== project) return send(res, 404, { error: 'No simulated agents here' });
+        const b = await body(req);
+        try {
+          return send(res, 200, { run: b.role ? simulator.run(b.role) : simulator.next() });
+        } catch (err) {
+          if (err instanceof BoardError) throw err;
+          return send(res, 400, { error: err.message });
+        }
+      }
       if (route === 'GET /plan') return send(res, 200, { plan: store.plan(project) });
       if (route === 'GET /stream') return stream(req, res, store, project);
 
@@ -85,7 +97,25 @@ export function createBoardServer({ store, token }) {
         return send(res, 200, { item });
       }
 
+      if ((x = rest.match(/^\/asks\/(\d+)\/answer$/)) && req.method === 'POST') {
+        const b = await body(req);
+        return send(res, 200, { message: store.answer(project, Number(x[1]), { runId: b.run, role: b.role, text: b.text }) });
+      }
+      if ((x = rest.match(/^\/tells\/(\d+)\/ack$/)) && req.method === 'POST') {
+        const b = await body(req);
+        const message = store.ack(project, Number(x[1]), { runId: b.run, role: b.role, note: b.note, handled: !!b.handled });
+        return send(res, 200, { message });
+      }
+
       // Human side
+      if (route === 'POST /asks' || route === 'POST /tells') {
+        const b = await body(req);
+        const kind = rest === '/asks' ? 'ask' : 'tell';
+        return send(res, 201, { message: store.humanMessage(project, kind, { text: b.text, role: b.role }) });
+      }
+      if ((x = rest.match(/^\/messages\/(\d+)\/close$/)) && req.method === 'POST') {
+        return send(res, 200, { message: store.humanCloseMessage(project, Number(x[1])) });
+      }
       if (route === 'POST /items') {
         const b = await body(req);
         return send(res, 201, { plan: store.humanAdd(project, b) });
