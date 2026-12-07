@@ -49,7 +49,10 @@ const RECALL_DOC = 'status/search-recall.md';
 /** Where a plan item lives in the work tree: tickets under the release, the rest under the app. */
 export function workPath(it) {
   const m = it.key.match(/^lantern#(\d+)$/);
-  return m ? `lantern/rc-4.2/LAN-${m[1]}` : `lantern/${it.key}`;
+  if (m) return `lantern/rc-4.2/LAN-${m[1]}`;
+  // Keys typed on the page can hold anything; keep only what a work path allows.
+  const seg = String(it.key).replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\.\.+/g, '.').slice(0, 64);
+  return `lantern/${seg || 'item'}`;
 }
 const COPY_QUESTION = 'Should a copied notebook start private, or keep the sharing of the one it came from?';
 

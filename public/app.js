@@ -161,6 +161,7 @@ async function refresh() {
         if (route.view === 'board' && route.rest[0] === 't') detail = (await api('GET', p(`/threads/${enc(route.rest[1])}`))).thread;
         if (route.view === 'docs' && route.rest.length) detail = (await api('GET', p(`/docs/${route.rest.map(enc).join('/')}`))).doc;
         if (route.view === 'memory' && route.rest[0] === 'w' && route.rest.length > 1) detail = (await api('GET', p(`/work/${route.rest.slice(1).map(enc).join('/')}`))).node;
+        if (route.view === 'memory' && route.rest[0] === 'c' && route.rest[1]) detail = await api('GET', p(`/notes?category=${enc(route.rest[1])}&limit=500`));
         if (route.view === 'memory' && route.rest[0] === 's') detail = await api('GET', p(`/search?q=${enc(route.rest[1] || '')}&limit=40`));
       } catch (err) {
         detailError = err.status === 404 ? 'not-found' : err.message;
@@ -657,7 +658,7 @@ function memoryView() {
   else if (detailError) body = `<p class="empty">Couldn't load it: ${esc(detailError)}</p>`;
   else if (route.rest[0] === 'w' && detail) body = nodePane(detail);
   else if (route.rest[0] === 's' && detail) body = searchPane(detail);
-  else if (route.rest[0] === 'c') body = categoryPane(categories.find((c) => c.name === route.rest[1]), notes.filter((n) => n.category === route.rest[1]));
+  else if (route.rest[0] === 'c') body = categoryPane(categories.find((c) => c.name === route.rest[1]), detail ? detail.notes : notes.filter((n) => n.category === route.rest[1]));
   else body = memoryHome(categories, notes);
   return `<div class="docs-layout">
     <nav class="tree" aria-label="Work tree">${searchBox(route.rest[0] === 's' ? route.rest[1] : '')}${workTreeNav(tree, active)}</nav>

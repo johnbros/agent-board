@@ -111,7 +111,7 @@ const short = (s, n = 80) => {
  */
 export function checkWorkPath(v) {
   if (typeof v !== 'string') throw new BoardError(400, 'path must be a string, like "lantern/rc-4.2/LAN-212"');
-  const p = v.trim().replace(/^work\//, '').replace(/^\/+|\/+$/g, '').replace(/\.md$/, '');
+  const p = v.trim().replace(/^\/+|\/+$/g, '');
   if (!p) throw new BoardError(400, 'path is required, like "lantern/rc-4.2/LAN-212"');
   const segs = p.split('/');
   if (segs.length > MAX_DEPTH) throw new BoardError(400, `the work tree is at most ${MAX_DEPTH} levels deep`);
@@ -191,7 +191,7 @@ export const memoryMethods = {
       try {
         return this.db
           .prepare(
-            `SELECT kind, ref, title, snippet(search, 4, '[', ']', '…', 16) AS snip, bm25(search, 4.0, 1.0) AS rank
+            `SELECT kind, ref, title, snippet(search, 4, '[', ']', '…', 16) AS snip, bm25(search, 0, 0, 0, 4.0, 1.0) AS rank
              FROM search WHERE search MATCH ? AND project = ? ${kindSql} ORDER BY rank LIMIT ?`,
           )
           .all(match, project, ...want, limit);
@@ -281,7 +281,8 @@ export const memoryMethods = {
           ? `"${name}" was proposed before and ${this.owner} declined it. Use one of the accepted categories.`
           : `"${name}" already exists (${existing.status}). ${existing.status === 'accepted' ? 'File notes in it.' : `It's waiting on ${this.owner}.`}`);
       }
-      if (this.db.prepare('SELECT COUNT(*) AS n FROM categories WHERE project = ?').get(project).n >= MAX_CATEGORIES) {
+      // Agents can't fill the board with proposals; declined ones don't count, and the owner is never capped.
+      if (run && this.db.prepare(`SELECT COUNT(*) AS n FROM categories WHERE project = ? AND status != 'declined'`).get(project).n >= MAX_CATEGORIES) {
         throw new BoardError(409, `This board has ${MAX_CATEGORIES} categories of its own already. Use one of them.`);
       }
       const at = this.stamp();
@@ -558,6 +559,11 @@ export const memoryMethods = {
       if (on !== undefined) set.node_id = on === null || on === '' ? null : this.ensureNode(project, on, { by: this.owner }).id;
       if (status !== undefined) {
         if (!['active', 'archived'].includes(status)) throw new BoardError(400, 'status is "active" or "archived"');
+        if (status === 'active' && n.status === 'replaced') throw new BoardError(409, `Note ${n.id} was replaced by ${n.replaced_by}; edit that one instead`);
+        if (status === 'active' && n.status !== 'active') {
+          const c = this.category(project, set.category ?? n.category);
+          if (!c || c.status !== 'accepted') throw new BoardError(409, `"${n.category}" isn't an accepted category any more; restore it with another category`);
+        }
         set.status = status;
       }
       const cols = Object.keys(set).filter((k) => set[k] !== n[k]);

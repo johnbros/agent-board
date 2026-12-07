@@ -35,7 +35,8 @@ Work memory:
                                   and print its notes, earlier sessions and related posts.
                                   Starts a run as --role (default "session") if none is open.
   board remember --category c "text"
-                                  File a note. Add --on <path> for where (default: board-wide),
+                                  File a note. Add --on <path> for where (default: what this run
+                                  last started work on; how-i-work and tools go board-wide),
                                   --title, --lifespan lasting|working, --replaces <note id>.
   board recall "words"            Search notes, docs, posts and the work tree.
 

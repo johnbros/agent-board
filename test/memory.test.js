@@ -13,7 +13,8 @@ import { Auth, hashToken, writeTokensFile } from '../src/auth.js';
 const P = 'work';
 
 test('work paths: tiers by /, case-insensitive, nothing that escapes', () => {
-  assert.equal(checkWorkPath(' work/lantern/rc-4.2/LAN-212.md '), 'lantern/rc-4.2/LAN-212');
+  assert.equal(checkWorkPath(' /lantern/rc-4.2/LAN-212/ '), 'lantern/rc-4.2/LAN-212');
+  assert.equal(checkWorkPath('work/notes.md'), 'work/notes.md', 'a tier may be called work, and a name may end in .md');
   for (const bad of ['', '/', 'a/../b', 'a//b', 'a b', '.hidden', 'a/b/c/d/e/f/g', 'x'.repeat(65)]) {
     assert.throws(() => checkWorkPath(bad), /path|levels|deep/, bad);
   }
@@ -69,6 +70,10 @@ test('categories: agents file in accepted ones and propose new ones; the owner d
   s.decideCategory(P, 'vibes', false);
   assert.throws(() => s.addCategory(P, { runId: run, name: 'vibes', description: 'again' }), /declined/);
   assert.throws(() => s.decideCategory(P, 'gotcha', false), /built in/);
+  // Agents can't fill the board with proposals, but the owner is never locked out.
+  for (let i = 0; i < 45; i++) try { s.addCategory(P, { runId: run, name: `spam-${i}`, description: 'x' }); } catch {}
+  assert.throws(() => s.addCategory(P, { runId: run, name: 'one-more', description: 'x' }), /already/);
+  assert.equal(s.addCategory(P, { name: 'owners-own', description: 'Mine.' }).status, 'accepted');
 });
 
 test("notes: replacing retires the old one, agents can't replace the owner's, the owner edits and archives", () => {
@@ -92,6 +97,10 @@ test("notes: replacing retires the old one, agents can't replace the owner's, th
   assert.equal(s.editNote(P, w.id, { status: 'active', on: '' }).on, null);
   assert.equal(s.search(P, 'migration').results.length, 1);
   assert.throws(() => s.remember(P, { runId: run, text: 'x'.repeat(4001), category: 'gotcha' }), /library doc/);
+  // A replaced note stays replaced: only its newest version is live.
+  const v1 = s.remember(P, { runId: run, text: 'v1', category: 'gotcha' });
+  s.remember(P, { runId: run, text: 'v2', category: 'gotcha', replaces: v1.id });
+  assert.throws(() => s.editNote(P, v1.id, { status: 'active' }), /replaced by/);
 });
 
 test('search covers notes, docs, posts and the work tree, and falls back to any word', () => {
@@ -102,6 +111,10 @@ test('search covers notes, docs, posts and the work tree, and falls back to any 
   s.remember(P, { runId: run, text: 'IndexedDB quota is 50 MB on Safari.', category: 'gotcha' });
   s.putNode(P, { runId: run, path: 'lantern/LAN-237', title: 'Offline mode PR', summary: 'Waiting on review.' });
   const kinds = (q, o) => s.search(P, q, o).results.map((h) => h.kind).sort();
+  // A match in the title ranks above one in the body.
+  s.remember(P, { runId: run, text: 'Body mentions zebra once.', category: 'gotcha' });
+  s.remember(P, { runId: run, text: 'Nothing here.', category: 'gotcha', title: 'Zebra' });
+  assert.equal(s.search(P, 'zebra').results[0].title, 'Zebra');
   assert.deepEqual(kinds('indexeddb'), ['doc', 'note']);
   assert.deepEqual(kinds('offline'), ['doc', 'post', 'work']);
   assert.deepEqual(kinds('offline', { kinds: ['post'] }), ['post']);

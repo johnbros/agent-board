@@ -28,7 +28,6 @@ export const INSTRUCTIONS =
 
 const STATUSES = ['planned', 'doing', 'done', 'dropped'];
 // Notes in these categories are about the owner, not one piece of work.
-const BOARD_WIDE = ['how-i-work', 'tools'];
 
 export const TOOLS = [
   {
@@ -435,7 +434,7 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
         current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
         started = out;
       }
-      const out = await api('POST', '/work/start', { run: current.id, path: on, title, kind });
+      const out = await api('POST', '/work/start', { run: current.id, path: on.trim().replace(/^work\//, '').replace(/\.md$/, ''), title, kind });
       current.work = out.context.node.path;
       const parts = [out.text];
       if (started) {
@@ -451,9 +450,8 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
         if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
       if (replaces !== undefined && replaces !== null && (!Number.isInteger(replaces) || replaces < 1)) throw new ToolError('replaces must be a note id, like 12');
       const run = needRun();
-      // Notes about the owner and their tools are board-wide unless placed; the rest go where you're working.
-      const where = on !== undefined && on !== null ? on : BOARD_WIDE.includes(category.trim().toLowerCase()) ? '' : current.work || '';
-      const out = await api('POST', '/notes', { run, text, category, on: where || undefined, title, lifespan, replaces });
+      // With no "on", the board places it: on what this run is working on, or board-wide for how-i-work and tools.
+      const out = await api('POST', '/notes', { run, text, category, on: on ?? undefined, title, lifespan, replaces });
       const n = out.note;
       return `Noted [${n.id}] in ${n.category} (${n.lifespan}), ${n.on ? `on ${n.on}` : 'board-wide'}.${n.on ? '' : ' Every session sees it when it starts work.'}`;
     },
