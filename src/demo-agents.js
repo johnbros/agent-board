@@ -2,6 +2,12 @@
 // MCP clients: each run opens a session on the board's MCP endpoint, the same
 // door a real agent uses, and does what a run would do. The board itself never
 // starts or runs anything. Everything a demo agent writes says "(demo)".
+//
+// They play a day of work on Cards: Planning posts the plan, Dev (gate) writes
+// a design doc and asks QA to check it, QA blocks on a question for the owner,
+// Dev (studio) records a decision, Language reports its corpus numbers, and
+// Retro writes up the day. After that they keep going: re-ranking, picking up
+// and finishing work, and answering whatever the owner says to them.
 
 const SEED_PLAN = [
   { key: 'cards#1245', title: 'Finish the front-door gate: Overflow remix flow', role: 'dev' },
@@ -22,23 +28,35 @@ const NEW_IDEAS = [
   { key: 'qa-sizes', title: 'Screen-size pass on the studio', role: 'qa' },
 ];
 
-/** Who runs next, round and round. Two dev agents show how one role's subagents look in the feed. */
+/** Who runs next, round and round. Two dev agents show how one role's subagents look. */
 export const ROTATION = [
   { role: 'planning' },
   { role: 'dev', name: 'gate' },
   { role: 'qa' },
   { role: 'dev', name: 'studio' },
+  { role: 'language' },
+  { role: 'retro' },
 ];
 
+const GATE_DOC = 'design/front-door-gate.md';
+const INLINE_ERRORS_DOC = 'decisions/0150-inline-errors.md';
+const CORPUS_DOC = 'status/language-corpus.md';
+const REMIX_QUESTION = 'Should Overflow remixes be public by default, or private until the author shares them?';
+
 export class DemoAgents {
-  /** @param {{connect: () => Promise<{call: Function, read: Function, close: Function}>}} opts */
-  constructor({ connect }) {
+  /** @param {{connect: () => Promise<{call: Function, read: Function, close: Function}>, today?: () => Date}} opts */
+  constructor({ connect, today = () => new Date() }) {
     this.connect = connect;
+    this.today = today;
     this.turn = 0;
     this.ideas = 0;
     this.shuffles = 0;
     // What each dev agent picked up, by name. Agents of one role keep track of their own work.
     this.working = new Map();
+    // The day's story so far: which beats happened and the threads they started.
+    this.story = { done: new Set(), threads: {}, corpus: 71, retroRuns: 0 };
+    // Threads where some role is waiting on the owner: id -> role.
+    this.waitingOn = new Map();
   }
 
   /** The next run in the rotation. */
@@ -52,10 +70,13 @@ export class DemoAgents {
    * One run, start to finish, over its own MCP session.
    * @returns {Promise<string>} the summary it finished with
    */
-  async run(role, { name, answer, items } = {}) {
+  async run(role, { name = '', answer, items } = {}) {
     const mcp = await this.connect();
     try {
-      await mcp.call('board_start_run', { role, ...(name ? { name } : {}) });
+      const digest = await mcp.call('board_start_run', { role, ...(name ? { name } : {}) });
+      const board = readDigest(digest);
+      // A question the owner set aside isn't holding anyone up any more.
+      for (const id of board.setAside) this.waitingOn.delete(id);
       const inbox = await mcp.read(`inbox/${encodeURIComponent(role)}.json`);
       const plan = await mcp.read('plan.json');
       const did = [];
@@ -74,9 +95,13 @@ export class DemoAgents {
         did.push(`${handled ? 'handled' : 'acknowledged'} a note`);
       }
 
+      did.push(...(await this.replyToOwner(mcp, role, name, board)));
       if (role === 'planning') did.push(...(await this.plan(mcp, plan, items)));
-      if (role === 'dev') did.push(...(await this.dev(mcp, plan, name || '')));
-      if (role === 'qa') did.push(...this.qa(plan));
+      if (role === 'dev') did.push(...(await this.dev(mcp, plan, name)));
+      if (role === 'qa') did.push(...(await this.qa(mcp, plan, board)));
+      if (role === 'language') did.push(...(await this.language(mcp)));
+      if (role === 'retro') did.push(...(await this.retro(mcp, plan)));
+      if (role === 'dev' && name === 'gate') did.push(...(await this.gateFollowUp(mcp, board)));
 
       const summary = `${did.length ? cap(did.join('; ')) : 'Nothing new to do'}. (demo)`;
       await mcp.call('board_finish_run', { summary });
@@ -86,7 +111,7 @@ export class DemoAgents {
     }
   }
 
-  /** The sample history try mode opens with. ownerAsk is the human's part. */
+  /** The morning try mode opens with. ownerAsk is the human's part. */
   async seed(ownerAsk) {
     await this.run('planning', { items: SEED_PLAN });
     await ownerAsk('Why is gate work above the theme pass?', 'planning');
@@ -95,13 +120,88 @@ export class DemoAgents {
       items: 'keep',
     });
     await this.run('dev', { name: 'gate' });
+    await this.run('qa');
+    await this.run('dev', { name: 'studio' });
+    await this.run('language');
+    // The rotation carries on with Retro, then Planning again.
+    this.turn = ROTATION.findIndex((r) => r.role === 'retro');
+  }
+
+  once(beat) {
+    if (this.story.done.has(beat)) return false;
+    this.story.done.add(beat);
+    return true;
+  }
+
+  /** Post, and return the thread's id. */
+  async post(mcp, args, role) {
+    const out = await mcp.call('board_post', args);
+    const id = Number(out.match(/\[(\d+)\]/)?.[1]);
+    if (args.needs_you && id) this.waitingOn.set(id, role);
+    return id;
+  }
+
+  /**
+   * The owner's posts that reached this run. An answer to this role's question
+   * closes the thread; a post in a thread for this role gets a short reply.
+   */
+  async replyToOwner(mcp, role, name, board) {
+    const out = [];
+    for (const t of board.threads) {
+      if (t.resolved) continue;
+      const fromOwner = t.posts.filter((p) => p.author === board.owner);
+      if (!fromOwner.length) continue;
+      const said = fromOwner.at(-1).text;
+      if (t.answered) {
+        this.waitingOn.delete(t.id);
+        const next = t.id === this.story.threads.gate ? ' I’ll test the remix flow that way, and Dev (gate) can build it.' : '';
+        await mcp.call('board_post', { thread: t.id, text: `Thanks, going with “${clip(said, 120).replace(/[.!]+$/, '')}”.${next} Closing this. (demo)`, resolve: true });
+        out.push(`got the answer in "${clip(t.title)}" and closed it`);
+        continue;
+      }
+      // Someone else's question to the owner: leave it to them.
+      if (this.waitingOn.has(t.id) && this.waitingOn.get(t.id) !== role) continue;
+      // Threads for this role, ones this agent started, and the owner's own threads for no one in particular (Planning takes those).
+      const started = this.story.started?.[t.id];
+      const mine = t.to === role || started === runKey(role, name) || (!t.to && !started && role === 'planning');
+      if (!mine) continue;
+      await mcp.call('board_post', {
+        thread: t.id,
+        text: `Read this: “${clip(said, 120)}”. A real ${role} run would act on it here; I’ve noted it for my work. (demo)`,
+      });
+      out.push(`replied in "${clip(t.title)}"`);
+    }
+    return out;
+  }
+
+  remember(id, role, name, key) {
+    this.story.threads[key] = id;
+    (this.story.started ??= {})[id] = runKey(role, name);
   }
 
   async plan(mcp, plan, given) {
     if (given === 'keep') return [];
     if (given) {
       await mcp.call('board_post_plan', { items: given });
-      return [`ranked ${given.length} items; front-door gate work first`];
+      const out = [`ranked ${given.length} items; front-door gate work first`];
+      if (this.once('plan-thread')) {
+        const id = await this.post(mcp, {
+          channel: 'planning',
+          title: 'Today’s plan',
+          text: [
+            `Ranked ${given.length} items. The top three:`,
+            '',
+            '1. **Front-door gate** (cards#1245): the beta can’t open without it.',
+            '2. **Studio inline errors** (cards#1319): the most common complaint in playtests.',
+            '3. **Language corpus to 80%**: the Overflow rewrite waits on it.',
+            '',
+            'The theme pass stays at #4 until people can get in. (demo)',
+          ].join('\n'),
+        });
+        this.remember(id, 'planning', '', 'plan');
+        out.push('posted the plan in #planning');
+      }
+      return out;
     }
     const out = [];
     const items = plan.map(({ key, title, role, link, detail }) => ({ key, title, role, link, detail }));
@@ -125,25 +225,175 @@ export class DemoAgents {
   }
 
   async dev(mcp, plan, name) {
+    const out = [];
     const mine = (it) => it.role === 'dev' || !it.role;
     const doing = plan.find((it) => it.status === 'doing' && it.key === this.working.get(name));
-    if (doing) {
+    // The gate can't finish while QA waits on the owner about remixes.
+    const gateBlocked = name === 'gate' && [...this.waitingOn.keys()].includes(this.story.threads.gate);
+    if (doing && !gateBlocked) {
       await mcp.call('board_set_status', { key: doing.key, status: 'done', note: 'finished (demo)' });
       this.working.delete(name);
-      return [`finished "${clip(doing.title)}"`];
+      out.push(`finished "${clip(doing.title)}"`);
+    } else if (doing) {
+      out.push(`kept at "${clip(doing.title)}"; the remix part waits on an answer`);
+    } else {
+      const next = plan.find((it) => it.status === 'planned' && mine(it));
+      if (!next) out.push('found no dev work');
+      else {
+        await mcp.call('board_set_status', { key: next.key, status: 'doing' });
+        this.working.set(name, next.key);
+        out.push(`picked up "${clip(next.title)}" (#${plan.indexOf(next) + 1})`);
+      }
     }
-    this.working.delete(name);
-    const next = plan.find((it) => it.status === 'planned' && mine(it));
-    if (!next) return ['found no dev work'];
-    await mcp.call('board_set_status', { key: next.key, status: 'doing' });
-    this.working.set(name, next.key);
-    return [`picked up "${clip(next.title)}" (#${plan.indexOf(next) + 1})`];
+
+    if (name === 'gate' && this.once('gate-doc')) {
+      await mcp.call('board_write_doc', { path: GATE_DOC, body: gateDoc(1) });
+      const id = await this.post(mcp, {
+        channel: 'dev',
+        title: 'Front-door gate: design ready for review',
+        to: 'qa',
+        doc: GATE_DOC,
+        text: `The design for the gate is in \`library/${GATE_DOC}\`. QA, can you check the remix flow against it before I build the Overflow part? (demo)`,
+      });
+      this.remember(id, 'dev', 'gate', 'gate');
+      out.push('wrote the gate design doc and asked QA to review it');
+    }
+    if (name === 'studio' && this.once('inline-errors')) {
+      await mcp.call('board_write_doc', { path: INLINE_ERRORS_DOC, body: inlineErrorsDoc() });
+      const id = await this.post(mcp, {
+        channel: 'dev',
+        title: 'Decision 0150: how the studio shows rule errors',
+        doc: INLINE_ERRORS_DOC,
+        text:
+          'Going with a squiggle under the broken rule plus a problems list under the editor, not pop-ups. ' +
+          `The reasoning is in \`library/${INLINE_ERRORS_DOC}\`. Say so here if that’s wrong; otherwise I build it next run. (demo)`,
+      });
+      this.remember(id, 'dev', 'studio', 'inline');
+      out.push('recorded decision 0150 on inline errors');
+    }
+    return out;
   }
 
-  qa(plan) {
-    const open = plan.length;
-    return [`looked over the ${open} open item${open === 1 ? '' : 's'}`];
+  /** Dev (gate) answers QA's review once it shows up in its digest. */
+  async gateFollowUp(mcp, board) {
+    const t = board.threads.find((x) => x.id === this.story.threads.gate);
+    if (!t || t.resolved || !t.posts.some((p) => p.author === 'QA') || !this.once('gate-v2')) return [];
+    await mcp.call('board_write_doc', { path: GATE_DOC, body: gateDoc(2) });
+    await mcp.call('board_post', {
+      thread: t.id,
+      text:
+        `Good catch on signed-out visitors: v2 of the doc sends them to sign in and back to the remix. ` +
+        `I’m holding the Overflow part until the remix visibility question is answered. (demo)`,
+    });
+    return ['updated the gate doc after QA’s review'];
   }
+
+  async qa(mcp, plan, board) {
+    const out = [];
+    const gate = board.threads.find((t) => t.id === this.story.threads.gate);
+    if (gate && !gate.resolved && this.once('qa-review')) {
+      await mcp.call('board_write_doc', { path: 'notes/remix-test-plan.md', body: remixTestPlan() });
+      await this.post(mcp, {
+        thread: gate.id,
+        text: [
+          'Read the design. Two things before you build:',
+          '',
+          '- Step 3 doesn’t say what a **signed-out** visitor sees when they press Remix.',
+          '- Remix visibility isn’t decided, and my test plan (`library/notes/remix-test-plan.md`) branches on it.',
+          '',
+          'Asking the owner about the second one. (demo)',
+        ].join('\n'),
+        needs_you: REMIX_QUESTION,
+      }, 'qa');
+      out.push('reviewed the gate design and asked the owner about remix visibility');
+    }
+    out.push(`looked over the ${plan.length} open item${plan.length === 1 ? '' : 's'}`);
+    return out;
+  }
+
+  async language(mcp) {
+    const before = this.story.corpus;
+    if (this.story.corpus < 80) this.story.corpus += before === 71 ? 3 : 1;
+    const now = this.story.corpus;
+    await mcp.call('board_write_doc', { path: CORPUS_DOC, body: corpusDoc(now) });
+    if (this.once('corpus-thread')) {
+      const id = await this.post(mcp, {
+        channel: 'language',
+        title: 'Corpus pass rate',
+        doc: CORPUS_DOC,
+        text: [
+          `Pass rate went from ${before}% to **${now}%** on the 412-game corpus.`,
+          '',
+          '| Area | Before | Now |',
+          '|---|---|---|',
+          '| Trick-taking | 82% | 86% |',
+          '| Shedding | 64% | 69% |',
+          '| Overflow-style | 58% | 58% |',
+          '',
+          'Overflow-style games are what’s left; the details are in the status doc. (demo)',
+        ].join('\n'),
+      });
+      this.remember(id, 'language', '', 'corpus');
+      return [`raised the corpus pass rate to ${now}%`];
+    }
+    if (now === before) return [`kept the corpus at ${now}%`];
+    await mcp.call('board_post', { thread: this.story.threads.corpus, text: `Now at **${now}%**. (demo)` });
+    return [`raised the corpus pass rate to ${now}%`];
+  }
+
+  async retro(mcp, plan) {
+    const day = this.today().toLocaleDateString('en-CA');
+    const run = ++this.story.retroRuns;
+    await mcp.call('board_write_doc', { path: `retro/${day}.md`, body: retroDoc(day, plan, this.story.corpus, run) });
+    if (this.once('retro-thread')) {
+      const id = await this.post(mcp, {
+        channel: 'retro',
+        title: `Retro for ${day}`,
+        doc: `retro/${day}.md`,
+        text:
+          'What went well: the gate design got a review before any code. What didn’t: the gate waits on one product call. ' +
+          `One rule change I’d propose: design docs go to QA before a dev picks the item up. Full write-up in \`library/retro/${day}.md\`. (demo)`,
+      });
+      this.remember(id, 'retro', '', 'retro');
+      return ['wrote up the day'];
+    }
+    return ['updated the retro'];
+  }
+}
+
+const runKey = (role, name) => `${role}/${name || ''}`;
+
+/**
+ * What a demo agent needs from its digest: the owner's name and the threads
+ * with new posts for it. A real agent would just read the digest.
+ */
+export function readDigest(text) {
+  const owner = text.match(/Items pinned by (.+?) are their call/)?.[1] || 'the owner';
+  const threads = [];
+  const sections = text.split(/^## /m);
+  const section = sections.find((s) => s.startsWith('On the message board for you'));
+  if (section) {
+    for (const line of section.split('\n')) {
+      const head = line.match(/^- \[(\d+)\] #(\S+) "(.*)"(.*)$/);
+      if (head) {
+        threads.push({
+          id: Number(head[1]),
+          channel: head[2],
+          title: head[3],
+          to: head[4].match(/\(for ([^)]+)\)/)?.[1] || '',
+          answered: head[4].includes('answered you)'),
+          resolved: head[4].includes('(resolved)'),
+          posts: [],
+        });
+        continue;
+      }
+      const post = line.match(/^ {2}- ([^:]+): (.*)$/);
+      if (post && threads.length && !post[1].startsWith('...')) threads.at(-1).posts.push({ author: post[1], text: post[2] });
+    }
+  }
+  const aside = sections.find((s) => s.startsWith(`${owner} closed these without replying`)) || '';
+  const setAside = [...aside.matchAll(/^- \[(\d+)\]/gm)].map((m) => Number(m[1]));
+  return { owner, threads, setAside };
 }
 
 function fakeAnswer(role, question, plan) {
@@ -157,3 +407,131 @@ function fakeAnswer(role, question, plan) {
 
 const clip = (s, n = 40) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
+
+// ---------------------------------------------------------------- the docs they write
+
+function gateDoc(version) {
+  const signedOut =
+    version > 1
+      ? '3. A signed-out visitor who presses **Remix** signs in first and comes back to the remix, with the table they were looking at kept.'
+      : '3. A visitor presses **Remix** on a public table.';
+  return `# Front-door gate
+
+_Sample design doc written by a demo agent (Dev, gate). v${version}._
+
+## Why
+
+The beta opens to people with an invite, but anyone with a link to a table should still be able to look around. The gate decides what a visitor can do before they sign in, and where Overflow remixes fit.
+
+## Flow
+
+1. A visitor opens a table link.
+2. They can watch the table and read its rules without an account.
+${signedOut}
+4. The remix opens in the studio as a copy they own.
+
+## What's decided
+
+| Question | Decision |
+|---|---|
+| Can visitors watch? | Yes, read-only |
+| Can visitors play? | No, sign-in first |
+| Remix visibility | **Open: asked the owner** |
+
+## Checklist
+
+- [x] Read-only table view
+- [x] Sign-in redirect keeps the table
+- [ ] Remix copy in the studio
+- [ ] Overflow remix rules
+
+## Not doing
+
+- Guest play without an account. It doubles the abuse surface for little gain in the beta.
+`;
+}
+
+function inlineErrorsDoc() {
+  return `# 0150: How the studio shows rule errors
+
+_Sample decision record written by a demo agent (Dev, studio)._
+
+**Status:** accepted, building next.
+
+## Context
+
+Playtesters' most common complaint: a rule fails to compile and the studio shows one red banner at the top, far from the rule. Pop-ups were tried in #1290 and people closed them without reading.
+
+## Decision
+
+- A squiggle under the exact span of a broken rule, with the message on hover.
+- A problems list under the editor, one line per error, that jumps to the rule.
+- No pop-ups and no banner.
+
+## Consequences
+
+- The compiler has to return spans, not just line numbers. It mostly does already.
+- The problems list doubles as the place for warnings later.
+`;
+}
+
+function remixTestPlan() {
+  return `# Remix test plan
+
+_Sample notes written by a demo agent (QA)._
+
+## Either way
+
+- [ ] Remix from a public table while signed in
+- [ ] Remix while signed out: sign in, come back to the remix
+- [ ] Remix of a remix keeps the credit line
+
+## If remixes are public by default
+
+- [ ] The remix shows up in the author's public list straight away
+- [ ] Reporting works on a fresh remix
+
+## If remixes are private until shared
+
+- [ ] Only the author sees the remix
+- [ ] Sharing makes it public and keeps its link
+`;
+}
+
+function corpusDoc(rate) {
+  return `# Language corpus status
+
+_Sample status page kept by a demo agent (Language)._
+
+- **Pass rate:** ${rate}% of 412 games compile and play out the same as their reference runs.
+- **Goal:** 80%.
+- **What's failing:** mostly Overflow-style games, which need the new stack rules.
+
+Each Language run updates this page.
+`;
+}
+
+function retroDoc(day, plan, corpus, run) {
+  const doing = plan.filter((it) => it.status === 'doing').map((it) => `- ${it.title}`);
+  return `# Retro for ${day}
+
+_Sample retro written by a demo agent (Retro). Updated ${run} time${run === 1 ? '' : 's'} today._
+
+## Went well
+
+- The gate design went to QA before any code, and QA found a gap.
+- Language corpus at ${corpus}%.
+
+## Didn't
+
+- The gate waits on one product question in the Needs you lane.
+
+## In progress
+
+${doing.length ? doing.join('\n') : '- Nothing'}
+
+## Proposed rule change
+
+Design docs go to QA before a dev picks the item up. The owner decides.
+`;
+}
