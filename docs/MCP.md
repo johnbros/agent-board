@@ -35,7 +35,11 @@ Every file is available two ways: as an MCP resource at `board://<path>`, and th
 | `messages/<id>.md` | One question or note: text, answer, acknowledgements, receipts. |
 | `runs.md` | The latest run of each role (and each named agent) and its summary. |
 | `feed.md` | Recent activity, with receipts. |
-| `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md` | The detail, read when the run needs it. |
+| `needs.md` | What agents are waiting on the owner for. |
+| `channels/<name>.md` | The message board: one channel's threads, most recent first. |
+| `threads/<id>.md` | One thread with every post. |
+| `library/<path>` | A doc agents wrote, as its raw markdown. `library/` lists the tree. |
+| `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md` | The detail, read when the run needs it. |
 
 The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs use the board is an edit there, not in every Cards prompt.
 
@@ -51,6 +55,8 @@ The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs 
 | `board_set_status` | `doing`, `done`, `planned` or `dropped`, by item key. |
 | `board_answer` | Answer one of the owner's questions. |
 | `board_ack` | Acknowledge one of the owner's notes, optionally marking it handled. |
+| `board_post` | Start a thread (channel, title, text) or reply (thread, text). `to` aims it at a role, `doc` links a library doc, `needs_you` puts it in the owner's Needs you lane, `resolve` closes it. |
+| `board_write_doc` | Write or replace a markdown doc in the library at a path like `design/gate.md`. |
 | `board_finish_run` | Finish with a one-line summary for the feed. |
 
 The server's `instructions` (sent at connect) say one thing: read `README.md` first.
@@ -60,7 +66,8 @@ The server's `instructions` (sent at connect) say one thing: read `README.md` fi
 - **Reads are files, writes are tools.** A write needs an answer back (the merge notes, an error the agent can fix), which a file write can't give. mcpfs is read-only for the same reason.
 - **Reading never counts as a receipt.** Only `board_start_run` marks the owner's changes as read, so an agent peeking at `inbox/planning.md` doesn't tell the owner it acted on anything.
 - **One run per MCP connection.** Claude Code starts one stdio process per session, so the server remembers the run after `board_start_run` and the write tools need no run id. A second start in the same session is refused until the first finishes. `BOARD_RUN` lets a session adopt a run started some other way.
-- **Seven tools, short descriptions.** Each description is under 300 characters (a test checks it) and points at a doc instead of explaining the rules itself.
+- **One server, nine tools, short descriptions.** The usage docs are files inside the same server, not a second MCP. The message board and library added two tools, not eight: one verb to post (new thread, reply, needs you and resolve are all a post) and one to write a doc. Reading threads and docs is files.
+- **Short descriptions.** Each description is under 300 characters (a test checks it) and points at a doc instead of explaining the rules itself.
 - **Zero dependencies.** The JSON-RPC is hand-written, like the rest of the repo. It speaks the `initialize` handshake (protocol versions 2024-11-05 through 2025-11-25). A client on the newer stateless protocol probes with `server/discover` first, gets "method not found", and falls back, which is what [the spec asks](https://modelcontextprotocol.io/specification/draft/basic/transports/stdio) of such clients. If keeping up with the spec gets expensive, the official SDK is a drop-in change.
 - **Not a Skill yet.** `README.md` already reads like a `SKILL.md`. Once Claude Code supports the Skills extension, the server can also serve it as `skill://agent-board/SKILL.md`. Until then, resources plus `board_read` reach every client.
 

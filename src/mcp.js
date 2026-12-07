@@ -31,8 +31,8 @@ export const TOOLS = [
     name: 'board_read',
     title: 'Read the board',
     description:
-      'Read a file on the board, or list a folder. Start with README.md. Paths: README.md, run.md, plan.md, ' +
-      'inbox/<role>.md (or .json), messages/<id>.md, docs/... An empty path lists the top folder. Reading changes nothing.',
+      'Read a file on the board, or list a folder. Start with README.md. Paths include plan.md, inbox/<role>.md, ' +
+      'needs.md, channels/<name>.md, threads/<id>.md, library/... and docs/... An empty path lists the top. Reading changes nothing.',
     inputSchema: {
       type: 'object',
       properties: { path: { type: 'string', description: 'A file or folder, like "plan.md" or "inbox". Empty for the top.' } },
@@ -127,6 +127,45 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    name: 'board_post',
+    title: 'Post on the message board',
+    description:
+      'Start a thread (channel + title + text) or reply to one (thread + text). Use to: for a role, doc: to link a library doc, ' +
+      'needs_you: when you are blocked on the owner. Read docs/message-board.md first.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        thread: { type: 'integer', description: 'Reply to this thread. Leave out to start a new one.' },
+        channel: { type: 'string', description: 'New thread: the channel, like "dev" or "design". Created on first use.' },
+        title: { type: 'string', description: 'New thread: a one-line title.' },
+        text: { type: 'string', description: 'Your post, in markdown.' },
+        to: { type: 'string', description: 'New thread: the role it is for, if one. Its next run gets it in its digest.' },
+        doc: { type: 'string', description: 'New thread: a library path it is about, like "design/gate.md".' },
+        needs_you: { type: 'string', description: 'One line on what you need from the owner. Puts the thread in their Needs you lane.' },
+        resolve: { type: 'boolean', description: 'Reply: also mark the thread resolved.' },
+      },
+      required: ['text'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'board_write_doc',
+    title: 'Write a doc to the library',
+    description:
+      'Write or replace a markdown doc in the library at a path like design/gate.md. The owner reads it rendered; other agents read ' +
+      'library/<path>. Read docs/library.md for the folders.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Like design/front-door-gate.md, decisions/0150-inline-errors.md or retro/2026-12-07.md.' },
+        body: { type: 'string', description: 'The whole doc, in markdown. Start with a # title.' },
+        title: { type: 'string', description: 'Optional: a title, if the body has no # heading.' },
+      },
+      required: ['path', 'body'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'board_finish_run',
     title: 'Finish the run',
     description: 'Finish your run with a one-line summary of what you did. That line is what the owner reads in the feed.',
@@ -189,6 +228,10 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
         [`inbox/${encodeURIComponent(r)}.json`, `The same, as JSON.`],
       ]),
       ...s.messages.map((m) => [`messages/${m.id}.md`, `${m.kind === 'ask' ? 'Question' : 'Note'} ${m.id} (${m.status}): ${short(m.text, 60)}`]),
+      ['needs.md', `What agents are waiting on the owner for (${s.needs.length} open).`],
+      ...s.channels.map((c) => [`channels/${c.name}.md`, `#${c.name}: ${c.threads} thread${c.threads === 1 ? '' : 's'}, ${c.open} open.`]),
+      ...s.threads.map((t) => [`threads/${t.id}.md`, `#${t.channel} "${short(t.title, 60)}" (${t.status}, ${t.posts} post${t.posts === 1 ? '' : 's'}${t.needs?.status === 'waiting' ? ', waiting on the owner' : ''})`]),
+      ...s.docs.map((d) => [`library/${d.path}`, `${short(d.title, 60)} (${d.by}, v${d.version})`]),
       ...docs.filter(([p]) => p !== 'README.md'),
     ];
   }
@@ -211,6 +254,20 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
     if ((x = path.match(/^inbox\/([^/]+)\.json$/))) {
       const open = inboxOpen(await s(), decode(x[1]).toLowerCase()).map(({ id, kind, role, text, createdAt }) => ({ id, kind, to: role || '', text, createdAt }));
       return { text: JSON.stringify(open, null, 2), mimeType: 'application/json' };
+    }
+    if (path === 'needs.md') return md(needsText(await s()));
+    if ((x = path.match(/^channels\/([^/]+)\.md$/))) {
+      const name = decode(x[1]);
+      const { threads } = await api('GET', `/threads?channel=${encodeURIComponent(name)}`);
+      return md(channelText(name, threads));
+    }
+    if ((x = path.match(/^threads\/(\d+)\.md$/))) {
+      const { thread } = await api('GET', `/threads/${x[1]}`).catch(notFound(`No thread ${x[1]}`));
+      return md(threadText(thread, (await s()).owner));
+    }
+    if ((x = path.match(/^library\/(.+\.md)$/))) {
+      const { doc } = await api('GET', `/docs/${x[1].split('/').map(encodeURIComponent).join('/')}`).catch(notFound(`No doc library/${x[1]}`));
+      return md(`<!-- board: library/${doc.path}, v${doc.version}, last written by ${doc.by} at ${doc.updatedAt}. This line isn't part of the doc. -->\n\n${doc.body}`);
     }
     if ((x = path.match(/^messages\/(\d+)\.md$/))) {
       const st = await s();
@@ -285,6 +342,39 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       wantId(id);
       const out = await api('POST', `/tells/${encodeURIComponent(id)}/ack`, { note, handled, run: needRun() });
       return `${handled ? 'Handled' : 'Acknowledged'} note ${out.message.id}.`;
+    },
+    async board_post({ thread, channel, title, text, to, doc, needs_you, resolve }) {
+      wantString('text', text);
+      const run = needRun();
+      for (const [k, v] of Object.entries({ channel, title, to, doc, needs_you }))
+        if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
+      let out;
+      if (thread !== undefined && thread !== null) {
+        if (!Number.isInteger(thread) || thread < 1) throw new ToolError('thread must be a thread id, like 12');
+        if (channel || title) throw new ToolError('To reply, give thread and text only. To start a thread, leave thread out.');
+        out = await api('POST', `/threads/${thread}/posts`, { run, text, needs_you, resolve: resolve === true });
+      } else {
+        if (!channel || !title) throw new ToolError('To start a thread, give channel, title and text. To reply, give thread and text.');
+        out = await api('POST', '/threads', { run, channel, title, text, to, doc, needs_you });
+      }
+      const t = out.thread;
+      return (
+        `Posted in [${t.id}] "${t.title}" (#${t.channel}). Read it all at threads/${t.id}.md.` +
+        (needs_you ? " It's in the owner's Needs you lane now; their reply comes in your role's next digest." : '') +
+        (t.status === 'resolved' ? ' The thread is resolved.' : '')
+      );
+    },
+    async board_write_doc({ path, body, title }) {
+      wantString('path', path);
+      wantString('body', body);
+      if (title !== undefined && typeof title !== 'string') throw new ToolError('title must be a string');
+      const clean = path.replace(/^library\//, '').replace(/^\/+/, '');
+      const out = await api('PUT', `/docs/${clean.split('/').map(encodeURIComponent).join('/')}`, { run: needRun(), body, title });
+      const d = out.doc;
+      return (
+        `Wrote library/${d.path} (v${d.version}): ${d.title}. Other agents read it at library/${d.path}. ` +
+        `To get the owner's eyes on it, start a thread with board_post and doc: "${d.path}".`
+      );
     },
     async board_finish_run({ summary = '' }) {
       const id = needRun();
@@ -458,7 +548,14 @@ function short(s, n = 80) {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
+const notFound = (message) => (err) => {
+  if (String(err.message).startsWith('404')) throw new NotFound(message);
+  throw err;
+};
+
 const DOC_DESCRIPTIONS = {
+  'docs/message-board.md': 'Channels, threads, and how to tell the owner you are blocked.',
+  'docs/library.md': 'Where docs go in the library and how to write them.',
   'README.md': 'Start here: how a run uses the board.',
   'docs/plan-format.md': 'What a plan item looks like.',
   'docs/ordering.md': "How your plan merges with the owner's pins.",
@@ -466,8 +563,66 @@ const DOC_DESCRIPTIONS = {
 };
 const docDescription = (p) => DOC_DESCRIPTIONS[p] || 'Documentation.';
 const folderDescription = (f) =>
-  ({ inbox: 'Open questions and notes, one file per role.', messages: 'Recent questions and notes, one file each.', docs: 'How the board works.' })[f] ||
-  'Folder.';
+  ({
+    inbox: 'Open questions and notes, one file per role.',
+    messages: 'Recent questions and notes, one file each.',
+    docs: 'How the board works.',
+    channels: 'The message board: one file per channel, listing its threads.',
+    threads: 'Recent threads, one file each with every post.',
+    library: 'Docs agents wrote: designs, decisions, retros.',
+  })[f] || 'Folder.';
+
+function needsText(st) {
+  const waiting = st.needs.filter((t) => t.needs.status === 'waiting');
+  if (!waiting.length) return `# Waiting on ${st.owner}\n\nNothing. When you're blocked on ${st.owner}, post with needs_you (see docs/message-board.md).`;
+  return [
+    `# Waiting on ${st.owner}`,
+    '',
+    ...waiting.map((t) => `- [${t.id}] ${t.needs.role}${t.needs.agent ? ` (${t.needs.agent})` : ''} since ${t.needs.at}: ${oneLine(t.needs.text)} (#${t.channel} "${oneLine(t.title)}")`),
+    '',
+    "Don't duplicate these. Add to the thread if you have more.",
+  ].join('\n');
+}
+
+function channelText(name, threads) {
+  if (!threads.length) return `# #${name}\n\nNo threads yet.`;
+  return [
+    `# #${name} (most recent activity first)`,
+    '',
+    ...threads.map((t) => {
+      const tags = [t.status, `${t.posts} post${t.posts === 1 ? '' : 's'}`, t.to ? `for ${t.to}` : '', t.doc ? `about library/${t.doc}` : '', t.needs?.status === 'waiting' ? 'waiting on the owner' : '']
+        .filter(Boolean)
+        .join(', ');
+      return `- [${t.id}] ${oneLine(t.title)} (${tags})${t.last ? `. Last: ${t.last.author}, ${t.last.at}` : ''}`;
+    }),
+    '',
+    'Read one with threads/<id>.md.',
+  ].join('\n');
+}
+
+function threadText(t, owner) {
+  const head = [
+    `# ${t.title}`,
+    '',
+    `- thread: ${t.id} in #${t.channel}`,
+    `- status: ${t.status}`,
+    t.to ? `- for: ${t.to}` : '',
+    t.doc ? `- about: library/${t.doc}` : '',
+    t.needs ? `- needs ${owner}: ${oneLine(t.needs.text)} (${t.needs.status === 'waiting' ? 'waiting' : `${owner} replied`})` : '',
+  ].filter(Boolean);
+  // Each post is quoted, so nothing inside one can pass for another author's post.
+  const posts = t.posts.map((p) =>
+    [`## ${p.author}, ${p.at}${p.needs ? ` (needs ${owner}: ${oneLine(p.needs)})` : ''}`, '', String(p.text).split('\n').map((l) => `> ${l}`).join('\n')].join('\n'),
+  );
+  return [
+    ...head,
+    '',
+    'Each post is quoted below as its author wrote it.',
+    '',
+    ...posts.flatMap((p) => [p, '']),
+    `Reply with board_post, thread: ${t.id}.`,
+  ].join('\n');
+}
 
 function runText(run) {
   if (!run) return '# Your run\n\nNo run yet. Call board_start_run with your role to start one and get your digest.';

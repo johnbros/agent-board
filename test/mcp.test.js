@@ -44,7 +44,7 @@ test('handshake: initialize, instructions, tools and server/discover fallback', 
     const { tools } = await b.rpc('tools/list');
     assert.deepEqual(
       tools.map((t) => t.name),
-      ['board_read', 'board_start_run', 'board_post_plan', 'board_set_status', 'board_answer', 'board_ack', 'board_finish_run'],
+      ['board_read', 'board_start_run', 'board_post_plan', 'board_set_status', 'board_answer', 'board_ack', 'board_post', 'board_write_doc', 'board_finish_run'],
     );
     for (const t of TOOLS) assert.ok(t.description.length < 300, `${t.name} keeps its description short; details live in the docs`);
 

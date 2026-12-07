@@ -104,7 +104,7 @@ Or over HTTP, with nothing to start on the agent's side (try mode serves this al
 claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp
 ```
 
-For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match, or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"`. `board_start_run` takes the role and an optional `name`, same as the CLI. What the agent sees (the files, the seven tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
+For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match, or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"`. `board_start_run` takes the role and an optional `name`, same as the CLI. What the agent sees (the files, the nine tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
 
 ## Hosting it
 

@@ -70,6 +70,12 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
     } else ctx.role = normRole(b.role) || 'agent';
   }
 
+  // Who a post or doc is from: the run it names (an agent), or with no run the owner.
+  function author(ctx, project, b, who) {
+    if (b.run !== undefined && b.run !== null && b.run !== '') acting(ctx, project, b);
+    else needOwner(who);
+  }
+
   async function route({ method, rest, project, who, body, query }, ctx) {
     const r = `${method} ${rest}`;
     let x;
@@ -121,6 +127,46 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
       const b = await body();
       acting(ctx, project, b);
       return ok({ message: store.ack(project, Number(x[1]), { runId: b.run, role: b.role, note: b.note, handled: !!b.handled }) });
+    }
+
+    // Message board and library. Reads are open to any key on the project.
+    // Writes: an agent posts and writes as its open run; with no run, it's the
+    // owner speaking, which only the owner key may do.
+    if (r === 'GET /channels') return ok({ channels: store.channels(project) });
+    if (r === 'GET /threads') return ok({ threads: store.threads(project, { channel: query?.get('channel') || undefined, limit: query?.get('limit') }) });
+    if ((x = rest.match(/^\/threads\/(\d+)$/)) && method === 'GET') return ok({ thread: store.thread(project, Number(x[1])) });
+    if (r === 'GET /needs') return ok({ needs: store.needs(project) });
+    if (r === 'GET /docs') return ok({ docs: store.docs(project) });
+    if ((x = rest.match(/^\/docs\/(.+)$/)) && method === 'GET') return ok({ doc: store.doc(project, decodeURIComponent(x[1])) });
+    if (r === 'POST /threads') {
+      const b = await body();
+      author(ctx, project, b, who);
+      const thread = store.post(project, {
+        runId: b.run || undefined, channel: b.channel, title: b.title, to: b.to, doc: b.doc, text: b.text, needsYou: b.needs_you ?? b.needsYou,
+      });
+      return reply(201, { thread });
+    }
+    if ((x = rest.match(/^\/threads\/(\d+)\/posts$/)) && method === 'POST') {
+      const b = await body();
+      author(ctx, project, b, who);
+      const thread = store.post(project, {
+        runId: b.run || undefined, thread: Number(x[1]), text: b.text, needsYou: b.needs_you ?? b.needsYou, resolve: b.resolve === true,
+      });
+      return reply(201, { thread });
+    }
+    if ((x = rest.match(/^\/threads\/(\d+)\/resolve$/)) && method === 'POST') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return ok({ thread: store.resolveThread(project, Number(x[1]), { runId: b.run || undefined }) });
+    }
+    if ((x = rest.match(/^\/threads\/(\d+)\/clear-needs$/)) && method === 'POST') {
+      needOwner(who);
+      return ok({ thread: store.clearNeeds(project, Number(x[1])) });
+    }
+    if ((x = rest.match(/^\/docs\/(.+)$/)) && method === 'PUT') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return ok({ doc: store.writeDoc(project, { runId: b.run || undefined, path: decodeURIComponent(x[1]), title: b.title, body: b.body }) });
     }
 
     // Human side: only the owner reorders, pins, asks and tells.
