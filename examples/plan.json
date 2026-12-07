@@ -1,5 +1,5 @@
 [
-  { "key": "cards#1245", "title": "Finish the front-door gate: Overflow remix flow", "role": "dev", "link": "https://github.com/jmb-development/cards/issues/1245" },
-  { "key": "cards#1319", "title": "Studio rules editor: inline errors", "role": "dev" },
-  { "key": "lang-corpus", "title": "Raise language corpus pass rate toward 80%", "role": "language" }
+  { "key": "lantern#212", "title": "Finish the share gate: copy-to-my-notes flow", "role": "dev", "link": "https://github.com/example/lantern/issues/212" },
+  { "key": "lantern#219", "title": "Editor: show sync conflicts inline", "role": "dev" },
+  { "key": "search-recall", "title": "Raise search recall toward 80%", "role": "search" }
 ]

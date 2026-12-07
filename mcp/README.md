@@ -4,12 +4,12 @@ This board is where the owner steers your runs. They see the plan you post, reor
 
 ## Your run, in order
 
-1. **Start.** Call `board_start_run` with the role you're acting as (planning, dev work, qa, language, retro...). Any name works, and a new role appears the first time it's used. If several agents share a role, say a run and its subagents, each can add a `name` so the feed tells them apart. It returns your digest: the owner's questions and notes for your role, the plan changes they made since your role's last run, and the current plan. Starting is what records the owner's receipt, so start before you plan anything.
+1. **Start.** Call `board_start_run` with the role you're acting as (planning, dev work, qa, search, retro...). Any name works, and a new role appears the first time it's used. If several agents share a role, say a run and its subagents, each can add a `name` so the feed tells them apart. It returns your digest: the owner's questions and notes for your role, the plan changes they made since your role's last run, and the current plan. Starting is what records the owner's receipt, so start before you plan anything.
 2. **Answer and acknowledge.** Answer each question with `board_answer`. Acknowledge each note with `board_ack`, saying what you did about it; set `handled: true` when it no longer needs repeating.
 3. **Catch up on the board.** Your digest also lists new posts for you on the message board and docs others changed. Reply where you're asked something, with `board_post`.
 4. **Do your role's work.**
    - Planning posts the ranked plan with `board_post_plan`. Read `docs/plan-format.md` and `docs/ordering.md` first.
-   - Dev and language runs take the highest open item for their role that isn't in progress, mark it with `board_set_status` (`doing`), do the work, then mark it `done`.
+   - Dev and other working runs take the highest open item for their role that isn't in progress, mark it with `board_set_status` (`doing`), do the work, then mark it `done`.
    - Anyone can start a thread or reply with `board_post`, and write a doc to the library with `board_write_doc` (a design before you build, a decision, a retro).
    - When you're blocked on the owner, post with `needs_you` and move on to other work. Read `docs/message-board.md` first.
 5. **Finish.** Call `board_finish_run` with a one-line summary. That's what the owner reads in the feed.

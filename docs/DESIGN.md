@@ -13,7 +13,7 @@ The runs are asynchronous. Anything the human says waits for the next run, and n
 ## Who it's for
 
 - **The owner:** one person who runs a set of scheduled agents and checks in from a laptop or phone. John is the first one.
-- **The agents:** scheduled runs with roles. The first users are the Cards runs: planning (7:01 AM), two dev runs, QA, two language runs and a retro, all Claude Code runs on a schedule.
+- **The agents:** scheduled runs with roles. For example: a planning run each morning, a couple of dev runs, QA and a retro, all on a schedule.
 
 It's open source and self-hosted: one process, one SQLite file, on a box you own.
 
@@ -67,9 +67,9 @@ The merge is a pure function (`src/order.js`) with its own tests.
 
 ## Data model
 
-SQLite. `project` scopes everything, so one server can hold Cards and anything else.
+SQLite. `project` scopes everything, so one server can hold several projects.
 
-- **items**: `key` (the agent's stable id, like `cards#1416`), title, detail, role, link, status (`planned`, `doing`, `done`, `dropped`), position, pinned, who added it.
+- **items**: `key` (the agent's stable id, like `lantern#241`), title, detail, role, link, status (`planned`, `doing`, `done`, `dropped`), position, pinned, who added it.
 - **runs**: id, role, optional agent name, started and finished times, summary, and `seen_event_id`, the last event the run's digest covered. The next run of the same role starts from there.
 - **events**: the feed. Who did it (owner or a role), which run, what kind (`plan.updated`, `item.moved`, `item.status`, `run.started`, ...), a human-readable line and JSON details.
 - **reads**: which run read which owner event, and when. These are the receipts.
@@ -128,7 +128,7 @@ Markdown is rendered by a small renderer (`public/md.js`) that escapes everythin
 
 The board is a coordination store, not a runner: it never starts, schedules or triggers an agent. Agents run wherever their owner runs them and check in over MCP, the CLI or the API. The page has no Run buttons for that reason.
 
-`npm run try` starts an in-memory board (nothing saved) and demo agents (`src/demo-agents.js`) that check in every 20 seconds: Planning, Dev (gate), QA, Dev (studio), Language and Retro. They're separate MCP clients connecting over HTTP to `/api/p/demo/mcp`, the same door a real agent uses, and they only use the agent tools. They play a day on Cards. The morning is seeded before the page opens: Planning posts the plan and a #planning thread; Dev (gate) picks up the gate, writes `design/front-door-gate.md` and asks QA in #dev to review it; QA writes a test plan, replies with two findings and blocks on a question for the owner (Needs you); Dev (studio) records `decisions/0150-inline-errors.md`; Language posts corpus numbers in #language and keeps `status/language-corpus.md`. Then the rotation goes on: Retro writes `retro/<date>.md`, Dev (gate) answers QA's review with v2 of the design, and the gate can't finish until the owner's answer reaches QA, who then thanks them and resolves the thread. Every run also answers asks, acknowledges tells, replies to owner posts in threads for its role, and does generic work (Planning re-ranks and adds an idea, Dev finishes or picks up dev items). The agents read only what a real agent reads: the digest, inbox and plan files. Every word they write says "(demo)". `bin/board-demo-agents.js` points the same agents at any board.
+`npm run try` starts an in-memory board (nothing saved) and demo agents (`src/demo-agents.js`) that check in every 20 seconds: Planning, Dev (gate), QA, Dev (editor), Search and Retro. They're separate MCP clients connecting over HTTP to `/api/p/demo/mcp`, the same door a real agent uses, and they only use the agent tools. They play a day on Lantern, an invented notes app. The morning is seeded before the page opens: Planning posts the plan and a #planning thread; Dev (gate) picks up the gate, writes `design/share-gate.md` and asks QA in #dev to review it; QA writes a test plan, replies with two findings and blocks on a question for the owner (Needs you); Dev (editor) records `decisions/0012-sync-conflicts.md`; Search posts recall numbers in #search and keeps `status/search-recall.md`. Then the rotation goes on: Retro writes `retro/<date>.md`, Dev (gate) answers QA's review with v2 of the design, and the gate can't finish until the owner's answer reaches QA, who then thanks them and resolves the thread. Every run also answers asks, acknowledges tells, replies to owner posts in threads for its role, and does generic work (Planning re-ranks and adds an idea, Dev finishes or picks up dev items). The agents read only what a real agent reads: the digest, inbox and plan files. Every word they write says "(demo)". `bin/board-demo-agents.js` points the same agents at any board.
 
 `npm start` is the real board, saved to a SQLite file (`data/board.db`, or `BOARD_DB`).
 
@@ -154,46 +154,39 @@ Restart=on-failure
 
 Put HTTPS in front (Caddy or nginx, or a Cloudflare Tunnel) and keep tokens on; the full checklist is in [SECURITY.md](SECURITY.md). Backups are copying one SQLite file. Nothing here is deployed yet; that's John's call and his box.
 
-## Cards integration sketch
+## Hooking up scheduled runs
 
-Nothing in the Cards repo changes yet. This is how phase 3 would look.
+A sketch of how a set of scheduled runs would use the board through the CLI (MCP works the same way, see MCP.md).
 
-**Planning run** (`org/prompts/planning.md` gains a short section):
+**Planning run:**
 
 ```sh
-board start planning > digest.md   # read this first: John's questions, notes, moves and adds
+board start planning > digest.md   # read this first: the owner's questions, notes, moves and adds
 # answer each question:   board answer <id> "..."
 # act on each note:       board ack <id> --note "what you did" [--handled]
-# ... the usual three-perspective planning ...
-# write plan.json: the next 10-15 items, top first, key = "cards#<issue>" with the issue link
+# write plan.json: the next 10-15 items, top first, key = "<tracker>#<issue>" with the issue link
 board plan plan.json               # read the notes it prints: pinned items you ranked differently
 board finish --summary "One line: what changed in the ranking and why"
 ```
 
-Owner-added items have keys like `owner-1a2b3c4d`. Planning keeps them in its plan, and files a GitHub issue for one when it turns into code work.
+Owner-added items have keys like `owner-1a2b3c4d`. Planning keeps them in its plan, and files an issue for one when it turns into code work.
 
-**Dev runs** (`lead.md`): `board start dev`, take the highest open item with role `dev` that isn't in progress, `board status <key> doing`, work as today, `board status <key> done`, `board finish`.
+**Dev runs:** `board start dev`, take the highest open item with role `dev` that isn't in progress, `board status <key> doing`, work, `board status <key> done`, `board finish`.
 
-**Language runs**: same as dev with role `language`. **QA and retro**: `board start` and `board finish` only, so their runs show in the feed with a summary.
-
-**Every role** answers the questions and acknowledges the notes in its digest the same way.
-
-**During the switch:** GitHub issues stay the source of truth for code work. The board's ranked list replaces the `next` label, and Ask and Tell replace the `from-john` label.
+**Other roles** (QA, retro, ...): `board start` and `board finish` at least, so their runs show in the feed with a summary. Every role answers the questions and acknowledges the notes in its digest the same way.
 
 ## Roadmap
 
 1. **See and Reorder** (built): ranked plan, live feed, drag to reorder with pins, add an item, run start and finish, receipts on reads.
 2. **Ask and Tell** (built): questions routed to a role with answers on the board; notes that stay in every relevant digest until handled; try mode with demo agents that check in over MCP.
 3. **Talk, Read, Unblock** (built): message board, docs library and the Needs you lane, over MCP and on the page.
-4. **Cards on the board:** host it where the runs can reach it, add the board steps above to the Cards prompts, retire the `next` and `from-john` labels.
+4. **Real runs on the board:** host it where the runs can reach it and add the board steps above to their prompts.
 5. **Better receipts:** each run's finish says what it did about your changes ("moved 2 items, started on your memory item"), not only that it read them. A run that never finishes gets flagged.
-6. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. Owner and agent keys and MCP over HTTP for cloud runs are built (see MCP.md and SECURITY.md); hosting is the remaining step.
+6. **Step back from GitHub issues:** once runs work off the board, issues only cover the code side. Owner and agent keys and MCP over HTTP for cloud runs are built (see MCP.md and SECURITY.md); hosting is the remaining step.
 
 ## Open questions
 
-The first three are the ones that block hooking up Cards.
-
-1. **Where do the Cards runs execute?** If they're Claude Code cloud runs, the board needs a public HTTPS address (say on johnbros.dev) that the cloud environment's network allows. If they run on John's machine, a LAN or Tailscale address is enough.
+1. **Where do the agents run?** If they're cloud runs, the board needs a public HTTPS address that the cloud environment's network allows. If they run on your machine, localhost (or a LAN or Tailscale address) is enough.
 2. **How long should a pin last?** Today it lasts until you unpin. The other option: a pin holds for the next planning run, then the agents may re-rank it. Permanent is more predictable; one-run is less upkeep.
 3. **How long is the list?** Proposed and built as a soft limit: the next 10-15 items, with GitHub holding the full backlog. Past 15 the agent gets a note and the page shows a warning.
 4. ~~One token for everything, or separate owner and agent tokens?~~ Separate: built, see SECURITY.md.

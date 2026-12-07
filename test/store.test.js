@@ -11,7 +11,7 @@ const keys = (plan) => plan.map((it) => it.key);
 
 test('a reorder survives the next planning run and gets a receipt', () => {
   const s = new Store(':memory:', { owner: 'John', now: clock() });
-  const p = 'cards';
+  const p = 'work';
 
   let run = s.startRun(p, 'planning');
   s.pushPlan(p, { runId: run.run.id, items: items('a', 'b', 'c', 'd') });

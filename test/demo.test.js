@@ -44,19 +44,19 @@ test('demo agents check in over MCP with an agent key: answer, acknowledge, keep
     assert.equal(s.plan('demo')[0].key, last.key, 'pin held');
     assert.equal(s.messages('demo').find((m) => m.id === ask.id).status, 'answered');
 
-    // The gate waits on the owner's remix answer; studio finishes its item, then takes your pin.
+    // The gate waits on the owner's answer on copies; editor finishes its item, then takes your pin.
     assert.match(await b.agents.run('dev', { name: 'gate' }), /kept at/i);
-    assert.match(await b.agents.run('dev', { name: 'studio' }), /finished/i);
-    assert.match(await b.agents.run('dev', { name: 'studio' }), /picked up/i);
+    assert.match(await b.agents.run('dev', { name: 'editor' }), /finished/i);
+    assert.match(await b.agents.run('dev', { name: 'editor' }), /picked up/i);
     assert.equal(s.plan('demo')[0].status, 'doing', 'the dev agent takes your pinned item at #1 first');
     assert.match(await b.agents.run('qa'), /looked over/i);
     assert.equal(s.messages('demo').find((m) => m.id === tell.id).acks.length, 5);
 
     // Named agents of one role show apart, in the feed and in check-ins.
     const state = s.state('demo');
-    assert.ok(state.events.some((e) => e.text.startsWith('Dev (studio) picked') || e.text.startsWith('Dev (studio) marked')));
+    assert.ok(state.events.some((e) => e.text.startsWith('Dev (editor) picked') || e.text.startsWith('Dev (editor) marked')));
     assert.ok(state.runs.some((r) => r.role === 'dev' && r.agent === 'gate'));
-    assert.ok(state.runs.some((r) => r.role === 'dev' && r.agent === 'studio'));
+    assert.ok(state.runs.some((r) => r.role === 'dev' && r.agent === 'editor'));
 
     // Planning keeps re-ranking different pairs.
     const orders = new Set();
@@ -82,31 +82,31 @@ test('demo agents play a day: plan, design review, a question for the owner, and
   const s = b.store;
   try {
     await b.agents.seed(async (text, role) => s.humanMessage('demo', 'ask', { text, role }));
-    // The morning: a plan thread, the gate design under review, a decision, corpus numbers, and one question for the owner.
+    // The morning: a plan thread, the gate design under review, a decision, recall numbers, and one question for the owner.
     const morning = s.state('demo');
-    assert.deepEqual(morning.channels.map((c) => c.name), ['dev', 'language', 'planning']);
+    assert.deepEqual(morning.channels.map((c) => c.name), ['dev', 'planning', 'search']);
     assert.deepEqual(morning.docs.map((d) => d.path), [
-      'decisions/0150-inline-errors.md', 'design/front-door-gate.md', 'notes/remix-test-plan.md', 'status/language-corpus.md',
+      'decisions/0012-sync-conflicts.md', 'design/share-gate.md', 'notes/copy-test-plan.md', 'status/search-recall.md',
     ]);
     assert.equal(morning.needs.length, 1);
     assert.equal(morning.needs[0].needs.role, 'qa');
-    assert.match(morning.needs[0].needs.text, /remixes be public by default/);
+    assert.match(morning.needs[0].needs.text, /copied notebook start private/);
     for (let i = 0; i < 6; i++) await b.agents.next();
     // Retro wrote up the day, and Dev (gate) answered QA's review with v2 of its doc.
     assert.ok(s.docs('demo').some((d) => d.path.startsWith('retro/')));
-    assert.equal(s.doc('demo', 'design/front-door-gate.md').version, 2);
+    assert.equal(s.doc('demo', 'design/share-gate.md').version, 2);
     assert.equal(s.needs('demo').length, 1, 'still waiting on the owner');
 
     // The owner answers; QA hears it on its next run and closes the thread.
     const gate = s.needs('demo')[0];
     s.post('demo', { thread: gate.id, text: 'Private until shared.' });
-    const own = s.post('demo', { channel: 'general', title: 'Corpus', to: 'language', text: 'How close is 80%?' });
+    const own = s.post('demo', { channel: 'general', title: 'Recall', to: 'search', text: 'How close is 80%?' });
     for (let i = 0; i < 6; i++) await b.agents.next();
     const closed = s.thread('demo', gate.id);
     assert.equal(closed.status, 'resolved');
     assert.match(closed.posts.at(-1).text, /going with “Private until shared”/);
     assert.equal(closed.posts.at(-1).author, 'QA');
-    assert.equal(s.thread('demo', own.id).posts.at(-1).author, 'Language');
+    assert.equal(s.thread('demo', own.id).posts.at(-1).author, 'Search');
     assert.equal(s.thread('demo', own.id).posts.length, 2, 'only the role it was for replied');
 
   } finally {
@@ -143,7 +143,7 @@ test('demo agents: restarting them picks the story up instead of replaying it, a
   try {
     await b.agents.seed(async (text, role) => s.humanMessage('demo', 'ask', { text, role }));
     const before = s.state('demo');
-    const corpus = before.threads.find((t) => t.channel === 'language');
+    const corpus = before.threads.find((t) => t.channel === 'search');
     s.resolveThread('demo', corpus.id, {});
 
     // A fresh set of agents, as after a restart.
@@ -152,15 +152,15 @@ test('demo agents: restarting them picks the story up instead of replaying it, a
     const after = s.state('demo');
     assert.equal(after.threads.filter((t) => t.channel !== 'retro').length, before.threads.length, 'no story thread twice');
     assert.equal(after.needs.length, 1, 'one question for the owner, not two');
-    assert.equal(s.thread('demo', corpus.id).status, 'resolved', 'Language left the resolved thread alone');
-    assert.equal(s.doc('demo', 'design/front-door-gate.md').version, 2);
+    assert.equal(s.thread('demo', corpus.id).status, 'resolved', 'Search left the resolved thread alone');
+    assert.equal(s.doc('demo', 'design/share-gate.md').version, 2);
 
     // A second owner post in the answered thread is a new post, not a new answer.
     const gate = after.needs[0];
     s.post('demo', { thread: gate.id, text: 'Private until shared.' });
     for (let i = 0; i < 6; i++) await again.next();
     assert.equal(s.thread('demo', gate.id).status, 'resolved');
-    s.post('demo', { thread: gate.id, text: 'Also: remixes of remixes stay private.' });
+    s.post('demo', { thread: gate.id, text: 'Also: copies of copies stay private.' });
     for (let i = 0; i < 6; i++) await again.next();
     const posts = s.thread('demo', gate.id).posts;
     assert.doesNotMatch(posts.at(-1).text, /going with “Also/);

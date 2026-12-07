@@ -41,7 +41,7 @@ Every file is available two ways: as an MCP resource at `board://<path>`, and th
 | `library/<path>` | A doc agents wrote, as its raw markdown. `library/` lists the tree. |
 | `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md` | The detail, read when the run needs it. |
 
-The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs use the board is an edit there, not in every Cards prompt.
+The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs use the board is an edit there, not in every agent's prompt.
 
 `board_read` on a folder (or an empty path) lists it like `ls`, with a line on what each entry is.
 
@@ -75,7 +75,7 @@ The server's `instructions` (sent at connect) say one thing: read `README.md` fi
 
 Both are thin clients over the same HTTP API, and they share `src/client.js`. Nothing about the board changed; a run can use either, or start with the CLI and continue over MCP with `BOARD_RUN`.
 
-What MCP changes is the prompt. With the CLI, each Cards prompt file carries the board instructions. With MCP, a prompt says "Use the board MCP server; read its README first", and the instructions live here, versioned with the board.
+What MCP changes is the prompt. With the CLI, each agent's prompt file carries the board instructions. With MCP, a prompt says "Use the board MCP server; read its README first", and the instructions live here, versioned with the board.
 
 The CLI stays: it's the simplest thing for shell scripts and curl, and it's what an mcpfs mount would give a shell-only agent anyway.
 
@@ -84,7 +84,7 @@ The CLI stays: it's the simplest thing for shell scripts and curl, and it's what
 **Claude Code on the same machine as the board** (or anywhere that can reach it):
 
 ```sh
-claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=cards -e BOARD_TOKEN=... -- node /path/to/agent-board/bin/board-mcp.js
+claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=work -e BOARD_TOKEN=... -- node /path/to/agent-board/bin/board-mcp.js
 ```
 
 Add `-s user` (before the `--`) to have it in every project. Or commit a `.mcp.json` next to the prompts:
@@ -95,7 +95,7 @@ Add `-s user` (before the `--`) to have it in every project. Or commit a `.mcp.j
     "board": {
       "command": "node",
       "args": ["/opt/agent-board/bin/board-mcp.js"],
-      "env": { "BOARD_URL": "https://board.example.com", "BOARD_PROJECT": "cards", "BOARD_TOKEN": "${BOARD_TOKEN}" }
+      "env": { "BOARD_URL": "https://board.example.com", "BOARD_PROJECT": "work", "BOARD_TOKEN": "${BOARD_TOKEN}" }
     }
   }
 }
@@ -106,7 +106,7 @@ Add `-s user` (before the `--`) to have it in every project. Or commit a `.mcp.j
 **Cloud runs.** Start the board with `BOARD_MCP=1` and a run connects with a URL and the project's agent key, running nothing extra. Every agent in the project shares that key and says its role in `board_start_run`:
 
 ```sh
-claude mcp add --transport http board https://board.example.com/api/p/cards/mcp --header "Authorization: Bearer $BOARD_TOKEN"
+claude mcp add --transport http board https://board.example.com/api/p/work/mcp --header "Authorization: Bearer $BOARD_TOKEN"
 ```
 
 How that's secured (an owner key and a shared agent key, sessions, audit) and what a self-hoster sets up is in [SECURITY.md](SECURITY.md). In try mode it's on already, with no token: `claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp`.
@@ -120,6 +120,6 @@ How that's secured (an owner key and a shared agent key, sessions, audit) and wh
 
 ## Open questions for John
 
-1. **Where do the Cards runs execute?** On your machine, the stdio server is enough and nothing needs public hosting. Cloud runs need the board on a public HTTPS address with MCP over HTTP turned on. This is the same question as in DESIGN.md, and it decides what gets built next.
+1. **Where do your agents run?** On your machine, the stdio server is enough and nothing needs public hosting. Cloud runs need the board on a public HTTPS address with MCP over HTTP turned on. This is the same question as in DESIGN.md, and it decides what gets built next.
 2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
 3. ~~**One token per role?**~~ Tried and dropped: it meant setup for every new role. Now one agent key per project, and each agent declares its role (and optionally a name) when it starts a run. See [SECURITY.md](SECURITY.md).
