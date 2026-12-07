@@ -10,9 +10,11 @@ const HELP = `board-token: make and manage agent-board tokens
 
 Usage:
   board-token add <name> --owner [--projects a,b]
-  board-token add <name> --agent --roles dev,qa [--projects a,b]
-                          Make a token and print it once. Owner tokens can do
-                          everything; agent tokens can read and act only as their roles.
+  board-token add <name> --agent [--projects a,b]
+                          Make a token and print it once. The owner key can do
+                          everything. An agent key is for every agent you run:
+                          they read the board and act as whatever role they say
+                          they are, but can't reorder, pin, ask or tell.
   board-token rotate <name>
                           Replace a token's secret, keeping its scope. The old one stops working.
   board-token remove <name>
@@ -43,7 +45,7 @@ function parse(argv) {
   return { args, opts };
 }
 
-const list = (v) => (v === undefined ? '*' : v === '*' ? '*' : String(v).split(',').map((s) => s.trim()).filter(Boolean));
+const list = (v) => (v === undefined || v === '*' ? '*' : String(v).split(',').map((s) => s.trim()).filter(Boolean));
 
 function main() {
   const { args, opts } = parse(process.argv.slice(2));
@@ -60,9 +62,8 @@ function main() {
   if (cmd === 'list') {
     if (!entries.length) return console.log(`No tokens in ${file}`);
     for (const e of entries) {
-      const roles = e.scope === 'agent' ? ` roles=${e.roles === '*' ? '*' : e.roles.join(',')}` : '';
       const projects = e.projects === '*' ? '*' : e.projects.join(',');
-      console.log(`${e.name}  ${e.scope}${roles}  projects=${projects}  created=${e.created || '?'}`);
+      console.log(`${e.name}  ${e.scope}  projects=${projects}  created=${e.created || '?'}`);
     }
     return;
   }
@@ -74,12 +75,10 @@ function main() {
     const entry = checkEntry({
       name,
       scope: opts.owner ? 'owner' : 'agent',
-      roles: opts.agent ? list(opts.roles) : undefined,
       projects: list(opts.projects),
       hash: hashToken(token),
       created: new Date().toISOString(),
     });
-    if (entry.scope === 'agent' && opts.roles === undefined) throw new Error('An agent token needs --roles (or --roles "*")');
     mkdirSync(dirname(file), { recursive: true });
     writeTokensFile(file, [...entries, entry]);
     return printToken(name, token, file);

@@ -29,11 +29,11 @@ Every file is available two ways: as an MCP resource at `board://<path>`, and th
 | Path | What it is |
 | --- | --- |
 | `README.md` | Start here: the run loop and the rules that matter. |
-| `run.md` | This session's run: id and role, or how to start one. |
+| `run.md` | This session's run: id, role and name, or how to start one. |
 | `plan.md`, `plan.json` | The ranked plan, top first, with pins and who's on what. |
-| `inbox/<role>.md` | Open questions and notes for a role. |
+| `inbox/<role>.md`, `inbox/<role>.json` | Open questions and notes for a role, as text and as JSON. |
 | `messages/<id>.md` | One question or note: text, answer, acknowledgements, receipts. |
-| `runs.md` | The latest run of each role and its summary. |
+| `runs.md` | The latest run of each role (and each named agent) and its summary. |
 | `feed.md` | Recent activity, with receipts. |
 | `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md` | The detail, read when the run needs it. |
 
@@ -46,7 +46,7 @@ The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs 
 | Tool | What it does |
 | --- | --- |
 | `board_read` | Read a file or list a folder. |
-| `board_start_run` | Start a run for a role. Returns the digest and records the owner's receipts. |
+| `board_start_run` | Start a run as any role, with an optional `name` for subagents of one role. A new role appears on first use. Returns the digest and records the owner's receipts. |
 | `board_post_plan` | Post the ranked plan. Returns notes (pinned items you ranked elsewhere) and the plan as it stands. |
 | `board_set_status` | `doing`, `done`, `planned` or `dropped`, by item key. |
 | `board_answer` | Answer one of the owner's questions. |
@@ -96,23 +96,23 @@ Add `-s user` (before the `--`) to have it in every project. Or commit a `.mcp.j
 
 **Runs on John's machine or server.** The stdio server runs next to Claude Code and talks to the board at a LAN or Tailscale address. Nothing to host publicly. This works today.
 
-**Cloud runs.** Start the board with `BOARD_MCP=1` and a run connects with a URL and its own token, running nothing extra:
+**Cloud runs.** Start the board with `BOARD_MCP=1` and a run connects with a URL and the project's agent key, running nothing extra. Every agent in the project shares that key and says its role in `board_start_run`:
 
 ```sh
 claude mcp add --transport http board https://board.example.com/api/p/cards/mcp --header "Authorization: Bearer $BOARD_TOKEN"
 ```
 
-How that's secured (per-role tokens, sessions, audit) and what a self-hoster sets up is in [SECURITY.md](SECURITY.md). In try mode it's on already, with no token: `claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp`.
+How that's secured (an owner key and a shared agent key, sessions, audit) and what a self-hoster sets up is in [SECURITY.md](SECURITY.md). In try mode it's on already, with no token: `claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp`.
 
 **Shell-only agents** can mount the server with mcpfs on Linux and use `cat resources/board/README.md` and `tools/board_start_run --role dev`. That should work because the server is standard MCP, but it's untested here.
 
 ## Next steps
 
-1. ~~Streamable HTTP for cloud runs~~ and ~~per-role tokens~~: built; see [SECURITY.md](SECURITY.md).
+1. ~~Streamable HTTP for cloud runs~~ and ~~separate owner and agent keys~~: built; see [SECURITY.md](SECURITY.md).
 2. Serve `README.md` as a Skill once Claude Code supports the extension.
 
 ## Open questions for John
 
 1. **Where do the Cards runs execute?** On your machine, the stdio server is enough and nothing needs public hosting. Cloud runs need the board on a public HTTPS address with MCP over HTTP turned on. This is the same question as in DESIGN.md, and it decides what gets built next.
-2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That needs a separate owner token so an agent can't make your moves. Built today: agent tools only.
-3. ~~**One token per role?**~~ Built: agent tokens act only as their roles. See [SECURITY.md](SECURITY.md).
+2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
+3. ~~**One token per role?**~~ Tried and dropped: it meant setup for every new role. Now one agent key per project, and each agent declares its role (and optionally a name) when it starts a run. See [SECURITY.md](SECURITY.md).

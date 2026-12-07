@@ -1,6 +1,6 @@
 # agent-board design
 
-Status: draft, December 7, 2026. See, Reorder, Ask and Tell work in this repo, with a try mode that simulates agent runs (`npm run try`) and an MCP server for agents ([MCP.md](MCP.md)).
+Status: draft, December 7, 2026. See, Reorder, Ask and Tell work in this repo, with a try mode whose demo agents check in over MCP (`npm run try`) and an MCP server for agents ([MCP.md](MCP.md)).
 
 ## The problem
 
@@ -67,7 +67,7 @@ The merge is a pure function (`src/order.js`) with its own tests.
 SQLite, four tables. `project` scopes everything, so one server can hold Cards and anything else.
 
 - **items**: `key` (the agent's stable id, like `cards#1416`), title, detail, role, link, status (`planned`, `doing`, `done`, `dropped`), position, pinned, who added it.
-- **runs**: id, role, started and finished times, summary, and `seen_event_id`, the last event the run's digest covered. The next run of the same role starts from there.
+- **runs**: id, role, optional agent name, started and finished times, summary, and `seen_event_id`, the last event the run's digest covered. The next run of the same role starts from there.
 - **events**: the feed. Who did it (owner or a role), which run, what kind (`plan.updated`, `item.moved`, `item.status`, `run.started`, ...), a human-readable line and JSON details.
 - **reads**: which run read which owner event, and when. These are the receipts.
 
@@ -98,18 +98,22 @@ API, all JSON, under `/api/p/<project>`:
 
 ## The owner's page
 
-One page, no build step: the plan on the left; "Talk to the agents" (ask or tell, pick a role), runs and the feed on the right, stacked on a phone. Drag to reorder on a computer; ↑ and Top buttons on a touch screen. The feed shows each of your actions with its receipt, or "Not read by a run yet". It updates live over server-sent events.
+One page, no build step: the plan on the left; "Talk to the agents" (ask or tell, pick a role), agent check-ins and the feed on the right, stacked on a phone. Drag to reorder on a computer; ↑ and Top buttons on a touch screen. The feed shows each of your actions with its receipt, or "Not read by a run yet". It updates live over server-sent events.
 
 ## Try mode
 
-`npm run try` starts an in-memory board with a Cards-shaped sample plan and pretend runs (`src/simulate.js`) every 45 seconds, plus buttons to start one now. A pretend run does what a real one would, through the same store calls: reads the digest, answers asks with a canned reply, acknowledges tells (and marks handled the ones aimed only at its role), and then Planning re-ranks a pair of its own items and adds one, Dev finishes or picks up the top dev item, and QA counts finished items. Every summary ends "(simulated)".
+The board is a coordination store, not a runner: it never starts, schedules or triggers an agent. Agents run wherever their owner runs them and check in over MCP, the CLI or the API. The page has no Run buttons for that reason.
+
+`npm run try` starts an in-memory board (nothing saved) with a Cards-shaped sample plan, and demo agents (`src/demo-agents.js`) that check in every 20 seconds. They're separate MCP clients connecting over HTTP to `/api/p/demo/mcp`, the same door a real agent uses, and they only use the agent tools. A demo agent does what a real one would: starts a run, reads its inbox and the plan as files, answers asks with a canned reply, acknowledges tells (and marks handled the ones aimed only at its role), and then Planning re-ranks a pair of its own items and adds one, Dev finishes or picks up the top dev item, and QA looks over what's open. There are two Dev agents, "gate" and "studio", to show named agents of one role. Every summary ends "(demo)". `bin/board-demo-agents.js` points the same agents at any board.
+
+`npm start` is the real board, saved to a SQLite file (`data/board.db`, or `BOARD_DB`).
 
 ## Stack and why
 
 - **Node 26 (the current LTS) with its built-in SQLite.** Zero dependencies: nothing to install, nothing to audit, and one command to run. SQLite is plenty for one owner and a handful of runs. (`node:sqlite` loads without a warning on 26; the scripts still pass `--disable-warning=ExperimentalWarning` in case a later feature is flagged. If it changes under us, `better-sqlite3` is a near drop-in.)
 - **Plain JavaScript page.** The page is small. A framework would add a build step before it adds value. If the page grows (Ask threads, a timeline view), moving it to a framework is a contained change.
 - **Server-sent events** for live updates: one-way, works through proxies, no extra library.
-- **Tokens per role.** An owner token for the human, agent tokens that act only as their roles; the old single token still works. See [SECURITY.md](SECURITY.md).
+- **Two kinds of key.** An owner key for the human and one agent key per project that all its agents share; agents declare their role (and optionally a name) when they start a run, so a new role needs no setup. The old single token still works. See [SECURITY.md](SECURITY.md).
 
 ## Self-hosting
 
@@ -155,10 +159,10 @@ Owner-added items have keys like `owner-1a2b3c4d`. Planning keeps them in its pl
 ## Roadmap
 
 1. **See and Reorder** (built): ranked plan, live feed, drag to reorder with pins, add an item, run start and finish, receipts on reads.
-2. **Ask and Tell** (built): questions routed to a role with answers on the board; notes that stay in every relevant digest until handled; try mode with simulated runs.
+2. **Ask and Tell** (built): questions routed to a role with answers on the board; notes that stay in every relevant digest until handled; try mode with demo agents that check in over MCP.
 3. **Cards on the board:** host it where the runs can reach it, add the board steps above to the Cards prompts, retire the `next` and `from-john` labels.
 4. **Better receipts:** each run's finish says what it did about your changes ("moved 2 items, started on your memory item"), not only that it read them. A run that never finishes gets flagged. Agents can ask you questions too.
-5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. Per-role tokens and MCP over HTTP for cloud runs are built (see MCP.md and SECURITY.md); hosting is the remaining step.
+5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. Owner and agent keys and MCP over HTTP for cloud runs are built (see MCP.md and SECURITY.md); hosting is the remaining step.
 
 ## Open questions
 

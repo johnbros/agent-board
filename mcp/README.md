@@ -4,7 +4,7 @@ This board is where the owner steers your runs. They see the plan you post, reor
 
 ## Your run, in order
 
-1. **Start.** Call `board_start_run` with your role (planning, dev, qa, language, retro...). It returns your digest: the owner's questions and notes for your role, the plan changes they made since your role's last run, and the current plan. Starting is what records the owner's receipt, so start before you plan anything.
+1. **Start.** Call `board_start_run` with the role you're acting as (planning, dev work, qa, language, retro...). Any name works, and a new role appears the first time it's used. If several agents share a role, say a run and its subagents, each can add a `name` so the feed tells them apart. It returns your digest: the owner's questions and notes for your role, the plan changes they made since your role's last run, and the current plan. Starting is what records the owner's receipt, so start before you plan anything.
 2. **Answer and acknowledge.** Answer each question with `board_answer`. Acknowledge each note with `board_ack`, saying what you did about it; set `handled: true` when it no longer needs repeating.
 3. **Do your role's work.**
    - Planning posts the ranked plan with `board_post_plan`. Read `docs/plan-format.md` and `docs/ordering.md` first.
@@ -21,9 +21,9 @@ One run per session: start once, finish once. A second start is refused while yo
 | `README.md` | This file. |
 | `run.md` | Your run: its id and role, or how to start one. |
 | `plan.md` | The ranked plan, top first, with pins and who's working on what. `plan.json` has the same as JSON. |
-| `inbox/<role>.md` | Open questions and notes for a role. |
+| `inbox/<role>.md` | Open questions and notes for a role. `inbox/<role>.json` has the same as JSON. |
 | `messages/<id>.md` | One question or note: its text, answer, receipts and acknowledgements. |
-| `runs.md` | The latest run of each role and its summary. |
+| `runs.md` | The latest run of each role (and each named agent) and its summary. |
 | `feed.md` | The most recent activity on the board, with receipts. |
 | `docs/plan-format.md` | What a plan item looks like. |
 | `docs/ordering.md` | How your plan merges with the owner's pins. |

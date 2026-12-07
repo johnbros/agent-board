@@ -7,7 +7,8 @@
   "bin": {
     "board": "bin/board.js",
     "board-mcp": "bin/board-mcp.js",
-    "board-token": "bin/board-token.js"
+    "board-token": "bin/board-token.js",
+    "board-demo-agents": "bin/board-demo-agents.js"
   },
   "engines": {
     "node": ">=26"

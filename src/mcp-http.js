@@ -15,10 +15,10 @@ import { createMcpServer, PROTOCOL_VERSIONS } from './mcp.js';
  * @param {{
  *   dispatch: (ctx: object) => Promise<{status: number, data: any}>,
  *   audit?: (entry: object) => void,
- *   docsDir?: string, ttlMs?: number, maxPerCaller?: number, maxBody?: number, now?: () => number
+ *   docsDir?: string, ttlMs?: number, maxPerCaller?: number, busyMs?: number, maxBody?: number, now?: () => number
  * }} opts
  */
-export function createMcpHttp({ dispatch, audit = () => {}, docsDir, ttlMs = 30 * 60_000, maxPerCaller = 20, maxBody = 1_000_000, now = () => Date.now() }) {
+export function createMcpHttp({ dispatch, audit = () => {}, docsDir, ttlMs = 30 * 60_000, maxPerCaller = 50, busyMs = 2 * 60_000, maxBody = 1_000_000, now = () => Date.now() }) {
   /** @type {Map<string, {server: any, owner: string, project: string, last: number, caller: any, ip: string, queue: Promise<any>}>} */
   const sessions = new Map();
 
@@ -83,18 +83,27 @@ export function createMcpHttp({ dispatch, audit = () => {}, docsDir, ttlMs = 30 
 
     if (isRequest && msg.method === 'initialize') {
       sweep();
+      // A project's agents share one key, so its cap is shared too. Make room by
+      // ending sessions idle for a while; never cut off one that's in use.
       const mine = [...sessions].filter(([, s]) => s.owner === who.name).sort((a, b) => a[1].last - b[1].last);
-      while (mine.length >= maxPerCaller) sessions.delete(mine.shift()[0]);
+      while (mine.length >= maxPerCaller && now() - mine[0][1].last > busyMs) sessions.delete(mine.shift()[0]);
+      if (mine.length >= maxPerCaller) {
+        audit({ who: who.name, scope: who.scope, ip, via: 'mcp', method: 'POST', project, path: '/mcp initialize', status: 429 });
+        return rpcError(res, 429, msg.id, -32000, `This key has ${maxPerCaller} MCP sessions in use. End one (DELETE) or try again shortly.`, { 'retry-after': '30' });
+      }
       const s = { owner: who.name, project, last: now(), caller: who, ip, queue: Promise.resolve() };
       s.server = createMcpServer({ api: apiFor(s), docsDir });
       const out = await s.server.handle(msg);
       if (out?.error) return json(res, 200, out);
+      // Concurrent initializes can overshoot the cap while awaiting; check again,
+      // and turn this one away rather than end someone else's.
+      if ([...sessions.values()].filter((x) => x.owner === who.name).length >= maxPerCaller) {
+        audit({ who: who.name, scope: who.scope, ip, via: 'mcp', method: 'POST', project, path: '/mcp initialize', status: 429 });
+        return rpcError(res, 429, msg.id, -32000, `This key has ${maxPerCaller} MCP sessions in use. End one (DELETE) or try again shortly.`, { 'retry-after': '30' });
+      }
       const id = randomUUID();
       sessions.set(id, s);
       audit({ who: who.name, scope: who.scope, ip, via: 'mcp', method: 'POST', project, path: '/mcp initialize', status: 200 });
-      // Concurrent initializes can overshoot the cap while awaiting; trim again.
-      const now2 = [...sessions].filter(([, x]) => x.owner === who.name).sort((a, b) => a[1].last - b[1].last);
-      while (now2.length > maxPerCaller) sessions.delete(now2.shift()[0]);
       return json(res, 200, out, { 'mcp-session-id': id });
     }
 
@@ -129,8 +138,8 @@ function json(res, status, data, headers = {}) {
   res.end(JSON.stringify(data));
 }
 
-function rpcError(res, status, id, code, message) {
-  json(res, status, { jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+function rpcError(res, status, id, code, message, headers) {
+  json(res, status, { jsonrpc: '2.0', id: id ?? null, error: { code, message } }, headers);
 }
 
 async function readBody(req, max) {

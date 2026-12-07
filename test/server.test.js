@@ -119,7 +119,7 @@ test('bad requests get clear errors', async () => {
   }
 });
 
-test('ask, tell and simulate over HTTP and the CLI', async () => {
+test('ask and tell over HTTP and the CLI', async () => {
   const { store, server, url } = await boot();
   const project = `talk${Date.now()}`;
   const env = { ...process.env, BOARD_URL: url, BOARD_PROJECT: project };
@@ -148,8 +148,7 @@ test('ask, tell and simulate over HTTP and the CLI', async () => {
     const a = state.messages.find((m) => m.kind === 'ask');
     assert.equal(a.answer, 'Because reasons');
     assert.equal(state.messages.find((m) => m.kind === 'tell').status, 'handled');
-    assert.equal(state.simulated, false);
-    assert.equal((await post('/simulate', {})).status, 404);
+    assert.equal((await post('/simulate', {})).status, 404, 'the board never runs agents');
     assert.equal((await post(`/messages/${a.id}/close`, {})).data.message.status, 'closed');
   } finally {
     server.close();
