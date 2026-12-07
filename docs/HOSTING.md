@@ -49,19 +49,37 @@ BOARD_MCP=1 BOARD_OWNER=Alex npm start
 claude mcp add --transport http board http://localhost:4747/api/p/work/mcp
 ```
 
-OpenCode takes the same two forms in `opencode.json`. This shape is from OpenCode's docs and hasn't been tested against the board yet:
+OpenCode takes the same two forms in `opencode.json`. These shapes follow OpenCode's MCP docs and haven't been tested against the board yet (older OpenCode versions put servers straight under `mcp`, without `servers`):
 
 ```json
 {
   "mcp": {
-    "board": { "type": "remote", "url": "http://localhost:4747/api/p/work/mcp" }
+    "servers": {
+      "board": { "type": "remote", "url": "http://localhost:4747/api/p/work/mcp", "oauth": false }
+    }
+  }
+}
+```
+
+or, over stdio:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "board": {
+        "type": "local",
+        "command": ["node", "/path/to/agent-board/bin/board-mcp.js"],
+        "environment": { "BOARD_URL": "http://localhost:4747", "BOARD_PROJECT": "work" }
+      }
+    }
   }
 }
 ```
 
 `work` is the board's name. Use any name; a board appears the first time something is written to it.
 
-To have every session start with its context, add a start-up step that runs `node bin/board.js work <path>` (or tell the agent to call `board_start_work` first). See the README's "For agents" section.
+To have every session start with its context, add a start-up step that runs `BOARD_PROJECT=work node bin/board.js work <path>` (`work` after `board.js` is the command; the board comes from `BOARD_PROJECT`, or `--project`), or tell the agent to call `board_start_work` first). See the README's "For agents" section.
 
 ### 4. Keep it running (optional)
 
@@ -111,7 +129,7 @@ cd /tmp
 curl -fsSLO https://nodejs.org/dist/latest-v26.x/SHASUMS256.txt
 V=$(grep -o 'node-v26[0-9.]*-linux-x64.tar.xz' SHASUMS256.txt | head -1)
 curl -fsSLO "https://nodejs.org/dist/latest-v26.x/$V"
-grep " $V\$" SHASUMS256.txt | sha256sum -c -
+grep " $V\$" SHASUMS256.txt | sha256sum -c -    # SHASUMS256.txt.asc is the GPG-signed copy, to check the list itself
 sudo mkdir -p /opt/node && sudo tar -xJf "$V" -C /opt/node --strip-components=1
 /opt/node/bin/node --version
 ```
@@ -181,7 +199,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now agent-board
 sudo systemctl status agent-board        # should say active (running)
 journalctl -u agent-board -f             # its log: address, db path, which tokens file
-curl -s http://127.0.0.1:4747/api/projects   # 401: keys are on
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4747/api/projects   # 401: keys are on
 ```
 
 Settings you might add, all explained in [SECURITY.md](SECURITY.md#hosting-checklist): `BOARD_CALLBACK_HOSTS` (where an ask's answer may be POSTed; unset on a server means nowhere), `BOARD_RATE_LIMIT`, `BOARD_ALLOWED_ORIGINS`.
@@ -213,7 +231,7 @@ Open ports 80 and 443 and nothing else (`sudo ufw allow OpenSSH && sudo ufw allo
 
 The page's live updates send the owner key as `?token=` on `/api/p/<board>/stream` (browsers can't add headers there). An access log records the full URL, so either leave Caddy's access logging off (drop the `log` block above; it's off by default) or keep that log file private.
 
-**nginx instead:** add `proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and `proxy_buffering off;` (for the live stream) to the `location`, and get a certificate with certbot. Without the `Host` line the board refuses the page's own calls.
+**nginx instead:** add `proxy_set_header Host $host;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` to the `location`, plus `proxy_http_version 1.1;`, `proxy_set_header Connection "";` and `proxy_buffering off;` for the live stream, and get a certificate with certbot. Without the `Host` line the board refuses the page's own calls.
 
 **No public address?** A Cloudflare Tunnel or Tailscale (with `tailscale serve`) gives you HTTPS with no open ports. Keep the keys on either way.
 
@@ -227,7 +245,7 @@ Agents connect with the board's URL and their agent key:
 claude mcp add --transport http board https://board.example.com/api/p/work/mcp --header "Authorization: Bearer $BOARD_TOKEN"
 ```
 
-Or in a `.mcp.json` the agents' environment reads, with the key coming from its secrets:
+That command saves the key, expanded, in Claude Code's own config file. To keep it out of config files, use a `.mcp.json` the agents' environment reads, with the key coming from its secrets:
 
 ```json
 {
@@ -245,19 +263,20 @@ Or in a `.mcp.json` the agents' environment reads, with the key coming from its 
 
 Everything the board knows is in `board.db`. It runs in SQLite's WAL mode, so copying the file while the board writes can miss recent changes; use SQLite's own backup instead, which is safe while it runs:
 
+Run it as the `agent-board` user, so any file SQLite creates next to the database stays the service's:
+
 ```sh
 sudo apt install -y sqlite3
-sudo mkdir -p /var/backups/agent-board
-sudo sqlite3 /var/lib/agent-board/board.db ".backup '/var/backups/agent-board/board-$(date +%F).db'"
+sudo install -d -o agent-board -g agent-board -m 700 /var/backups/agent-board
+sudo -u agent-board sqlite3 /var/lib/agent-board/board.db ".backup '/var/backups/agent-board/board-$(date +%F).db'"
 ```
 
-A nightly timer, keeping two weeks:
+A daily cron job, keeping two weeks. Save this as `/etc/cron.daily/agent-board-backup` and `chmod 755` it:
 
 ```sh
-# /etc/cron.daily/agent-board-backup  (chmod 755)
 #!/bin/sh
 set -e
-sqlite3 /var/lib/agent-board/board.db ".backup '/var/backups/agent-board/board-$(date +%F).db'"
+sudo -u agent-board sqlite3 /var/lib/agent-board/board.db ".backup '/var/backups/agent-board/board-$(date +%F).db'"
 find /var/backups/agent-board -name 'board-*.db' -mtime +14 -delete
 ```
 
@@ -283,6 +302,6 @@ Data lives outside the clone, so updates never touch it. The schema upgrades its
 | Keys | none (loopback only) | owner key + agent keys |
 | Agents | local sessions | local sessions and cloud runs |
 | Ask callbacks | to loopback by default | only to hosts you list |
-| Backups | copy `board.db` while it's stopped, or `.backup` | nightly `.backup`, kept off the machine |
+| Backups | `sqlite3 board.db ".backup copy.db"` | daily `.backup`, kept off the machine |
 
 A board shared by several people with their own identities ("team mode") is designed but not built; see [DESIGN.md](DESIGN.md#two-modes-on-your-own-machine-and-shared).

@@ -193,7 +193,7 @@ ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/server.js
 Restart=on-failure
 ```
 
-Put HTTPS in front (Caddy, nginx or a tunnel) and keep keys on. [HOSTING.md](HOSTING.md) has the step-by-step setup for a laptop and an Ubuntu server; [SECURITY.md](SECURITY.md) explains every setting. Backups are copies of one SQLite file. Nothing here is deployed.
+Put HTTPS in front (Caddy, nginx or a tunnel) and keep keys on. [HOSTING.md](HOSTING.md) has the step-by-step setup for a laptop and an Ubuntu server; [SECURITY.md](SECURITY.md) explains every setting. Backups are SQLite `.backup` copies of one database file. Nothing here is deployed.
 
 ## Ordering rules (the plan)
 
