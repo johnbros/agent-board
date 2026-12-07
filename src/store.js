@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import { mergeOrder, moveTo } from './order.js';
 import { digestText } from './digest.js';
+import { THREAD_SCHEMA, threadMethods } from './threads.js';
 
 export { digestText };
 
@@ -96,6 +97,11 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 `;
 
+// Owner events that aren't plan changes: each reaches only the runs it's for.
+const NOT_PLAN_CHANGES = ['ask.created', 'tell.created', 'post.created', 'thread.resolved', 'needs.cleared', 'doc.written']
+  .map((k) => `'${k}'`)
+  .join(', ');
+
 export class BoardError extends Error {
   constructor(status, message) {
     super(message);
@@ -135,8 +141,10 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
+    this.db.exec(THREAD_SCHEMA);
     // Columns added after a database may already exist.
     this.addColumn('runs', 'agent', "TEXT NOT NULL DEFAULT ''");
+    this.addColumn('runs', 'seen_post_id', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumn('audit', 'role', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('audit', 'agent', "TEXT NOT NULL DEFAULT ''");
     this.owner = opts.owner || 'Owner';
@@ -258,7 +266,7 @@ export class Store {
     return this.db
       .prepare(
         `SELECT project FROM items UNION SELECT project FROM runs UNION SELECT project FROM events
-         ORDER BY project`,
+         UNION SELECT project FROM threads UNION SELECT project FROM docs ORDER BY project`,
       )
       .all()
       .map((r) => r.project);
@@ -295,6 +303,10 @@ export class Store {
       plan: this.plan(project),
       roles,
       messages: this.messages(project),
+      channels: this.channels(project),
+      threads: this.threads(project, { limit: 100 }),
+      needs: this.needs(project),
+      docs: this.docs(project),
       runs: runs.map(publicRun),
       events: events.map((e) => ({
         id: e.id,
@@ -332,19 +344,21 @@ export class Store {
         (agent && last('project = ? AND role = ? AND agent = ?', project, role, agent)) ||
         last('project = ? AND role = ?', project, role);
       const prevSeen = prev ? prev.seen_event_id : 0;
+      const prevPostId = prev ? prev.seen_post_id : 0;
       const maxRow = this.db.prepare('SELECT MAX(id) AS m FROM events WHERE project = ?').get(project);
       const seen = maxRow.m ?? 0;
+      const maxPostId = this.maxPostId(project);
       const id = 'r_' + randomBytes(5).toString('hex');
       const at = this.stamp();
       this.db
-        .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id, agent) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(id, project, role, at, seen, agent);
-      // Plan changes since this role's last run. Asks and tells are delivered
-      // separately, only to the roles they are for.
+        .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id, agent, seen_post_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, project, role, at, seen, agent, maxPostId);
+      // Plan changes since this role's last run. Asks, tells and the owner's
+      // posts are delivered separately, only to the roles they are for.
       const since = this.db
         .prepare(
           `SELECT * FROM events WHERE project = ? AND actor_kind = 'human' AND id > ? AND id <= ?
-             AND kind NOT IN ('ask.created', 'tell.created')
+             AND kind NOT IN (${NOT_PLAN_CHANGES})
            ORDER BY id`,
         )
         .all(project, prevSeen, seen);
@@ -363,7 +377,8 @@ export class Store {
       }
       const asks = open.filter((m) => m.kind === 'ask').map(publicMessageBrief);
       const tells = open.filter((m) => m.kind === 'tell').map(publicMessageBrief);
-      const n = since.length + fresh;
+      const board = this.boardDigest(project, { role, agent, runId: id, at, prevPostId, maxPostId, since: prev?.started_at });
+      const n = since.length + fresh + board.ownerPosts;
       this.addEvent(project, {
         actor: role,
         actorKind: 'agent',
@@ -375,15 +390,18 @@ export class Store {
       const plan = this.plan(project);
       const run = publicRun(this.run(project, id));
       const changes = since.map((e) => ({ id: e.id, at: e.at, kind: e.kind, text: e.text }));
+      const { threads, docs } = board;
       return {
         run,
         since: prev ? prev.started_at : null,
         changes,
         asks,
         tells,
+        threads,
+        docs,
         plan,
         owner: this.owner,
-        digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, plan, asks, tells }),
+        digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, plan, asks, tells, threads, docs }),
       };
     });
   }
@@ -811,3 +829,5 @@ function publicRun(r) {
     summary: r.summary,
   };
 }
+
+Object.assign(Store.prototype, threadMethods);

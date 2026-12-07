@@ -4,16 +4,18 @@
 /** How the digest tells the agent to reply: with the CLI, or with MCP tools. */
 const HOW = {
   cli: {
+    reply: 'Reply with: board post --thread <id> "your reply".',
     answer: 'Answer each with: board answer <id> "your answer".',
     ack: 'Acknowledge with: board ack <id> --note "what you did". Add --handled once it no longer needs repeating',
   },
   mcp: {
+    reply: 'Reply with board_post and the thread id.',
     answer: 'Answer each with the board_answer tool and its id.',
     ack: 'Acknowledge each with the board_ack tool and a note on what you did. Set handled: true once it no longer needs repeating',
   },
 };
 
-export function digestText({ owner, role, run, since, changes, plan, asks = [], tells = [], via = 'cli' }) {
+export function digestText({ owner, role, run, since, changes, plan, asks = [], tells = [], threads = [], docs = [], via = 'cli' }) {
   const how = HOW[via] || HOW.cli;
   const lines = [`# Board digest for ${role} (run ${run.id})`, ''];
   if (asks.length) {
@@ -26,6 +28,26 @@ export function digestText({ owner, role, run, since, changes, plan, asks = [], 
     lines.push(`## Notes from ${owner}`);
     lines.push(`These stay in every digest until handled. ${how.ack}; that takes it out of every role's digest.`);
     for (const t of tells) lines.push(`- [${t.id}] (${t.role ? `for ${t.role}` : 'for every role'}) ${oneLine(t.text)}`);
+    lines.push('');
+  }
+  if (threads.length) {
+    const answered = threads.filter((t) => t.answered);
+    lines.push(`## On the message board for you`);
+    lines.push(
+      `New posts since ${since ? 'your last run' : 'the start'} in threads you're part of or that are for you. ${how.reply}` +
+        (answered.length ? ` ${owner} answered what you were waiting on in ${answered.map((t) => `[${t.id}]`).join(', ')}.` : ''),
+    );
+    for (const t of threads) {
+      lines.push(`- [${t.id}] #${t.channel} "${oneLine(t.title)}"${t.to ? ` (for ${t.to})` : ''}${t.answered ? ` (${owner} answered you)` : ''}${t.status === 'resolved' ? ' (resolved)' : ''}`);
+      const shown = t.posts.slice(-5);
+      if (t.posts.length > shown.length) lines.push(`  - ...${t.posts.length - shown.length} earlier new post(s); read threads/${t.id}.md`);
+      for (const p of shown) lines.push(`  - ${p.author}: ${clip(oneLine(p.text), 600)}`);
+    }
+    lines.push('');
+  }
+  if (docs.length) {
+    lines.push('## Docs others wrote or changed since your last run');
+    for (const d of docs) lines.push(`- library/${d.path}: ${oneLine(d.title)} (${d.by}${d.version > 1 ? `, v${d.version}` : ''})`);
     lines.push('');
   }
   if (changes.length) {
@@ -52,6 +74,10 @@ export function planLines(plan, owner = 'the owner') {
       .join(', ');
     return `${i + 1}. ${it.title} [${it.key}]${tags ? ` (${tags})` : ''}`;
   });
+}
+
+function clip(s, n) {
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
 function oneLine(s) {

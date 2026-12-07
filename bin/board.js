@@ -20,6 +20,13 @@ Usage:
   board answer <id> "text"        Answer a question the owner asked (ids are in the digest).
   board ack <id> [--note "text"]  Acknowledge a note from the owner. Add --handled when
          [--handled]              it no longer needs to be in digests.
+  board post --channel c --title t "text"
+                                  Start a thread on the message board. Add --to <role>,
+                                  --doc <library path>, or --needs-you "what you need"
+                                  when you're blocked on the owner.
+  board post --thread <id> "text" Reply in a thread. Add --resolve to close it.
+  board doc <path> [file|-]       Write a markdown doc to the library, like
+                                  design/gate.md. Reads stdin if no file.
   board finish [--summary "text"] Finish the run and post its receipt.
 
 Options (or env vars):
@@ -39,7 +46,7 @@ function parse(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const name = a.slice(2);
-      if (name === 'json' || name === 'help' || name === 'handled') opts[name] = true;
+      if (name === 'json' || name === 'help' || name === 'handled' || name === 'resolve') opts[name] = true;
       else opts[name] = argv[++i];
     } else args.push(a);
   }
@@ -133,6 +140,29 @@ async function main() {
     });
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
     console.log(`${out.item.title}: ${out.item.status}`);
+    return;
+  }
+
+  if (cmd === 'post') {
+    const text = args.slice(1).join(' ');
+    if (!text) throw new Error('usage: board post --channel <c> --title <t> "text"   or   board post --thread <id> "text"');
+    const run = await currentRun({ required: true });
+    const out = opts.thread
+      ? await api('POST', `/threads/${encodeURIComponent(opts.thread)}/posts`, { run, text, needs_you: opts['needs-you'], resolve: !!opts.resolve })
+      : await api('POST', '/threads', { run, text, channel: opts.channel, title: opts.title, to: opts.to, doc: opts.doc, needs_you: opts['needs-you'] });
+    if (opts.json) return console.log(JSON.stringify(out, null, 2));
+    console.log(`Posted in thread ${out.thread.id}: "${out.thread.title}" (#${out.thread.channel})`);
+    return;
+  }
+
+  if (cmd === 'doc') {
+    const path = args[1];
+    if (!path) throw new Error('usage: board doc <path.md> [file|-]');
+    const body = args[2] && args[2] !== '-' ? await readFile(args[2], 'utf8') : await readStdin();
+    const clean = path.replace(/^library\//, '');
+    const out = await api('PUT', `/docs/${clean.split('/').map(encodeURIComponent).join('/')}`, { run: await currentRun({ required: true }), body, title: opts.title });
+    if (opts.json) return console.log(JSON.stringify(out, null, 2));
+    console.log(`Wrote library/${out.doc.path} (v${out.doc.version})`);
     return;
   }
 

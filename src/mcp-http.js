@@ -40,7 +40,10 @@ export function createMcpHttp({ dispatch, audit = () => {}, docsDir, ttlMs = 30 
   // HTTP request, so a revoked token stops working mid-session.
   function apiFor(s) {
     return async (method, path, body) => {
-      const r = await dispatch({ method, rest: path, project: s.project, who: s.caller, ip: s.ip, via: 'mcp', body: async () => body ?? {} });
+      const q = path.indexOf('?');
+      const rest = q === -1 ? path : path.slice(0, q);
+      const query = new URLSearchParams(q === -1 ? '' : path.slice(q + 1));
+      const r = await dispatch({ method, rest, query, project: s.project, who: s.caller, ip: s.ip, via: 'mcp', body: async () => body ?? {} });
       if (r.status >= 400) throw new Error(`${r.status}: ${r.data?.error || 'error'}`);
       return r.data;
     };
