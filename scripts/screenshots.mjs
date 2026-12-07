@@ -5,6 +5,8 @@
 //
 //   npm i --no-save playwright && npx playwright install chromium
 //   node scripts/screenshots.mjs [out-dir]     (default: screenshots/)
+//   SHOTS=board,thread LOOKS=light,dark ...      only those views and looks
+//                                                (the drag test runs only when SHOTS is unset)
 //
 // CI runs this on pull requests that touch the page; see .github/workflows/screenshots.yml.
 import { spawn } from 'node:child_process';
@@ -15,6 +17,32 @@ import { chromium } from 'playwright';
 const out = process.argv[2] || 'screenshots';
 const port = Number(process.env.PORT || 4799);
 mkdirSync(out, { recursive: true });
+
+const pick = (list, env, nameOf) => {
+  if (!env) return list;
+  const want = env.split(',').map((n) => n.trim());
+  const unknown = want.filter((n) => !list.some((x) => nameOf(x) === n));
+  if (unknown.length) throw new Error(`Unknown name: ${unknown.join(', ')}`);
+  return list.filter((x) => want.includes(nameOf(x)));
+};
+const shots = pick([
+  ['board', '/board'],
+  ['website', '#/website/board'],
+  ['threads', '/threads'],
+  ['thread', '/threads/t/2'],
+  ['memory', '/memory'],
+  ['ticket', '/memory/w/lantern/rc-4.2/LAN-212'],
+  ['docs', '/docs/design/share-gate.md'],
+  ['runs', '/runs'],
+  ['keys', '/keys'],
+], process.env.SHOTS, ([n]) => n);
+const allLooks = [
+  { name: 'light', colorScheme: 'light', viewport: { width: 1440, height: 900 } },
+  { name: 'dark', colorScheme: 'dark', viewport: { width: 1440, height: 900 } },
+  { name: 'phone', colorScheme: 'light', viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 },
+];
+const looks = pick(allLooks, process.env.LOOKS, (l) => l.name);
+const dragged = !process.env.SHOTS && looks.some((l) => l.name === 'light');
 
 const server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/try.js'], {
   env: { ...process.env, PORT: String(port), TRY_INTERVAL: '0' },
@@ -31,22 +59,6 @@ await new Promise((resolve, reject) => {
 
 const root = `http://127.0.0.1:${port}/`;
 const base = `${root}#/demo`;
-const shots = [
-  ['board', '/board'],
-  ['website', '#/website/board'],
-  ['threads', '/threads'],
-  ['thread', '/threads/t/2'],
-  ['memory', '/memory'],
-  ['ticket', '/memory/w/lantern/rc-4.2/LAN-212'],
-  ['docs', '/docs/design/share-gate.md'],
-  ['runs', '/runs'],
-  ['keys', '/keys'],
-];
-const looks = [
-  { name: 'light', colorScheme: 'light', viewport: { width: 1440, height: 900 } },
-  { name: 'dark', colorScheme: 'dark', viewport: { width: 1440, height: 900 } },
-  { name: 'phone', colorScheme: 'light', viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 },
-];
 
 const errors = [];
 const browser = await chromium.launch();
@@ -66,7 +78,7 @@ try {
       await page.screenshot({ path: join(out, `${name}-${look.name}.png`), fullPage: look.name === 'phone' });
     }
     // Drag a card from To do to Doing, the way you would with a mouse.
-    if (look.name === 'light') {
+    if (look.name === 'light' && dragged) {
       await page.goto(`${base}/board`);
       await page.waitForSelector('.kcard');
       const card = page.locator('.kcol[data-col="todo"] .kcard').first();
@@ -85,4 +97,4 @@ if (errors.length) {
   console.error(`The page logged errors:\n${errors.join('\n')}`);
   process.exit(1);
 }
-console.log(`Saved ${shots.length * looks.length + 1} screenshots to ${out}/`);
+console.log(`Saved ${shots.length * looks.length + (dragged ? 1 : 0)} screenshots to ${out}/`);
