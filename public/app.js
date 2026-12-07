@@ -708,8 +708,8 @@ function memoryHome(categories, notes) {
       .filter((c) => c.status === 'accepted')
       .map((c) => `<li><a href="${href('memory', 'c', c.name)}"><b>${esc(c.name)}</b><span class="count">${c.notes || ''}</span></a><span class="sub">${esc(c.description)}</span></li>`)
       .join('')}</ul>
-    ${categories.some((c) => c.builtIn && c.status === 'declined') ? `<p class="sub">Switched off: ${categories
-      .filter((c) => c.builtIn && c.status === 'declined')
+    ${categories.some((c) => c.status === 'declined') ? `<p class="sub">Switched off: ${categories
+      .filter((c) => c.status === 'declined')
       .map((c) => `${esc(c.name)} <button class="quiet" data-cat-accept="${esc(c.name)}">Switch on</button>`)
       .join(' ')}</p>` : ''}
     <h2 class="section">Types</h2>
@@ -896,7 +896,9 @@ function categoryPane(c, notes) {
   if (!c) return '<p class="empty">No such category.</p>';
   return `<div class="doc-empty"><h1>${esc(c.name)}</h1><p class="sub">${esc(c.description)} Notes here are ${esc(c.lifespan)} unless filed otherwise.</p>
     <ul class="notes">${notes.map((n) => noteCard(n)).join('') || '<li class="empty">No notes yet.</li>'}</ul>
-    ${c.status === 'accepted' && !c.notes ? `<p class="sub">Not a category you need? <button class="quiet" data-cat-decline="${esc(c.name)}">${c.builtIn ? 'Switch it off' : 'Retire it'}</button></p>` : ''}</div>`;
+    ${c.status === 'accepted' && !c.notes ? `<p class="sub">Not a category you need? <button class="quiet" data-cat-decline="${esc(c.name)}">${c.builtIn ? 'Switch it off' : 'Retire it'}</button></p>` : ''}
+    ${c.status === 'declined' ? `<p class="sub">Switched off: agents can't file notes here. <button class="quiet" data-cat-accept="${esc(c.name)}">Switch on</button></p>` : ''}
+    ${c.status === 'proposed' ? `<p class="sub">Proposed by ${esc(c.proposedBy)}, waiting on you. <button class="primary" data-cat-accept="${esc(c.name)}">Accept</button><button class="quiet" data-cat-decline="${esc(c.name)}">Decline</button></p>` : ''}</div>`;
 }
 
 // ---------------------------------------------------------------- Runs

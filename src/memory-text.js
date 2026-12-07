@@ -113,7 +113,7 @@ export function categoriesText(cats) {
   const line = (c) => `- **${c.name}** (${c.lifespan}, ${c.notes} note${c.notes === 1 ? '' : 's'}): ${c.description}`;
   const lines = ['# Note categories', '', 'File notes in one of these with board_remember.', '', ...accepted.map(line)];
   if (proposed.length) lines.push('', '## Waiting on the owner', ...proposed.map((c) => `- ${c.name}: ${c.description} (proposed by ${c.proposedBy}${c.reason ? `: ${oneLine(c.reason)}` : ''})`));
-  if (declined.length) lines.push('', '## Declined; do not propose again', ...declined.map((c) => `- ${c.name}: ${c.description}`));
+  if (declined.length) lines.push('', '## Switched off or declined; do not propose again', ...declined.map((c) => `- ${c.name}${c.builtIn ? ' (switched off)' : ''}: ${c.description}`));
   lines.push('', 'If none fits and the same kind of note keeps coming up, propose one with board_propose. Read docs/memory.md first.');
   return lines.join('\n');
 }

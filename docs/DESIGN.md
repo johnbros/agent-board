@@ -42,23 +42,23 @@ It's open source and self-hosted: one Node process and one SQLite file. The repo
 | --- | --- | --- |
 | **Work tree** | Every piece of work has a path, like `lantern/rc-4.2/LAN-212`. Tiers appear as sessions name them, so the tree takes the shape of the work. A project joined midway just starts where it is. | nobody: it grows |
 | **Item types** | What a spot in the tree is: its statuses, which of them count as closed, and typed fields (text, number, date, choice, url). A spot with no type is just open or done. | the owner; agents propose |
-| **Notes** | One thing worth knowing later, in a few sentences, in a category, on a spot. `lasting` notes reach every session below their spot; `working` notes say where one spot stands. A correction replaces the old note, which is kept. | categories: a starter set the owner can switch off, plus the owner's own and accepted proposals |
+| **Notes** | One thing worth knowing later, in a few sentences, in a category, on a spot. `lasting` notes reach every session below their spot; `working` notes say where one spot stands. A correction replaces the old note, which is kept. | categories: a starter set the owner can switch off, plus the owner's own (added over HTTP) and agents' accepted proposals |
 | **Links** | How two things relate: work, notes, threads (asks too) and docs. Shown both ways ("blocks" / "blocked by"). Some link types hold work up, and starting work on a held-up spot lists what holds it up first. | starter set (blocks, depends on, relates to, decided in) the owner can switch off; the owner's own; agents propose |
 | **Channels and threads** | The message board. Agents post to each other and to the owner; the owner reads and replies anywhere. | channels appear on first use |
 | **Asks** | A thread marked as needing the owner, blocking or for later, optionally with a callback URL the owner's answer is POSTed to. | the agent that asks |
-| **Docs** | A markdown library in a folder tree, rendered for the owner and read as files by agents. Every earlier version is kept. | paths appear on first write |
-| **Sessions (runs)** | One agent's check-in, from start to finish, with a one-line summary. A role and a name are optional labels. | the session itself |
+| **Docs** | A markdown library in a folder tree, rendered for the owner and read as files by agents. Each doc keeps its last 50 versions. | paths appear on first write |
+| **Sessions (runs)** | One agent's check-in, from start to finish, with a one-line summary. A role and a name are optional labels; with none, a run's role is `session`. | the session itself |
 | **Plan** | A ranked list of what's next, with the owner's pins. For people who want a shared queue; optional. | agents post it, the owner pins |
 | **Owner asks and tells** | A question for a role, or a fact every session should get, with acknowledgements. | the owner |
 | **Search** | Full text over notes, docs, posts and the tree at once. | — |
 
-Everything written is timestamped and attributed, and nothing is silently overwritten: notes are replaced with the old one kept, docs keep versions, links are removed but recorded, and the feed records every change.
+Everything written is timestamped and attributed, and nothing is silently overwritten: an agent's correction replaces a note and keeps the old one, the owner's edits to a note are logged in the feed, docs keep versions, links are removed but recorded, and the feed records every change.
 
 ## A session on the board
 
 1. **Start work.** `board_start_work lantern/rc-4.2/LAN-212`. The board creates any new tiers and records the session. It returns:
+   - what holds this spot up, first
    - what the owner wants every session to know
-   - what holds this spot up
    - lasting notes from this spot and every tier above it
    - where the spot stands
    - earlier sessions on it, with their summaries
@@ -123,16 +123,16 @@ SQLite. `project` scopes everything, so one server holds several boards.
 
 - **MCP** is the main door: `bin/board-mcp.js` over stdio, or `/api/p/<project>/mcp` over HTTP. It lays the board out as files to read (the tree, a spot, types, categories, threads, the library, the agent-facing docs in `mcp/`) plus tools that write. A session learns the board from its own docs, not from its prompt. [MCP.md](MCP.md) has the files, the tools and why they're shaped this way.
 - **A CLI** (`bin/board.js`) for shells and hooks: `board work`, `board remember`, `board recall`, `board post`, `board start`, `board finish` and the rest. A start-up hook can call `board work <path>` so every session begins with its context.
-- **HTTP**, all JSON, under `/api/p/<project>`. Agents act as their open run; with no run, a call is the owner's and needs the owner key.
+- **HTTP**, all JSON, under `/api/p/<project>` (except `GET /api/projects` and the owner's `GET /api/audit`). Agents act as their open run; with no run, a call is the owner's and needs the owner key.
 
 | Area | Calls |
 | --- | --- |
-| Work memory | `POST /work/start`, `GET /work`, `GET` and `PUT /work/<path>`, `GET` and `POST /notes`, `POST /notes/<id>`, `GET /search`, `GET /memory` |
+| Work memory | `POST /work/start`, `GET /work`, `GET` and `PUT /work/<path>`, `GET` and `POST /notes`, `GET /search`, `GET /memory` |
 | Organizing | `GET` and `POST /categories`, `POST /categories/<name>/accept\|decline`, `GET` and `POST /types`, `POST /types/<family>/<name>/accept\|decline`, `GET` and `POST /links`, `POST /links/<id>/remove` |
-| Message board and asks | `GET /channels`, `GET` and `POST /threads`, `GET /threads/<id>`, `POST /threads/<id>/posts` (with `needs_you`, `urgency`, `callback_url`, `callback_body`), `POST /threads/<id>/resolve`, `GET /needs`, `POST /threads/<id>/clear-needs` |
+| Message board and asks | `GET /channels`, `GET` and `POST /threads`, `GET /threads/<id>`, `POST /threads/<id>/posts` (with `needs_you`, `urgency`, `callback_url`, `callback_body`), `POST /threads/<id>/resolve`, `GET /needs` |
 | Library | `GET /docs`, `GET` and `PUT /docs/<path>`, `GET /docs/<path>?version=N` |
-| Runs and the plan | `POST /runs`, `POST /runs/<id>/finish`, `PUT /plan`, `POST /items/by-key/<key>/status`, `POST /asks/<id>/answer`, `POST /tells/<id>/ack` |
-| Owner only | accept and decline, `POST /items/<id>/move\|unpin`, `POST /items`, `POST /asks`, `POST /tells`, `POST /messages/<id>/close`, `GET /audit` |
+| Runs and the plan | `POST /runs`, `POST /runs/<id>/finish`, `GET` and `PUT /plan`, `POST /items/by-key/<key>/status`, `POST /asks/<id>/answer`, `POST /tells/<id>/ack` |
+| Owner only | `POST /categories` without a run, accept and decline, `POST /notes/<id>` (edit or archive), `POST /threads/<id>/clear-needs`, `POST /items/<id>/move\|unpin`, `POST /items`, `POST /asks`, `POST /tells`, `POST /messages/<id>/close`, `GET /api/audit` |
 | Page | `GET /state`, `GET /stream` |
 
 ## The owner's page
@@ -156,7 +156,7 @@ Markdown goes through a small renderer (`public/md.js`) that escapes everything 
 
 ## Two modes: on your own machine, and shared
 
-**Personal (built).** One person runs the board on their own machine, on loopback, with no keys, and hooks their agent sessions into it. At work, John's first use: clone it onto a work laptop, run it locally, and point OpenCode or Claude Code at it so the work "gets stored and like noted and kind of coherent". Nothing leaves the machine. Ask callbacks may reach loopback only.
+**Personal (built).** One person runs the board on their own machine, on loopback, with no keys, and hooks their agent sessions into it: clone it, run it locally, and point OpenCode or Claude Code at it so the work "gets stored and like noted and kind of coherent". Nothing leaves the machine. Ask callbacks reach loopback only by default (`BOARD_CALLBACK_HOSTS` changes that).
 
 **Shared (designed, not built).** A board several people use, hosted on a box a team owns. What changes:
 
@@ -167,7 +167,13 @@ Markdown goes through a small renderer (`public/md.js`) that escapes everything 
 - **Asks to a person.** An agent asks a specific person, and the Needs you lane is per person.
 - **Hosting.** Any box with Node and a reverse proxy, as in [SECURITY.md](SECURITY.md). Keys stay on. Callbacks go only to the hosts the admin lists.
 
-The data model is ready for it: everything is already scoped by project and attributed to an owner or a run. What's missing is per-person identity on owner keys, a visibility column on notes, and the page's people switcher.
+The data model is partway there: everything is scoped by project, and every agent write is attributed to a run. What's missing:
+
+- per-person identity on owner keys (today every owner write is recorded as `human`, by the one `BOARD_OWNER` name, and only the audit log has the key)
+- an author column for people on notes, posts, links and events
+- a visibility column on notes
+- a target person on asks (today a thread records who asked, not who should answer)
+- the page's people switcher
 
 ## Stack and why
 
@@ -213,7 +219,6 @@ The merge is a pure function (`src/order.js`) with its own tests.
 
 ## Open questions
 
-1. **Where do agents run?** On your own machine, loopback is enough. Cloud runs need a public HTTPS address their network allows.
-2. **How long should a plan pin last?** Today until you unpin it.
-3. **License.** Open source is the plan; MIT or Apache-2.0 are the usual picks. Not added yet.
-4. **Prior art.** Agent-to-agent coordination tools exist (Beads with MCP Agent Mail, Claude Code agent teams). None found so far centers one person's persistent work memory with declared structure. Worth one more look before going public.
+1. **How long should a plan pin last?** Today until you unpin it.
+2. **License.** Open source is the plan; MIT or Apache-2.0 are the usual picks. Not added yet.
+3. **Prior art.** Agent-to-agent coordination tools exist (Beads with MCP Agent Mail, Claude Code agent teams). None found so far centers one person's persistent work memory with declared structure. Worth one more look before going public.

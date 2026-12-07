@@ -281,9 +281,24 @@ export const memoryMethods = {
     return this.tx(project, () => {
       const run = runId ? this.openRun(project, runId) : null;
       const existing = this.category(project, name);
+      // The owner adding a category that's switched off or was declined brings it back, with the new wording.
+      if (existing && existing.status === 'declined' && !run) {
+        if (existing.builtIn) this.db.prepare('DELETE FROM categories WHERE project = ? AND name = ?').run(project, name);
+        else this.db.prepare(`UPDATE categories SET status = 'accepted', description = ?, lifespan = ?, decided_at = ? WHERE project = ? AND name = ?`).run(description, lifespan, this.stamp(), project, name);
+        this.addEvent(project, {
+          actor: this.owner,
+          actorKind: 'human',
+          kind: 'category.decided',
+          text: `${this.owner} ${existing.builtIn ? 'switched on' : 'brought back'} the note category "${name}"`,
+          data: { category: name, status: 'accepted' },
+        });
+        return this.category(project, name);
+      }
       if (existing) {
         throw new BoardError(409, existing.status === 'declined'
-          ? `"${name}" was proposed before and ${this.owner} declined it. Use one of the accepted categories.`
+          ? existing.builtIn
+            ? `"${name}" is switched off on this board. Use one of the accepted categories.`
+            : `"${name}" was proposed before and ${this.owner} declined it. Use one of the accepted categories.`
           : `"${name}" already exists (${existing.status}). ${existing.status === 'accepted' ? 'File notes in it.' : `It's waiting on ${this.owner}.`}`);
       }
       // Agents can't fill the board with proposals; declined ones don't count, and the owner is never capped.
@@ -313,7 +328,7 @@ export const memoryMethods = {
     name = checkCategory(name);
     return this.tx(project, () => {
       const starter = DEFAULT_CATEGORIES.find((d) => d.name === name);
-      let c = this.db.prepare('SELECT * FROM categories WHERE project = ? AND name = ?').get(project, name);
+      const c = this.db.prepare('SELECT * FROM categories WHERE project = ? AND name = ?').get(project, name);
       if (!c && !starter) throw new BoardError(404, `No category "${name}"`);
       const status = accept ? 'accepted' : 'declined';
       if ((c?.status ?? 'accepted') === status) return this.category(project, name);
@@ -321,10 +336,13 @@ export const memoryMethods = {
         this.db
           .prepare('INSERT INTO categories (project, name, description, lifespan, status, proposed_by, reason, created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
           .run(project, name, starter.description, starter.lifespan, 'accepted', '', '', this.stamp(), this.stamp());
-        c = { status: 'accepted' };
       }
       if (!accept && this.db.prepare(`SELECT 1 FROM notes WHERE project = ? AND category = ? AND status = 'active' LIMIT 1`).get(project, name)) {
         throw new BoardError(409, `"${name}" has notes in it. Move or archive them first.`);
+      }
+      // Notes need somewhere to go, so the last open category stays on.
+      if (!accept && c?.status !== 'proposed' && this.categories(project).filter((x) => x.status === 'accepted').length <= 1) {
+        throw new BoardError(409, `"${name}" is the last category open for notes. Add or switch on another one first.`);
       }
       if (starter && accept) this.db.prepare('DELETE FROM categories WHERE project = ? AND name = ?').run(project, name);
       else this.db.prepare('UPDATE categories SET status = ?, decided_at = ? WHERE project = ? AND name = ?').run(status, this.stamp(), project, name);
@@ -514,7 +532,7 @@ export const memoryMethods = {
       const cat = this.category(project, category);
       if (!cat || cat.status !== 'accepted') {
         const ok = this.categories(project).filter((c) => c.status === 'accepted').map((c) => c.name);
-        throw new BoardError(400, `${cat ? `"${category}" is ${cat.status}, not open for notes` : `No category "${category}"`}. Use one of: ${ok.join(', ')}. Or propose a new one.`);
+        throw new BoardError(400, `${cat ? `"${category}" is ${cat.status === 'declined' ? (cat.builtIn ? 'switched off' : 'declined') : cat.status}, not open for notes` : `No category "${category}"`}. Use one of: ${ok.join(', ')}. Or propose a new one.`);
       }
       let nodeId = null;
       let where = null;
