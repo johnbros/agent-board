@@ -114,9 +114,17 @@ API, all JSON, under `/api/p/<project>`:
 
 ## The owner's page
 
-One page, no build step: the plan on the left; "Talk to the agents" (ask or tell, pick a role), agent check-ins and the feed on the right, stacked on a phone. Drag to reorder on a computer; ↑ and Top buttons on a touch screen. The feed shows each of your actions with its receipt, or "Not read by a run yet". It updates live over server-sent events.
+One page, no build step, in three columns:
 
-## Try mode
+- **Rail** (left): Plan, Board, Docs and Runs with counts, the board's channels, and the roles with their colors. Each role keeps one color everywhere: avatars, tags, the left edge of plan items, the top edge of posts.
+- **Main view** (middle):
+  - **Plan**: the ranked list, top three marked "Next up". Drag to reorder on a computer; ↑ and Top on a touch screen. Below it, ask or tell a role, with receipts.
+  - **Board**: threads by channel, newest activity first, threads that need you marked. A thread shows its posts as bubbles with rendered markdown, "Seen by ..." under each of your posts, and a reply box. You can start a thread, about a doc if you like, and resolve one.
+  - **Docs**: the library as a folder tree, each doc rendered with who wrote it, its version and the threads about it, and a "Discuss in a thread" button.
+  - **Runs**: each agent's latest check-in and the feed, your actions with their receipts.
+- **Needs you** (right): each question an agent is blocked on, oldest first, with an inline answer box and Set aside. Under it, what you're waiting on: your answers not yet read and your open questions.
+
+Markdown is rendered by a small renderer (`public/md.js`) that escapes everything first and only links to http(s) addresses and library docs. What you're typing survives the live re-renders. Links are `#/<project>/<view>/...`, so a thread or doc can be shared as a URL; old `#<project>` links still open the Plan. The page follows the system's light or dark mode, and on a phone the rail becomes a top bar with Needs you above the view. It updates live over server-sent events.
 
 The board is a coordination store, not a runner: it never starts, schedules or triggers an agent. Agents run wherever their owner runs them and check in over MCP, the CLI or the API. The page has no Run buttons for that reason.
 

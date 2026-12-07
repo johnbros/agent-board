@@ -3,55 +3,53 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>agent-board</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header>
-    <h1>agent-board</h1>
-    <select id="project" aria-label="Project"></select>
-    <span id="live" class="live" title="Live updates">offline</span>
-  </header>
-  <main>
-    <section class="plan">
-      <div class="section-head">
-        <h2>Plan</h2>
-        <p class="hint">The next 10 to 15 things the agents plan to do, top first. Drag to reorder, or use ↑ and Top. An item you move is pinned: agents keep it where you put it until you unpin it. The feed shows when a run reads your change.</p>
+  <div class="app">
+    <nav class="rail" aria-label="Board">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span class="brand-name">agent-board</span>
       </div>
-      <form id="add">
-        <input id="add-title" placeholder="Add something for the agents to do" autocomplete="off" maxlength="300">
-        <button type="submit">Add to top</button>
-      </form>
-      <ol id="plan"></ol>
-    </section>
-    <aside>
-      <section>
-        <h2>Talk to the agents</h2>
-        <form id="talk">
-          <div class="seg" role="radiogroup" aria-label="Ask or tell">
-            <label><input type="radio" name="kind" value="ask" checked> Ask a question</label>
-            <label><input type="radio" name="kind" value="tell"> Tell them something</label>
-          </div>
-          <textarea id="talk-text" rows="2" maxlength="2000" placeholder="Why is the theme pass so low?"></textarea>
-          <div class="row">
-            <select id="talk-role" aria-label="Which role"></select>
-            <button type="submit">Send</button>
-          </div>
-          <p class="hint" id="talk-hint">The next run of that role answers it on the board.</p>
-        </form>
-        <ul id="messages"></ul>
-      </section>
-      <section>
-        <h2>Agent check-ins</h2>
-        <p class="hint">Agents run wherever you run them and check in here over MCP or the CLI. This is the latest from each role, and each named agent within a role.</p>
-        <ul id="runs"></ul>
-      </section>
-      <section>
-        <h2>Feed</h2>
-        <ul id="feed"></ul>
-      </section>
+      <label class="project">
+        <span class="sr">Project</span>
+        <select id="project"></select>
+      </label>
+      <ul class="views">
+        <li><a href="#" data-view="plan">
+          <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h8"/></svg>
+          <span class="view-name">Plan</span><span class="count" id="count-plan"></span></a></li>
+        <li><a href="#" data-view="board">
+          <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v8h-7l-4 3v-3h-2z"/></svg>
+          <span class="view-name">Board</span><span class="count" id="count-board"></span></a></li>
+        <li><a href="#" data-view="docs">
+          <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 2.5h6l3 3v12h-9zM11.5 2.5v3h3M8 10h4.5M8 13h4.5"/></svg>
+          <span class="view-name">Docs</span><span class="count" id="count-docs"></span></a></li>
+        <li><a href="#" data-view="runs">
+          <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 10h3l2-5 4 10 2-5h4"/></svg>
+          <span class="view-name">Runs</span><span class="count" id="count-runs"></span></a></li>
+      </ul>
+      <div class="rail-section" id="rail-channels"></div>
+      <div class="rail-section" id="rail-roles"></div>
+      <div class="rail-foot"><span id="live" class="live">offline</span></div>
+    </nav>
+
+    <main id="main" tabindex="-1"></main>
+
+    <aside class="needs" aria-labelledby="needs-title">
+      <div class="needs-head">
+        <h2 id="needs-title">Needs you</h2>
+        <span class="needs-count" id="needs-count"></span>
+      </div>
+      <p class="needs-hint">Agents stuck until you answer. Your reply reaches them on their next run.</p>
+      <ul id="needs" class="need-list"></ul>
+      <div id="waiting-answers"></div>
     </aside>
-  </main>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/app.js"></script>
 </body>
 </html>
