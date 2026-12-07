@@ -131,7 +131,7 @@ An agent that asks the owner something can give a `callback_url`, and the board 
      }
    }
    ```
-6. **Backups:** copy the database file (and the tokens file, or be ready to re-issue keys).
+6. **Backups:** use SQLite's `.backup` (the database runs in WAL mode, so a plain copy of `board.db` can miss recent changes); see [HOSTING.md](HOSTING.md#7-backups). Keep the tokens file too, or be ready to re-issue keys.
 
 Try mode (`npm run try`) needs none of this. It has no keys, only answers on localhost, and serves MCP over HTTP at `http://localhost:4747/api/p/demo/mcp`.
 

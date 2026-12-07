@@ -126,6 +126,8 @@ For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match, o
 
 ## Hosting it
 
+[docs/HOSTING.md](docs/HOSTING.md) walks through both setups: running it on your laptop, and self-hosting it on an Ubuntu server with systemd, HTTPS, keys and backups. In short:
+
 There are two kinds of key. The owner key is yours, for the page. One agent key is shared by all of a project's agents, and each agent says which role it is when it checks in, so a new role needs no setup. Turn on MCP over HTTP and put HTTPS in front:
 
 ```sh
