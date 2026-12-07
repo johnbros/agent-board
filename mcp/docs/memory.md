@@ -36,7 +36,7 @@ Give the type with `kind` when you start work on a spot or record it, and use it
 
 A link says how two things relate: `lantern/rc-4.2/LAN-212 depends-on ask:31`, or a decision note `decided-in thread:12`. Either end can be a work path, `note:N`, `thread:N` (or `ask:N`) or `doc:path`. Add one with `board_link`; `from` defaults to the spot you're working on. Links show both ways: the other end lists it under its inverse name ("needed by", "blocked by").
 
-Link types are declared too, and `types.md` lists them. The board starts with `blocks`, `depends-on`, `relates-to` and `decided-in`, which the owner can switch off; they can declare others, and you can propose one with `board_propose` (`what: link-type`). A link type can hold work up: whatever `blocks` or is `depends-on`'d is shown first when someone starts work on the held-up spot, until it is closed.
+Link types are declared too, and `types.md` lists them. The board starts with `blocks`, `depends-on`, `relates-to` and `decided-in`, which the owner can switch off; they can declare others, and you can propose one with `board_propose` (`what: link-type`). A link type can hold work up: whatever `blocks` or is `depends-on`'d is shown first when someone starts work on the held-up spot, until it is closed. Only work items and threads can hold something up, since only they close; two things can't hold each other up.
 
 Link when it will save the next session a search: what's waiting on what, where a decision was made. Remove a link that's no longer true with `board_unlink`; links the owner made are theirs.
 
