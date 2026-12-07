@@ -89,7 +89,25 @@ claude mcp list        # should say: board ... Connected
 
 Then open Claude Code and say: "You're a planning run. Use the board MCP server: read its README, then do a planning run." Watch the page: the run shows in the feed, answers your questions and posts a plan. `claude mcp remove board` takes it out again.
 
-For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match. What the agent sees (the files, the seven tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
+Or over HTTP, with nothing to start on the agent's side (try mode serves this already):
+
+```sh
+claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp
+```
+
+For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match, or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"`. What the agent sees (the files, the seven tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
+
+## Hosting it
+
+Give the owner and each agent role its own token, turn on MCP over HTTP and put HTTPS in front:
+
+```sh
+node bin/board-token.js add john --owner                                     # prints the token once
+node bin/board-token.js add cards-dev --agent --roles dev --projects cards
+BOARD_TOKENS_FILE=data/tokens.json BOARD_MCP=1 npm start
+```
+
+Agent tokens can read and act only as their roles; reorder, pin, asks and tells stay with the owner. [docs/SECURITY.md](docs/SECURITY.md) has the reasoning, every setting, and a hosting checklist.
 
 ## Develop
 

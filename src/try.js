@@ -10,7 +10,8 @@ const interval = Number(process.env.TRY_INTERVAL ?? 45);
 const store = new Store(':memory:', { owner: process.env.BOARD_OWNER || 'You' });
 seed(store, project);
 const simulator = new Simulator(store, project);
-const server = createBoardServer({ store, simulator });
+// MCP over HTTP is on here: the board only answers on localhost and has no tokens.
+const server = createBoardServer({ store, simulator, mcp: true });
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') console.error(`Port ${port} is busy. Try: PORT=4848 npm run try`);
@@ -32,5 +33,6 @@ server.listen(port, '127.0.0.1', () => {
       }
     }, interval * 1000);
   }
-  console.log('You can also start a run yourself with the buttons on the page.\n');
+  console.log('You can also start a run yourself with the buttons on the page.');
+  console.log(`Agents can connect over MCP: claude mcp add --transport http board http://localhost:${port}/api/p/${project}/mcp\n`);
 });

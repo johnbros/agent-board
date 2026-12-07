@@ -1,0 +1,127 @@
+# Hosting the board, and keeping it safe
+
+The short version: put the board behind HTTPS, give the owner one token and each agent role its own, and turn on MCP over HTTP. Agent tokens can read the board and act only as their roles. Reordering, pinning, asks and tells stay with the owner. Every write and every refused call lands in an audit log.
+
+Everything on this page is built and tested except where it says otherwise. Nothing is deployed.
+
+## What it guards against
+
+| Risk | What stops it |
+| --- | --- |
+| A stranger finds the URL | Every API call needs a token (401 without one). A board with no tokens refuses to start on a non-localhost address. |
+| An agent token leaks, or an agent is talked into misbehaving by something it read | Agent tokens act only as their roles, in their projects. They can't reorder, pin, add items, ask, tell, close messages or read the audit log. A per-token rate limit caps runaway loops. The audit log shows what it did. |
+| A website you visit calls the board from your browser | Browser calls are refused unless their Origin is the board itself or one you list. With no tokens set, the board also refuses any Host header that isn't localhost, which stops DNS rebinding. |
+| An old token keeps working | Tokens are revoked or rotated by editing the tokens file; the server notices within a few seconds, including mid-MCP-session. |
+| Secrets sitting on disk | The tokens file keeps only SHA-256 hashes. A token is printed once, when it's made. |
+
+Not covered: someone with access to the host or the database; a leaked **owner** token (rotate it); and read access inside a project, which is project-wide. Any agent token for `cards` can read the whole `cards` board, including asks and tells meant for other roles.
+
+Agents still shape the plan the ways they always could: posting a ranked plan, and setting an item's status. Closing an item drops its pin (so reopening it doesn't jump it back to the top), and an agent can close and reopen an item. Each of those shows in the feed with the role that did it. Items you added keep your title and detail whatever an agent posts.
+
+## Transport: MCP over Streamable HTTP
+
+With `BOARD_MCP=1`, each project has an MCP endpoint at `/api/p/<project>/mcp`. It serves the same files and tools as the stdio server (see [MCP.md](MCP.md)), so a cloud run connects with a URL and a token and runs nothing extra.
+
+What it speaks, checked against the MCP spec's 2025-11-25 Streamable HTTP transport:
+
+- **POST** one JSON-RPC message, get one JSON response. Notifications get `202`.
+- **initialize** returns an `Mcp-Session-Id` header; later calls must send it. A missing id is `400`, an unknown or expired one is `404` (the client re-initializes). Sessions expire after 30 idle minutes, and a token has at most 20.
+- **DELETE** with the session id ends the session. **GET** is `405`: the board never pushes messages to agents.
+- An unsupported `MCP-Protocol-Version` header gets `400` with a generic JSON-RPC error. That's deliberate: clients on the newer, session-less draft protocol read it as "fall back to initialize".
+- A session belongs to the token and project that opened it. Another token presenting the same session id gets `404`.
+
+The tools inside a session call the board in-process, as whoever made the current HTTP request, so scope checks and revocation apply to every tool call.
+
+## Who's calling: tokens and scopes
+
+| Scope | Can | Can't |
+| --- | --- | --- |
+| `owner` (you) | Everything: read, act as any role, reorder, pin, add, ask, tell, close, run simulations, read the audit log | |
+| `agent` with `roles` | Read the board; start runs for its roles; post the plan, set status, answer asks and acknowledge tells **from a run of its roles** | Act as another role; anything human-only; read the audit log |
+
+Either scope can be limited to some projects (`--projects cards`). The old single `BOARD_TOKEN` still works and is an owner token for every project, so existing setups keep running.
+
+A wrong role or project gets `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="role:qa"` (or `scope="owner"`, `scope="project:x"`). A missing or wrong token gets `401` with `WWW-Authenticate: Bearer realm="agent-board"`.
+
+### Why static tokens, not OAuth, for v1
+
+The MCP authorization spec makes auth optional, and says HTTP servers **should** use OAuth 2.1. Static bearer tokens are a deliberate departure from that, for now:
+
+- The callers are scheduled runs with no browser to complete an OAuth login, and one owner.
+- The standards answer for unattended clients is the MCP OAuth client-credentials extension, which needs an authorization server. Running one is more than a self-hosted v1 warrants.
+- Claude Code, Codex and the like all accept a static `Authorization` header for HTTP MCP servers.
+
+The scope model above is what an OAuth setup would carry too, so moving later means putting an authorization server in front, publishing RFC 9728 protected-resource metadata, checking each token's audience, and mapping its scopes to `owner` / `agent` + roles. Nothing else changes.
+
+## Human-only actions stay yours
+
+Reorder, pin and unpin, adding items, asks, tells and closing messages all require an `owner` token, on the REST API and anywhere else. The stdio and HTTP MCP servers only expose agent tools, so even an owner token over MCP can't reorder. If you later want to steer from your own Claude chats, that would be separate owner tools behind an owner token.
+
+## Secrets
+
+- **Making tokens:** `node bin/board-token.js add john --owner` prints a token once and stores its hash. Run one `board-token` command at a time; two at once can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names and scopes, never secrets. The file is written with mode 600.
+- **Where agents keep them:** in the cloud environment's secret settings, as an environment variable such as `BOARD_TOKEN`. Never in a repo; `.mcp.json` can refer to `${BOARD_TOKEN}`.
+- **Tokens in URLs:** only the page's live update stream accepts `?token=`, because browsers' EventSource can't send headers. That owner token can end up in reverse-proxy access logs; turn off query logging for `/api/p/*/stream`, or treat those logs as secret. The MCP endpoint and every other route only accept the `Authorization` header.
+- **The database** holds the plan, messages and audit log, not tokens. Back it up like any private data.
+
+## Rate limits and the audit log
+
+- Each token gets 600 requests a minute by default (`BOARD_RATE_LIMIT`, `0` turns it off). Over that is `429` with `Retry-After`. It's there to stop a runaway agent, not to absorb an attack; put a CDN or proxy limit in front for that.
+- Wrong or missing tokens are limited to 30 a minute per client IP, so guessing can't push real entries out of the audit log. A token can hold at most 10 live update streams open.
+- The audit log records every call that writes (REST or MCP tool), every MCP session start and end, and every refused call (`401`, `403`, including Origin and Host refusals): when, which token name, scope, client IP, `http` or `mcp`, method, project, path and status. Calls over a rate limit (`429`) aren't logged, so a flood can't fill it. The owner reads it at `GET /api/audit` (newest first, `?limit=` up to 1000). It keeps the newest 50,000 lines in the board's SQLite file.
+- The feed on the page still shows the human view ("Dev started and read 3 updates"); the audit log adds which token did it.
+
+## Hosting checklist
+
+1. **A machine** that runs Node 26: a small VM, or your own box. The board is one process and one SQLite file.
+2. **Tokens.** One owner token for you, one agent token per role per project:
+   ```sh
+   node bin/board-token.js add john --owner
+   node bin/board-token.js add cards-planning --agent --roles planning --projects cards
+   node bin/board-token.js add cards-dev --agent --roles dev --projects cards
+   ```
+3. **Settings** (environment variables):
+
+   | Variable | Set to |
+   | --- | --- |
+   | `BOARD_TOKENS_FILE` | path to the tokens file, e.g. `/var/lib/agent-board/tokens.json` |
+   | `BOARD_MCP` | `1` to serve MCP over HTTP |
+   | `HOST`, `PORT` | `127.0.0.1` and `4747` behind a reverse proxy |
+   | `BOARD_TRUST_PROXY` | `1` behind one reverse proxy, so the audit log gets real client IPs (the last `X-Forwarded-For` entry, the one your proxy added). Leave unset otherwise: clients could fake the header. |
+   | `BOARD_ALLOWED_ORIGINS` | only if a page on another origin needs to call the API |
+   | `BOARD_DB`, `BOARD_OWNER` | where the database lives; your name on the page |
+   | `BOARD_RATE_LIMIT` | requests per minute per token, default 600 |
+   | `BOARD_TOKEN` | optional: the old single owner token. Leave it unset once you have a tokens file. |
+
+4. **HTTPS in front.** Caddy is two lines and gets the certificate itself:
+   ```
+   board.example.com {
+     reverse_proxy 127.0.0.1:4747
+   }
+   ```
+   A Cloudflare Tunnel works too and needs no open ports. Either way, don't expose port 4747 directly. With nginx, add `proxy_set_header Host $host;` (or set `BOARD_ALLOWED_ORIGINS=https://board.example.com`): the page's own calls are checked against the Host header, and nginx's default replaces it.
+5. **Connect the agents.** In Claude Code:
+   ```sh
+   claude mcp add --transport http board https://board.example.com/api/p/cards/mcp --header "Authorization: Bearer $BOARD_TOKEN"
+   ```
+   or in a `.mcp.json` next to the prompts:
+   ```json
+   {
+     "mcpServers": {
+       "board": {
+         "type": "http",
+         "url": "https://board.example.com/api/p/cards/mcp",
+         "headers": { "Authorization": "Bearer ${BOARD_TOKEN}" }
+       }
+     }
+   }
+   ```
+6. **Backups:** copy the database file (and the tokens file, or be ready to re-issue tokens).
+
+Try mode (`npm run try`) needs none of this. It has no tokens, only answers on localhost, and serves MCP over HTTP at `http://localhost:4747/api/p/demo/mcp`.
+
+## Left to decide
+
+1. Where it's hosted and under what domain.
+2. Whether agents in a project should see every role's asks and tells (today) or only their own.
+3. OAuth, if you want to reach the board from a chat app's connector screen, which usually expects OAuth rather than a pasted token.
