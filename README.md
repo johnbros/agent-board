@@ -14,7 +14,7 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the whole plan.
 
 ## Try it
 
-Needs Node 22.13 or newer (`node --version`). Nothing to install.
+Needs Node 26 (the current LTS) or newer (`node --version`). Nothing to install.
 
 ```sh
 git clone https://github.com/johnbros/agent-board && cd agent-board
