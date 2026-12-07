@@ -1012,7 +1012,7 @@ function keysView() {
     )
     .join('');
   const boxes = boardList
-    .map((b) => `<label class="check"><input type="checkbox" name="board" value="${esc(b)}" ${b === route.project ? 'checked' : ''}> ${esc(b)}</label>`)
+    .map((b) => `<label class="tick"><input type="checkbox" name="board" value="${esc(b)}" ${b === route.project ? 'checked' : ''}> ${esc(b)}</label>`)
     .join('');
   return `${head}${shown}
     <table class="keys"><thead><tr><th>Name</th><th>Scope</th><th>Boards</th><th>Made</th><th></th></tr></thead><tbody>${rows}</tbody></table>
@@ -1021,7 +1021,7 @@ function keysView() {
       <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" placeholder="laptop-claude-code"></label>
       <label>Scope <select name="scope"><option value="agent">agent</option><option value="owner">owner</option></select></label>
       <fieldset><legend>Boards</legend>
-        <label class="check"><input type="checkbox" name="all" value="*"> every board, now and later</label>${boxes}</fieldset>
+        <label class="tick"><input type="checkbox" name="all" value="*"> every board, now and later</label>${boxes}</fieldset>
       <button type="submit">Make key</button>
     </form>`;
 }

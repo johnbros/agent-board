@@ -444,3 +444,25 @@ function readTokensFileWith(file, name) {
   writeFs(file, JSON.stringify({ tokens: [{ name, scope: 'owner', hash: hashToken('z') }] }));
   return new Auth({ tokensFile: file });
 }
+
+test('the page, its font and its icon are served without a key; nothing else outside /api is', async () => {
+  const b = await boot();
+  try {
+    for (const [path, type] of [
+      ['/', 'text/html'],
+      ['/style.css', 'text/css'],
+      ['/favicon.svg', 'image/svg+xml'],
+      ['/fonts/fraunces.woff2', 'font/woff2'],
+    ]) {
+      const res = await fetch(`${b.url}${path}`);
+      assert.equal(res.status, 200, path);
+      assert.ok(res.headers.get('content-type').startsWith(type), path);
+      assert.ok((await res.arrayBuffer()).byteLength > 100, path);
+    }
+    for (const path of ['/fonts/OFL.txt', '/fonts/', '/package.json', '/favicon.ico']) {
+      assert.equal((await fetch(`${b.url}${path}`)).status, 404, path);
+    }
+  } finally {
+    b.close();
+  }
+});

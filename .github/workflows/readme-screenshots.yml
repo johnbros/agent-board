@@ -42,7 +42,7 @@ jobs:
       # The views and looks the README shows. The PR artifact has the rest.
       - run: node scripts/screenshots.mjs readme-shots
         env:
-          SHOTS: board,website,thread,ticket,docs,keys
+          SHOTS: board,website,thread,ticket,docs
           LOOKS: light,dark,phone
       - uses: actions/upload-artifact@v4
         with:
@@ -59,11 +59,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/heads/${{ inputs.branch }}
-      - run: rm -rf docs/screenshots && mkdir -p docs/screenshots
       - uses: actions/download-artifact@v4
         with:
           name: readme-screenshots
-          path: docs/screenshots
+          path: ${{ runner.temp }}/shots
+      # Keep only the images the README and docs link to.
+      - name: Replace docs/screenshots
+        env:
+          SHOTS_DIR: ${{ runner.temp }}/shots
+        run: |
+          rm -rf docs/screenshots && mkdir -p docs/screenshots
+          for name in $(grep -rhoE 'docs/screenshots/[a-z0-9-]+\.png|screenshots/[a-z0-9-]+\.png' README.md docs | sed 's#.*/##' | sort -u); do
+            if [ -f "$SHOTS_DIR/$name" ]; then cp "$SHOTS_DIR/$name" docs/screenshots/; else echo "::warning::$name is linked but wasn't rendered"; fi
+          done
       - name: Commit the screenshots
         run: |
           git config user.name 'github-actions[bot]'

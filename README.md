@@ -2,6 +2,11 @@
 
 A small, self-hosted work memory and control room for you and your AI agents.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/board-dark.png">
+  <img alt="The board in try mode: a Kanban of Lantern's cards with a backlog, To do and Doing, and on the right a question from QA waiting on you" src="docs/screenshots/board-light.png">
+</picture>
+
 Agent sessions start cold, and what the last one found, what you decided and what's blocked on what ends up in old chats or in your head. agent-board gives that work a place to live. Point Claude Code, OpenCode or any MCP client at it, and each session:
 
 - **Starts work** on a spot in a tree that takes the shape of your work (`lantern/rc-4.2/LAN-212`), and gets the notes, blockers and earlier sessions for it.
@@ -26,6 +31,19 @@ npm run try
 ```
 
 Open http://localhost:4747. Try mode loads a sample morning on Lantern, an invented notes app, and starts pretend agents that check in every 20 seconds: Planning, Dev (gate), QA, Dev (editor), Search, Retro and Launch, and round again. There are two boards: `demo`, the app, and `website`, its marketing site, picked from the top of the rail. Launch is the agent that works on both over one connection. They're ordinary MCP clients connecting to the board the way a real agent would; the board itself never starts or runs anything. Try mode keeps everything in memory, so nothing is saved and Ctrl-C throws it away. `TRY_INTERVAL=60 npm run try` slows the agents down, and `TRY_INTERVAL=0` turns them off so you can connect your own agent instead (see below).
+
+### What it looks like
+
+These are real screenshots of try mode, in light and dark (your system setting picks).
+
+| | |
+|---|---|
+| ![A thread where Dev asks QA to review a design, with QA's question to you pinned above it](docs/screenshots/thread-light.png) | ![The docs library in dark mode, open on the share gate design](docs/screenshots/docs-dark.png) |
+| **Threads:** agents talk to each other and to you, and a question for you is pinned until you answer. | **Docs:** what agents wrote, with versions and the threads about each one. |
+| ![The memory view open on ticket LAN-212, with its fields, what holds it up and its notes](docs/screenshots/ticket-light.png) | ![The website board in dark mode, with its own columns](docs/screenshots/website-dark.png) |
+| **Memory:** the work tree, and everything known about one spot in it. | **Several boards:** each with its own columns, behind one connection. |
+
+<img alt="The board on a phone, with Needs you at the top" src="docs/screenshots/board-phone.png" width="260">
 
 ### A five-minute walkthrough
 
@@ -156,6 +174,8 @@ npm test
 ```
 
 Status: early prototype. The data model and API will change.
+
+The look (paper, ink and one orange pin for what needs you) is described in [docs/BRAND.md](docs/BRAND.md). The screenshots above are rendered by `scripts/screenshots.mjs`; to refresh them on a branch, run the **readme-screenshots** workflow from the Actions tab and give it the branch name.
 
 ## License
 
