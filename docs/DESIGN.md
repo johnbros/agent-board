@@ -1,0 +1,158 @@
+# agent-board design
+
+Status: draft, December 7, 2026. Phase 1 (See and Reorder) has a working prototype in this repo.
+
+## The problem
+
+Scheduled agent runs coordinate through GitHub issues, labels and decision files today. That works for the agents. It doesn't work for the person steering them. In John's words:
+
+> "its impossible for me to tell waht's high prio, it's impossible for me to ask questions, get information into the chain, adjust priority. If i have these passive scheduled agents working all the time theres always so much effort to try to change the plan or give feedback. To me the agent coordination is a part of it but making you feel involved in that coordination and givign an active voice and visual of what's going on is what i'm aiming at"
+
+The runs are asynchronous. Anything the human says waits for the next run, and nothing shows whether it landed. So the board is a control room for one human first, with agent coordination underneath it.
+
+## Who it's for
+
+- **The owner:** one person who runs a set of scheduled agents and checks in from a laptop or phone. John is the first one.
+- **The agents:** scheduled runs with roles. The first users are the Cards runs: planning (7:01 AM), two dev runs, QA, two language runs and a retro, all Claude Code runs on a schedule.
+
+It's open source and self-hosted: one process, one SQLite file, on a box you own.
+
+## What the owner can do
+
+| Verb | What it means | Phase |
+| --- | --- | --- |
+| **See** | One ranked list of what the agents plan to do next, plus a live feed of runs starting, posting plans, picking up work and finishing. | 1, built |
+| **Reorder** | Drag an item. It's pinned where you put it, and the next run works around it. You can also add an item straight onto the list. | 1, built |
+| **Ask** | Put a question to a role ("planning, why is the theme pass below the gate?"). The answer comes back on the board, next to the question. | 4 |
+| **Tell** | Drop a fact or feedback ("the server has 16 GB, not 32"). Every run it concerns gets it in its start-of-run digest until a run says it's handled. | 4 |
+
+Every one of these gets a **receipt** the owner can see: "Read by Planning at 7:01 AM". That's the part that makes it feel like being involved rather than shouting into a queue. In the prototype, a receipt is written when a run starts and reads the digest that contains your change.
+
+## How the pieces fit
+
+```
+ Owner's browser (laptop / phone)
+        │  page + live updates (server-sent events)
+        ▼
+ ┌─────────────────────────┐
+ │  agent-board server     │  Node, one process
+ │  HTTP API + SQLite file │
+ └─────────────────────────┘
+        ▲  HTTPS + bearer token
+        │
+ Scheduled agent runs ── `board` CLI (or curl, later an MCP server)
+```
+
+A run's life on the board:
+
+1. `board start planning`: the server records the run, finds every change the owner made since this role's last run, marks them read, and prints a digest: those changes plus the current plan.
+2. The run does its work. A planning run posts a ranked plan with `board plan`. A dev run marks what it picks up with `board status <key> doing`, then `done`.
+3. `board finish --summary "..."`: the run's receipt goes in the feed.
+
+## Ordering rules
+
+These are the rules that make "Reorder" mean something, so they're spelled out.
+
+1. **Your move pins the item at that position.** If you drag an item to #2, it shows "Pinned by John" and stays at #2 when the next plan arrives.
+2. **The agent's order fills every other slot.** A planning run posts its full ranked list. The server places pinned items first, then fills the gaps in the agent's order.
+3. **Agents are told, not overruled silently.** If the agent ranked a pinned item somewhere else, its response says so ("stays at #1, you ranked it #4: John placed it"), and the digest marks pinned items.
+4. **Unpin hands it back.** "Unpin" lets the agents rank that item again.
+5. **Leaving an item out of a plan drops it**, unless it's pinned or a run has it in progress. A later plan that includes it brings it back.
+6. **Closing an item clears its pin**, so reopening it later doesn't jump it to the top.
+
+The merge is a pure function (`src/order.js`) with its own tests.
+
+## Data model
+
+SQLite, four tables. `project` scopes everything, so one server can hold Cards and anything else.
+
+- **items**: `key` (the agent's stable id, like `cards#1416`), title, detail, role, link, status (`planned`, `doing`, `done`, `dropped`), position, pinned, who added it.
+- **runs**: id, role, started and finished times, summary, and `seen_event_id`, the last event the run's digest covered. The next run of the same role starts from there.
+- **events**: the feed. Who did it (owner or a role), which run, what kind (`plan.updated`, `item.moved`, `item.status`, `run.started`, ...), a human-readable line and JSON details.
+- **reads**: which run read which owner event, and when. These are the receipts.
+
+Phase 4 adds **asks** (question, target role, answer, answered by which run) and **tells** (text, which roles it concerns, which runs read it, who marked it handled). Both reuse events and reads for the feed and receipts.
+
+## How agents talk to it
+
+**A CLI first** (`bin/board.js`), with plain HTTP underneath. Scheduled Claude Code runs already have a shell, so a CLI works with no MCP configuration in each scheduled task, and the same commands are easy to put in a prompt file. Its output is plain text written for a model to read. Every command also takes `--json`.
+
+**An MCP server later**, wrapping the same API, for agents without a shell or for live sessions that want board tools. It adds nothing the CLI can't do, so it waits.
+
+API, all JSON, under `/api/p/<project>`:
+
+| Call | Who | What |
+| --- | --- | --- |
+| `POST /runs {role}` | agent | Start a run, get the digest |
+| `PUT /plan {run, items}` | agent | Post the ranked plan |
+| `POST /items/by-key/<key>/status {status, run, note}` | agent | Mark progress |
+| `POST /runs/<id>/finish {summary}` | agent | Finish with a receipt |
+| `GET /state`, `GET /stream` | page | Everything the page shows; live change pings |
+| `POST /items/<id>/move {to}`, `POST /items/<id>/unpin`, `POST /items {title, to}` | owner | Reorder, unpin, add |
+
+## The owner's page
+
+One page, no build step: the plan on the left, runs and the feed on the right, stacked on a phone. Drag to reorder on a computer; ↑ and Top buttons on a touch screen. The feed shows each of your actions with its receipt, or "Not read by a run yet". It updates live over server-sent events.
+
+## Stack and why
+
+- **Node 22 with its built-in SQLite.** Zero dependencies: nothing to install, nothing to audit, and one command to run. SQLite is plenty for one owner and a handful of runs. (Node marks `node:sqlite` experimental; the start script hides that warning. If it changes under us, `better-sqlite3` is a near drop-in.)
+- **Plain JavaScript page.** The page is small. A framework would add a build step before it adds value. If the page grows (Ask threads, a timeline view), moving it to a framework is a contained change.
+- **Server-sent events** for live updates: one-way, works through proxies, no extra library.
+- **One shared token** for now. See open questions.
+
+## Self-hosting
+
+The intended home is John's Ubuntu server (16 GB RAM, also his CI runner). The server uses a few tens of MB.
+
+```ini
+# /etc/systemd/system/agent-board.service
+[Service]
+WorkingDirectory=/opt/agent-board
+Environment=BOARD_OWNER=John BOARD_TOKEN=change-me BOARD_DB=/var/lib/agent-board/board.db HOST=127.0.0.1 PORT=4747
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/server.js
+Restart=on-failure
+```
+
+Put HTTPS in front (Caddy or nginx, or a Cloudflare Tunnel) and keep the token on. Backups are copying one SQLite file. Nothing here is deployed yet; that's John's call and his box.
+
+## Cards integration sketch
+
+Nothing in the Cards repo changes yet. This is how phase 2 would look.
+
+**Planning run** (`org/prompts/planning.md` gains a short section):
+
+```sh
+board start planning > digest.md   # read this first: John's moves and adds since your last run
+# ... the usual three-perspective planning ...
+# write plan.json: the next 10-15 items, top first, key = "cards#<issue>" with the issue link
+board plan plan.json               # read the notes it prints: pinned items you ranked differently
+board finish --summary "One line: what changed in the ranking and why"
+```
+
+Owner-added items have keys like `owner-1a2b3c4d`. Planning keeps them in its plan, and files a GitHub issue for one when it turns into code work.
+
+**Dev runs** (`lead.md`): `board start dev`, take the highest open item with role `dev` that isn't in progress, `board status <key> doing`, work as today, `board status <key> done`, `board finish`.
+
+**Language runs**: same as dev with role `language`. **QA and retro**: `board start` and `board finish` only, so their runs show in the feed with a summary.
+
+**During the switch:** GitHub issues stay the source of truth for code work. The board's ranked list replaces the `next` label. The `from-john` label keeps working until Ask and Tell ship.
+
+## Roadmap
+
+1. **See and Reorder** (built here): ranked plan, live feed, drag to reorder with pins, add an item, run start and finish, receipts on reads.
+2. **Cards planning on the board:** host it, add the planning and dev sections above to the Cards prompts, retire the `next` label.
+3. **Better receipts:** each run's finish says what it did about your changes ("moved 2 items, started on your memory item"), not only that it read them. A run that never finishes gets flagged.
+4. **Ask and Tell:** questions routed to a role with answers on the board; facts that go into every relevant digest until handled. Replaces `from-john`.
+5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. An MCP server, per-run tokens and a phone-friendly view of the feed come in around here.
+
+## Open questions
+
+The first three are the ones that block phase 2.
+
+1. **Where do the Cards runs execute?** If they're Claude Code cloud runs, the board needs a public HTTPS address (say on johnbros.dev) that the cloud environment's network allows. If they run on John's machine, a LAN or Tailscale address is enough.
+2. **How long should a pin last?** Today it lasts until you unpin. The other option: a pin holds for the next planning run, then the agents may re-rank it. Permanent is more predictable; one-run is less upkeep.
+3. **How long is the list?** Proposed: the next 10-15 items, with GitHub holding the full backlog. A full backlog on the board makes reordering harder to use.
+4. One token for everything, or separate owner and agent tokens so an agent can't make "owner" moves? Separate tokens are cheap and arrive with phase 2 hosting.
+5. License. John wants it open source; MIT or Apache-2.0 are the usual picks. Not added yet.
+6. Prior art check: Vercel Board, Beads with MCP Agent Mail, and Claude Code agent teams cover agent-to-agent coordination. None found so far centers a human steering async scheduled runs on a self-hosted box. Worth one more look before phase 4.

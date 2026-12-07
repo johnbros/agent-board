@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agent-board</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>agent-board</h1>
+    <select id="project" aria-label="Project"></select>
+    <span id="live" class="live" title="Live updates">offline</span>
+  </header>
+  <main>
+    <section class="plan">
+      <div class="section-head">
+        <h2>Plan</h2>
+        <p class="hint">Drag to reorder, or use ↑ and Top. An item you move is pinned: agents keep it where you put it. The next run reads your change and you'll see the receipt in the feed.</p>
+      </div>
+      <form id="add">
+        <input id="add-title" placeholder="Add something for the agents to do" autocomplete="off" maxlength="300">
+        <button type="submit">Add to top</button>
+      </form>
+      <ol id="plan"></ol>
+    </section>
+    <aside>
+      <section>
+        <h2>Runs</h2>
+        <ul id="runs"></ul>
+      </section>
+      <section>
+        <h2>Feed</h2>
+        <ul id="feed"></ul>
+      </section>
+    </aside>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
