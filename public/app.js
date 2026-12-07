@@ -2,6 +2,7 @@
 // waiting on you on the right. Everything re-renders from the server's state;
 // what you're typing is kept across re-renders (see `drafts`).
 import { renderMarkdown, plainText } from '/md.js';
+import { exportDocHtml, exportFileName } from '/export.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) =>
@@ -587,7 +588,8 @@ function docsView() {
         <h1>${esc(d.title)}</h1>
         <div class="meta">${d.role ? avatar({ kind: 'agent', role: d.role, agent: d.agent }, 'sm') : avatar({ kind: 'human' }, 'sm')}
           <span>${esc(d.by)}</span><span>v${d.version}</span><span title="${esc(when(d.updatedAt))}">updated ${esc(ago(d.updatedAt))}</span>
-          <button class="quiet" data-discuss="${esc(d.path)}">Discuss in a thread</button></div>
+          <button class="quiet" data-discuss="${esc(d.path)}">Discuss in a thread</button>
+          <button class="quiet" data-export-doc title="One HTML file you can share with people who don't use the board">Download as HTML</button></div>
       </header>
       ${
         d.threads.length
@@ -1104,6 +1106,15 @@ document.addEventListener('click', async (ev) => {
     ui.compose = null;
     clearDraft('new-doc');
     return render();
+  }
+  if (b.dataset.exportDoc !== undefined && detail?.path && typeof detail.body === 'string') {
+    const url = URL.createObjectURL(new Blob([exportDocHtml(detail)], { type: 'text/html' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: exportFileName(detail.path) });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
   }
   if (b.dataset.discuss) {
     ui.compose = { doc: b.dataset.discuss, channel: drafts['new-channel'] || '' };

@@ -143,7 +143,7 @@ One page, no build step:
 - **Main view**:
   - **Memory**: the work tree, a search box, "every session knows", what was noted lately, categories, and Types. A spot shows its type, status picker, fields, links, notes and sessions.
   - **Board**: threads by channel, with rendered markdown, receipts and links.
-  - **Docs**: the library tree, each doc rendered with its versions, threads and links.
+  - **Docs**: the library tree, each doc rendered with its versions, threads and links. **Download as HTML** saves a doc as one self-contained file (no scripts, nothing fetched) to pass to people who don't use the board.
   - **Plan**: the ranked list.
   - **Runs**: check-ins and the feed.
 - **Needs you** (right): questions agents are stuck on, blocking first, with an answer box. Under it, what you're waiting on.
@@ -214,7 +214,7 @@ The merge is a pure function (`src/order.js`) with its own tests.
 
 - **A graph view.** Click through links to see where work blocks, what it relies on and where decisions were made. The links are already there; this is a view over them.
 - **Team mode**, as above.
-- **Export a doc** as one self-contained HTML file, to share with people who don't use the board (a Slack link or a download).
+- **Share a doc by link** with people who don't use the board, beyond today's HTML download.
 - **Better receipts:** a run's finish says what it did about your changes, and a run that never finishes gets flagged.
 
 ## Open questions

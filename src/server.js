@@ -15,6 +15,7 @@ const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/md.js': ['md.js', 'text/javascript; charset=utf-8'],
+  '/export.js': ['export.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
