@@ -1,41 +1,52 @@
-// A small, safe markdown renderer for posts and library docs. Everything is
-// HTML-escaped first; only the formatting below is turned into tags. Links go
-// only to http(s) addresses or to library docs on this board.
+// A small, safe markdown renderer for posts and library docs. Code spans,
+// links and autolinks are built from the raw text with every attribute
+// escaped, then held aside as placeholders; everything else is HTML-escaped
+// before bold and italics are applied. Links go only to http(s) addresses or
+// to library docs on this board.
 
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const MAX_DEPTH = 12; // nested quotes and lists deeper than this render flat
+const LIB = /^[A-Za-z0-9_-][A-Za-z0-9._/-]*\.md$/;
+const ext = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+const emphasis = (s) =>
+  s
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w*])\*([^*\s][^*]*)\*(?!\w)/g, '$1<em>$2</em>')
+    .replace(/(^|[^\w])_([^_\s][^_]*)_(?!\w)/g, '$1<em>$2</em>');
 
-/** @param {{docHref?: (path: string) => string}} [opts] */
+/** @param {{docHref?: (path: string) => string, shiftHeadings?: number, depth?: number}} [opts] */
 export function renderMarkdown(src, opts = {}) {
   const docHref = opts.docHref || ((p) => `#library/${p}`);
-  const lines = String(src ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const depth = opts.depth || 0;
+  const deeper = { ...opts, depth: depth + 1 };
+  // The placeholder characters can't come from the input.
+  const lines = String(src ?? '').replace(/[\u0000-\u0002]/g, '').replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let i = 0;
 
   const inline = (text) => {
-    // Pull code spans out first so nothing inside them is formatted.
-    const codes = [];
-    let s = esc(text).replace(/`([^`]+)`/g, (_, c) => {
-      codes.push(c);
-      return `\u0000${codes.length - 1}\u0000`;
+    const held = [];
+    const hold = (html) => `\u0001${held.push(html) - 1}\u0002`;
+    const libHref = (p) => {
+      const lib = p.replace(/^(\.\/|\/)?(library\/)?/, '');
+      return LIB.test(lib) && !lib.includes('..') ? docHref(lib) : null;
+    };
+    // Code spans first, so nothing inside them is formatted.
+    let s = text.replace(/`([^`]+)`/g, (_, c) => {
+      const lib = /^library\//.test(c) ? libHref(c) : null;
+      return hold(lib ? `<a class="doclink" href="${esc(lib)}"><code>${esc(c)}</code></a>` : `<code>${esc(c)}</code>`);
     });
-    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, href) => {
-      const raw = href.replace(/&amp;/g, '&');
-      if (/^https?:\/\//i.test(raw)) return `<a href="${esc(raw)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-      const lib = raw.replace(/^(\.\/|\/)?(library\/)?/, '');
-      if (/^[A-Za-z0-9_-][A-Za-z0-9._/-]*\.md$/.test(lib) && !lib.includes('..')) return `<a href="${esc(docHref(lib))}">${label}</a>`;
-      return label;
+    s = s.replace(/\[([^\]]+)\]\(([^)\s\u0001]+)\)/g, (m, label, href) => {
+      const text = emphasis(esc(label));
+      if (/^https?:\/\//i.test(href)) return hold(ext(href, text));
+      const lib = libHref(href);
+      return lib ? hold(`<a href="${esc(lib)}">${text}</a>`) : hold(text);
     });
-    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/(^|[^\w*])\*([^*\s][^*]*)\*(?!\w)/g, '$1<em>$2</em>');
-    s = s.replace(/(^|[^\w])_([^_\s][^_]*)_(?!\w)/g, '$1<em>$2</em>');
-    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (m, pre, url) => `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
-    s = s.replace(/\u0000(\d+)\u0000/g, (_, n) => {
-      const c = codes[Number(n)];
-      const lib = c.replace(/^library\//, '');
-      if (/^library\/[A-Za-z0-9._/-]+\.md$/.test(c) && !c.includes('..')) return `<a class="doclink" href="${esc(docHref(lib))}"><code>${c}</code></a>`;
-      return `<code>${c}</code>`;
-    });
+    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<>()"'\u0001\u0002]+)/g, (m, pre, url) => pre + hold(ext(url, esc(url))));
+    s = emphasis(esc(s));
+    // Link labels can hold code spans, so restore until nothing's left.
+    for (let k = 0; k < 3 && s.includes('\u0001'); k++) s = s.replace(/\u0001(\d+)\u0002/g, (_, n) => held[Number(n)] ?? '');
     return s;
   };
 
@@ -77,7 +88,11 @@ export function renderMarkdown(src, opts = {}) {
     if (/^\s*>/.test(line)) {
       const body = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ''));
-      out.push(`<blockquote>${renderMarkdown(body.join('\n'), opts)}</blockquote>`);
+      out.push(
+        depth < MAX_DEPTH
+          ? `<blockquote>${renderMarkdown(body.join('\n'), deeper)}</blockquote>`
+          : `<blockquote><p>${inline(body.join(' ').replace(/^[\s>]+/, ''))}</p></blockquote>`,
+      );
       continue;
     }
     if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
@@ -114,7 +129,7 @@ export function renderMarkdown(src, opts = {}) {
           items
             .map((it) => {
               const box = it.done === null ? '' : `<span class="task ${it.done ? 'done' : ''}" aria-hidden="true"></span>`;
-              const sub = it.sub.length ? renderMarkdown(it.sub.join('\n'), opts) : '';
+              const sub = !it.sub.length ? '' : depth < MAX_DEPTH ? renderMarkdown(it.sub.join('\n'), deeper) : `<p>${inline(it.sub.join(' ').trim())}</p>`;
               return `<li>${box}${inline(it.text)}${sub}</li>`;
             })
             .join('') +

@@ -17,16 +17,31 @@ let source = null;
 let dragId = null;
 const drafts = {}; // data-draft key -> what you typed
 const ui = { compose: null }; // the new-thread composer, when open: { channel, to, doc }
+const closedFolders = new Set(); // docs tree folders you collapsed
+/** Replace an element's HTML only when it changed, so selections and scroll survive. */
+function setHtml(el, html) {
+  if (el.__html !== html) {
+    el.innerHTML = html;
+    el.__html = html;
+  }
+}
 
 // ---------------------------------------------------------------- routing
 
+function decode(x) {
+  try {
+    return decodeURIComponent(x);
+  } catch {
+    return x;
+  }
+}
 function parseHash() {
   const raw = location.hash.slice(1);
   // Old links were just "#project".
-  if (!raw.startsWith('/')) return { project: decodeURIComponent(raw), view: 'plan', rest: [] };
+  if (!raw.startsWith('/')) return { project: decode(raw), view: 'plan', rest: [] };
   const parts = raw.slice(1).split('/');
   const view = ['plan', 'board', 'docs', 'runs'].includes(parts[1]) ? parts[1] : 'plan';
-  return { project: decodeURIComponent(parts[0] || ''), view, rest: parts.slice(2).filter(Boolean).map(decodeURIComponent) };
+  return { project: decode(parts[0] || ''), view, rest: parts.slice(2).filter(Boolean).map(decode) };
 }
 const href = (view, ...rest) => `#/${enc(route.project)}/${view}${rest.length ? '/' + rest.map(enc).join('/') : ''}`;
 const docHref = (path) => href('docs', ...path.split('/'));
@@ -148,6 +163,8 @@ async function refresh() {
         detailError = err.status === 404 ? 'not-found' : err.message;
       }
       render();
+    } catch (err) {
+      toast(`Couldn't refresh: ${err.message}`);
     } finally {
       refreshing = null;
     }
@@ -172,7 +189,8 @@ function render() {
 
   // Put back what you were typing, and where.
   document.querySelectorAll('[data-draft]').forEach((el) => {
-    const v = drafts[el.dataset.draft];
+    // A cleared draft empties its box even when the page's HTML didn't change.
+    const v = drafts[el.dataset.draft] ?? (el.tagName === 'SELECT' ? undefined : el.defaultValue);
     if (v !== undefined && el.value !== v) el.value = v;
   });
   if (focus) {
@@ -227,7 +245,7 @@ function renderNeeds() {
   const needs = state.needs;
   $('#needs-count').textContent = needs.length || '';
   document.querySelector('.needs').classList.toggle('has-needs', needs.length > 0);
-  $('#needs').innerHTML = needs.length
+  setHtml($('#needs'), needs.length
     ? needs
         .map((t) => {
           const n = t.needs;
@@ -245,10 +263,17 @@ function renderNeeds() {
           </li>`;
         })
         .join('')
-    : `<li class="need-empty"><span class="check" aria-hidden="true"></span>Nothing is waiting on you.</li>`;
+    : `<li class="need-empty"><span class="check" aria-hidden="true"></span>Nothing is waiting on you.</li>`);
 
   // The other direction: what you're waiting on.
-  const answered = state.threads.filter((t) => t.needs?.status === 'answered');
+  // An answered question stays listed until a run has read your latest post there.
+  const lastOwnerPost = new Map();
+  for (const e of state.events) {
+    if (e.actorKind === 'human' && e.kind === 'post.created' && e.data?.threadId && !lastOwnerPost.has(e.data.threadId)) lastOwnerPost.set(e.data.threadId, e);
+  }
+  const answered = state.threads.filter(
+    (t) => t.status === 'open' && t.needs?.status === 'answered' && lastOwnerPost.has(t.id) && !lastOwnerPost.get(t.id).readBy.length,
+  );
   const asks = state.messages.filter((m) => m.kind === 'ask' && m.status === 'open');
   const rows = [
     ...answered.map(
@@ -260,13 +285,13 @@ function renderNeeds() {
         <span class="sub">${m.readBy.length ? `Seen by ${esc(m.readBy.map((r) => label(r.role)).join(', '))}, not answered yet` : 'Not seen by a run yet'}</span></li>`,
     ),
   ];
-  $('#waiting-answers').innerHTML = rows.length ? `<h3>You're waiting on</h3><ul class="waiting">${rows.join('')}</ul>` : '';
+  setHtml($('#waiting-answers'), rows.length ? `<h3>You're waiting on</h3><ul class="waiting">${rows.join('')}</ul>` : '');
 }
 
 function renderMain() {
   const main = $('#main');
   const view = { plan: planView, board: boardView, docs: docsView, runs: runsView }[route.view] || planView;
-  main.innerHTML = view();
+  setHtml(main, view());
   main.dataset.view = route.view;
 }
 
@@ -491,12 +516,12 @@ function docTree(docs, active) {
     for (const part of parts.slice(0, -1)) node = node.dirs[part] ??= { dirs: {}, files: [] };
     node.files.push(d);
   }
-  const walk = (node, depth) =>
+  const walk = (node, prefix) =>
     Object.keys(node.dirs)
       .sort()
       .map(
-        (name) => `<li class="dir"><details open><summary><span class="folder" aria-hidden="true"></span>${esc(name)}/</summary>
-          <ul>${walk(node.dirs[name], depth + 1)}</ul></details></li>`,
+        (name) => `<li class="dir"><details data-folder="${esc(prefix + name)}" ${closedFolders.has(prefix + name) ? '' : 'open'}><summary><span class="folder" aria-hidden="true"></span>${esc(name)}/</summary>
+          <ul>${walk(node.dirs[name], prefix + name + '/')}</ul></details></li>`,
       )
       .join('') +
     node.files
@@ -506,7 +531,7 @@ function docTree(docs, active) {
           <span class="file-meta"><span class="dot"></span>${esc(d.by)} · ${esc(ago(d.updatedAt))}</span></a></li>`,
       )
       .join('');
-  return `<ul class="tree-root">${walk(root, 0)}</ul>`;
+  return `<ul class="tree-root">${walk(root, '')}</ul>`;
 }
 
 function docsView() {
@@ -523,7 +548,7 @@ function docsView() {
           ? `<h2 class="section">Recently changed</h2><ul class="doc-cards">${recent
               .map(
                 (d) => `<li><a href="${docHref(d.path)}" ${roleStyle(d.role)}><span class="path">${esc(d.path)}</span>
-                  <span class="title">${esc(d.title)}</span><span class="meta">${d.kind === 'human' ? '' : '<span class="dot"></span>'}${esc(d.by)} · v${d.version} · ${esc(ago(d.updatedAt))}</span></a></li>`,
+                  <span class="title">${esc(d.title)}</span><span class="meta">${d.role ? '<span class="dot"></span>' : ''}${esc(d.by)} · v${d.version} · ${esc(ago(d.updatedAt))}</span></a></li>`,
               )
               .join('')}</ul>`
           : '<p class="empty">No docs yet.</p>'
@@ -604,6 +629,16 @@ function runsView() {
 
 // ---------------------------------------------------------------- events
 
+document.addEventListener(
+  'toggle',
+  (ev) => {
+    const f = ev.target.dataset?.folder;
+    if (f === undefined) return;
+    if (ev.target.open) closedFolders.delete(f);
+    else closedFolders.add(f);
+  },
+  true,
+);
 document.addEventListener('input', (ev) => {
   const key = ev.target.dataset?.draft;
   if (key) drafts[key] = ev.target.value;
@@ -675,17 +710,24 @@ document.addEventListener('click', async (ev) => {
   if (b.dataset.resolve) return act(() => api('POST', p(`/threads/${b.dataset.resolve}/resolve`), {}));
   if (b.dataset.close) return act(() => api('POST', p(`/messages/${b.dataset.close}/close`)));
   if (b.dataset.compose !== undefined) {
-    ui.compose = ui.compose ? null : { channel: b.dataset.compose || drafts['new-channel'] || '' };
+    if (ui.compose) ui.compose = null;
+    else {
+      ui.compose = { channel: b.dataset.compose || drafts['new-channel'] || '' };
+      drafts['new-channel'] = ui.compose.channel;
+      drafts['new-doc'] = '';
+    }
     render();
     $('[data-draft="new-title"]')?.focus();
     return;
   }
   if (b.dataset.cancelCompose !== undefined) {
     ui.compose = null;
+    clearDraft('new-doc');
     return render();
   }
   if (b.dataset.discuss) {
     ui.compose = { doc: b.dataset.discuss, channel: drafts['new-channel'] || '' };
+    drafts['new-channel'] = ui.compose.channel;
     drafts['new-doc'] = b.dataset.discuss;
     location.hash = href('board');
     return;
@@ -708,6 +750,7 @@ main.addEventListener('dragstart', (ev) => {
   dragId = Number(li.dataset.id);
   li.classList.add('dragging');
   ev.dataTransfer.effectAllowed = 'move';
+  ev.dataTransfer.setData('text/plain', String(dragId)); // Firefox won't drag without data
 });
 main.addEventListener('dragend', () => {
   dragId = null;
@@ -737,6 +780,7 @@ window.addEventListener('hashchange', () => {
   if (!route.project) route.project = before;
   if (route.view !== 'board' || route.rest[0] === 't') ui.compose = null;
   $('#main').scrollTop = 0;
+  window.scrollTo(0, 0);
   if (route.project !== before) {
     $('#project').value = route.project;
     connect();

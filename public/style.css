@@ -262,6 +262,7 @@ h2.section { margin: 28px 0 10px; }
 .composer .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
 .composer .row.end { justify-content: flex-end; align-items: center; }
 .composer label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); flex: 1; min-width: 140px; }
+.seg label { position: relative; }
 .seg { display: inline-flex; background: var(--sunk); border-radius: 9px; padding: 3px; }
 .seg input { position: absolute; opacity: 0; pointer-events: none; }
 .seg span { display: block; padding: 4px 12px; border-radius: 7px; cursor: pointer; color: var(--muted); font-weight: 500; }
@@ -364,7 +365,7 @@ a.doclink code { color: var(--accent); }
 
 /* Docs */
 .docs-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 28px; align-items: start; }
-.tree { position: sticky; top: 0; font-size: 13.5px; }
+.tree { position: sticky; top: 0; font-size: 13.5px; max-height: calc(100vh - 56px); overflow: auto; }
 .tree ul { list-style: none; margin: 0; padding: 0; }
 .tree ul ul { padding-left: 12px; border-left: 1px solid var(--line); margin-left: 7px; }
 .tree summary { cursor: pointer; padding: 4px 6px; font-weight: 600; color: var(--muted); border-radius: 6px; list-style: none; display: flex; align-items: center; gap: 6px; }
@@ -465,7 +466,7 @@ a.doclink code { color: var(--accent); }
 @media (max-width: 1180px) {
   .app { grid-template-columns: 210px minmax(0, 1fr) 290px; }
   .docs-layout { grid-template-columns: 1fr; }
-  .tree { position: static; }
+  .tree { position: static; max-height: none; }
 }
 @media (max-width: 860px) {
   .app { display: flex; flex-direction: column; height: auto; min-height: 100vh; }
