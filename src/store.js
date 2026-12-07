@@ -152,6 +152,12 @@ export class Store {
     return r;
   }
 
+  openRun(project, runId) {
+    const r = this.run(project, runId);
+    if (r.finished_at) throw new BoardError(409, `Run ${runId} already finished`);
+    return r;
+  }
+
   // ---- reads -------------------------------------------------------------
 
   plan(project) {
@@ -180,8 +186,9 @@ export class Store {
     const runs = this.db
       .prepare(
         `SELECT r.* FROM runs r
-         WHERE r.project = ? AND r.started_at = (
-           SELECT MAX(started_at) FROM runs r2 WHERE r2.project = r.project AND r2.role = r.role)
+         WHERE r.project = ? AND r.rowid = (
+           SELECT r2.rowid FROM runs r2 WHERE r2.project = r.project AND r2.role = r.role
+           ORDER BY r2.started_at DESC, r2.rowid DESC LIMIT 1)
          ORDER BY r.started_at DESC`,
       )
       .all(project);
@@ -304,7 +311,7 @@ export class Store {
       keys.add(s.key);
     }
     return this.tx(project, () => {
-      const run = runId ? this.run(project, runId) : null;
+      const run = runId ? this.openRun(project, runId) : null;
       const actor = run ? run.role : clean(role, 40).toLowerCase() || 'agent';
       const at = this.stamp();
       const before = this.openItems(project);
@@ -316,15 +323,20 @@ export class Store {
       );
       const update = this.db.prepare(
         `UPDATE items SET title = ?, detail = ?, role = ?, link = ?,
-           status = CASE WHEN status IN ('planned','doing') THEN status ELSE 'planned' END,
+           status = CASE WHEN status = 'dropped' THEN 'planned' ELSE status END,
            updated_at = ? WHERE id = ?`,
       );
       const ordered = [];
+      const notes = [];
       let added = 0;
       for (const s of specs) {
         const existing = byKey.get(project, s.key);
         if (existing) {
           update.run(s.title, s.detail, s.role, s.link, at, existing.id);
+          if (existing.status === 'done') {
+            notes.push(`Left out "${existing.title}": it is already done. Set it to planned if it needs more work.`);
+            continue;
+          }
           ordered.push(existing.id);
         } else {
           const r = insert.run(project, s.key, s.title, s.detail, s.role, s.link, actor, at, at);
@@ -333,19 +345,16 @@ export class Store {
         }
       }
       const inPlan = new Set(ordered);
-      const notes = [];
       const dropped = [];
       const keptDoing = [];
+      const keptPinned = [];
       for (const it of before) {
         if (inPlan.has(it.id)) continue;
-        if (it.pinned) {
-          notes.push(`Kept "${it.title}" at #${beforeIndex.get(it.id) + 1}: ${this.owner} placed it there.`);
-        } else if (it.status === 'doing') {
+        if (it.pinned) keptPinned.push(it);
+        else if (it.status === 'doing') {
           keptDoing.push(it.id);
           notes.push(`Kept "${it.title}": it is in progress.`);
-        } else {
-          dropped.push(it);
-        }
+        } else dropped.push(it);
       }
       const drop = this.db.prepare(`UPDATE items SET status = 'dropped', updated_at = ? WHERE id = ?`);
       for (const it of dropped) drop.run(at, it.id);
@@ -353,15 +362,21 @@ export class Store {
       const pinnedRows = this.openItems(project).filter((it) => it.pinned);
       const pinnedIds = new Set(pinnedRows.map((it) => it.id));
       const pinned = pinnedRows.map((it) => ({ id: it.id, index: beforeIndex.get(it.id) ?? 0 }));
-      for (const p of pinned) {
-        const agentIndex = ordered.indexOf(p.id);
-        if (agentIndex !== -1 && agentIndex !== p.index) {
-          const it = pinnedRows.find((r) => r.id === p.id);
-          notes.push(`"${it.title}" stays at #${p.index + 1} (you ranked it #${agentIndex + 1}): ${this.owner} placed it.`);
+      const others = [...ordered.filter((id) => !pinnedIds.has(id)), ...keptDoing];
+      const final = mergeOrder(pinned, others);
+      this.reindex(final);
+
+      // Notes use where pinned items actually ended up.
+      for (const it of keptPinned) {
+        notes.push(`Kept "${it.title}" at #${final.indexOf(it.id) + 1}: ${this.owner} placed it there.`);
+      }
+      for (const it of pinnedRows) {
+        const agentIndex = ordered.indexOf(it.id);
+        const finalIndex = final.indexOf(it.id);
+        if (agentIndex !== -1 && agentIndex !== finalIndex) {
+          notes.push(`"${it.title}" stays at #${finalIndex + 1} (you ranked it #${agentIndex + 1}): ${this.owner} placed it.`);
         }
       }
-      const others = [...ordered.filter((id) => !pinnedIds.has(id)), ...keptDoing];
-      this.reindex(mergeOrder(pinned, others));
 
       const n = specs.length;
       this.addEvent(project, {
@@ -384,7 +399,7 @@ export class Store {
     return this.tx(project, () => {
       const it = this.db.prepare('SELECT * FROM items WHERE project = ? AND key = ?').get(project, key);
       if (!it) throw new BoardError(404, `No item with key ${key}`);
-      const run = runId ? this.run(project, runId) : null;
+      const run = runId ? this.openRun(project, runId) : null;
       const actor = run ? run.role : clean(role, 40).toLowerCase() || 'agent';
       // A closed item loses its pin, so reopening it later doesn't jump it to the top.
       this.db

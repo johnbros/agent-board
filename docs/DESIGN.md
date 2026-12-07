@@ -26,7 +26,7 @@ It's open source and self-hosted: one process, one SQLite file, on a box you own
 | **Ask** | Put a question to a role ("planning, why is the theme pass below the gate?"). The answer comes back on the board, next to the question. | 4 |
 | **Tell** | Drop a fact or feedback ("the server has 16 GB, not 32"). Every run it concerns gets it in its start-of-run digest until a run says it's handled. | 4 |
 
-Every one of these gets a **receipt** the owner can see: "Read by Planning at 7:01 AM". That's the part that makes it feel like being involved rather than shouting into a queue. In the prototype, a receipt is written when a run starts and reads the digest that contains your change.
+Every one of these gets a **receipt** the owner can see: "Read by Planning at 7:01 AM". That's the part that makes it feel like being involved rather than shouting into a queue. In the prototype, a receipt is written when a run starts and reads the digest that contains your change. A role's first run reads, and so gets a receipt on, every earlier change of yours.
 
 ## How the pieces fit
 
@@ -57,7 +57,7 @@ These are the rules that make "Reorder" mean something, so they're spelled out.
 2. **The agent's order fills every other slot.** A planning run posts its full ranked list. The server places pinned items first, then fills the gaps in the agent's order.
 3. **Agents are told, not overruled silently.** If the agent ranked a pinned item somewhere else, its response says so ("stays at #1, you ranked it #4: John placed it"), and the digest marks pinned items.
 4. **Unpin hands it back.** "Unpin" lets the agents rank that item again.
-5. **Leaving an item out of a plan drops it**, unless it's pinned or a run has it in progress. A later plan that includes it brings it back.
+5. **Leaving an item out of a plan drops it**, unless it's pinned or a run has it in progress. A later plan that includes it brings it back. A done item stays done even if a plan lists it; the run is told so.
 6. **Closing an item clears its pin**, so reopening it later doesn't jump it to the top.
 
 The merge is a pure function (`src/order.js`) with its own tests.

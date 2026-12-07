@@ -53,9 +53,12 @@ board status cards#1245 doing # dev runs mark what they pick up, then done
 board finish --summary "Ranked 12 items; moved the memory bug up"
 ```
 
+`board start` remembers the run id on this machine. If several runs are open on one machine at once, pass `--run <id>` (or `--role <role>`) to the later commands.
+
 Rules agents should know:
 
-- Items are matched by `key`, so posting the same plan twice changes nothing.
+- Items are matched by `key`, so posting the same plan twice leaves the order unchanged.
+- A done item in a plan stays done. Set it back to `planned` if it needs more work.
 - Items the owner pinned keep their place. The agent's order fills the other slots.
 - Open items left out of a new plan are dropped, unless pinned or in progress.
 

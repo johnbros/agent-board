@@ -58,6 +58,14 @@ test('CLI round trip: start, plan, human move, receipt', async () => {
 
     out = await board('show');
     assert.match(out.stdout, /1\. Second \[b\] \(pinned\)/);
+
+    // Two open runs: finish needs to be told which one.
+    await board('start', 'dev');
+    await assert.rejects(board('finish'), /More than one run is open/);
+    out = await board('finish', '--role', 'dev');
+    assert.match(out.stdout, /Finished dev/);
+    out = await board('finish');
+    assert.match(out.stdout, /Finished planning/);
   } finally {
     server.close();
   }
@@ -69,6 +77,7 @@ test('token is required when set', async () => {
     assert.equal((await fetch(`${url}/api/projects`)).status, 401);
     assert.equal((await fetch(`${url}/api/projects`, { headers: { authorization: 'Bearer nope!' } })).status, 401);
     assert.equal((await fetch(`${url}/api/projects`, { headers: { authorization: 'Bearer secret' } })).status, 200);
+    assert.equal((await fetch(`${url}/api/projects?token=secret`)).status, 401);
     assert.equal((await fetch(`${url}/`)).status, 200);
   } finally {
     server.close();
@@ -100,6 +109,10 @@ test('bad requests get clear errors', async () => {
     assert.equal(res.status, 400);
     assert.match((await res.json()).error, /key and a title/);
     res = await fetch(`${url}/api/p/bad%20name/state`);
+    assert.equal(res.status, 400);
+    res = await fetch(`${url}/api/p/%E0/state`);
+    assert.equal(res.status, 400);
+    res = await fetch(`${url}/api/p/demo/runs`, { method: 'POST', body: 'null' });
     assert.equal(res.status, 400);
   } finally {
     server.close();

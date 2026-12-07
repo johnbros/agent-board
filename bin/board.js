@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Agent-facing CLI. Scheduled runs call this from their shell.
-import { readFile, writeFile, rm } from 'node:fs/promises';
+import { readFile, writeFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -22,8 +22,9 @@ Options (or env vars):
   --url      BOARD_URL      default http://localhost:4747
   --token    BOARD_TOKEN    bearer token, if the server has one
   --project  BOARD_PROJECT  default "default"
-  --run      BOARD_RUN      run id; defaults to the last one this machine started
-  --role                    who you are, when there is no run
+  --run      BOARD_RUN      run id. Optional when this machine has one open run in the
+                            project, or with --role when it has one open run for that role
+  --role                    which role's run to use; also who you are when there is no run
   --json                    print raw JSON
 `;
 
@@ -46,7 +47,9 @@ const cmd = args[0];
 const url = (opts.url || process.env.BOARD_URL || 'http://localhost:4747').replace(/\/$/, '');
 const token = opts.token || process.env.BOARD_TOKEN || '';
 const project = opts.project || process.env.BOARD_PROJECT || (cmd === 'demo' ? 'demo' : 'default');
-const runFile = join(tmpdir(), `agent-board-${project}.run`);
+// One file per open run, so overlapping runs on one machine don't share an id.
+const runPrefix = `agent-board-${project}-`;
+const runFile = (role, id) => join(tmpdir(), `${runPrefix}${role}-${id}.run`);
 
 async function api(method, path, body) {
   const res = await fetch(`${url}/api/p/${encodeURIComponent(project)}${path}`, {
@@ -62,13 +65,20 @@ async function api(method, path, body) {
   return data;
 }
 
-async function currentRun() {
+async function openRunFiles() {
+  const names = await readdir(tmpdir()).catch(() => []);
+  return names.filter((n) => n.startsWith(runPrefix) && n.endsWith('.run'));
+}
+
+/** The run to act for: --run, BOARD_RUN, or the one open run this machine knows of. */
+async function currentRun({ required = false } = {}) {
   if (opts.run || process.env.BOARD_RUN) return opts.run || process.env.BOARD_RUN;
-  try {
-    return (await readFile(runFile, 'utf8')).trim() || undefined;
-  } catch {
-    return undefined;
-  }
+  let files = await openRunFiles();
+  if (opts.role) files = files.filter((n) => n.startsWith(`${runPrefix}${opts.role.toLowerCase()}-`));
+  if (files.length === 1) return files[0].slice(0, -4).split('-').pop();
+  if (files.length > 1) throw new Error('More than one run is open on this machine. Pass --run or set BOARD_RUN.');
+  if (required) throw new Error('No open run. Pass --run or start one first.');
+  return undefined;
 }
 
 function printPlan(plan) {
@@ -92,7 +102,7 @@ async function main() {
     const role = args[1] || opts.role;
     if (!role) throw new Error('usage: board start <role>');
     const out = await api('POST', '/runs', { role });
-    await writeFile(runFile, out.run.id);
+    await writeFile(runFile(out.run.role, out.run.id), out.run.id);
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
     console.log(out.digest);
     console.log(`\nBOARD_RUN=${out.run.id}`);
@@ -132,10 +142,9 @@ async function main() {
   }
 
   if (cmd === 'finish') {
-    const run = await currentRun();
-    if (!run) throw new Error('No run to finish. Pass --run or start one first.');
+    const run = await currentRun({ required: true });
     const out = await api('POST', `/runs/${encodeURIComponent(run)}/finish`, { summary: opts.summary || '' });
-    await rm(runFile, { force: true });
+    await rm(runFile(out.run.role, out.run.id), { force: true });
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
     console.log(`Finished ${out.run.role} run ${out.run.id}`);
     return;

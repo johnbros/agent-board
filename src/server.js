@@ -26,7 +26,9 @@ export function createBoardServer({ store, token }) {
   function authorized(req, url) {
     if (!tokenBuf) return true;
     const header = req.headers.authorization || '';
-    const given = header.startsWith('Bearer ') ? header.slice(7) : url.searchParams.get('token') || '';
+    // EventSource can't send headers, so the live stream alone may pass the token in the URL.
+    const fromQuery = req.method === 'GET' && url.pathname.endsWith('/stream') ? url.searchParams.get('token') : '';
+    const given = header.startsWith('Bearer ') ? header.slice(7) : fromQuery || '';
     const buf = Buffer.from(given);
     return buf.length === tokenBuf.length && timingSafeEqual(buf, tokenBuf);
   }
@@ -99,6 +101,7 @@ export function createBoardServer({ store, token }) {
     } catch (err) {
       if (err instanceof BoardError) return send(res, err.status, { error: err.message });
       if (err instanceof SyntaxError) return send(res, 400, { error: 'Body must be JSON' });
+      if (err instanceof URIError) return send(res, 400, { error: 'Bad URL encoding' });
       console.error(err);
       return send(res, 500, { error: 'Server error' });
     }
@@ -119,7 +122,9 @@ async function body(req) {
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf8');
-  return text ? JSON.parse(text) : {};
+  const data = text ? JSON.parse(text) : {};
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new BoardError(400, 'Body must be a JSON object');
+  return data;
 }
 
 // Server-sent events: the page gets a "change" ping and refetches /state.

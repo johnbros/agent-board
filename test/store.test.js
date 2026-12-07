@@ -92,6 +92,8 @@ test('closing a pinned item clears its pin', () => {
   const b = s.plan('x').find((it) => it.key === 'b');
   s.humanMove('x', b.id, 0);
   s.setStatus('x', 'b', 'done', { role: 'dev' });
+  s.setStatus('x', 'b', 'planned', { role: 'qa' });
+  assert.equal(s.plan('x').find((it) => it.key === 'b').pinned, false);
   s.pushPlan('x', { role: 'planning', items: items('a', 'b') });
   assert.deepEqual(keys(s.plan('x')), ['a', 'b']);
 });
@@ -104,4 +106,30 @@ test('bad input is rejected', () => {
   assert.throws(() => s.startRun('x', ''), /role is required/);
   s.pushPlan('x', { items: items('a') });
   assert.throws(() => s.setStatus('x', 'a', 'finished'), /status must be/);
+});
+
+test('pin notes name where the pinned item really ends up', () => {
+  const s = new Store(':memory:', { owner: 'John', now: clock() });
+  s.pushPlan('x', { role: 'planning', items: items('a', 'b', 'c', 'd') });
+  const d = s.plan('x').find((it) => it.key === 'd');
+  s.humanMove('x', d.id, 3);
+  const out = s.pushPlan('x', { role: 'planning', items: items('d') });
+  assert.deepEqual(keys(out.plan), ['d']);
+  assert.ok(!out.notes.some((n) => n.includes('#4')), out.notes.join(' | '));
+});
+
+test('a plan does not reopen done items', () => {
+  const s = new Store(':memory:', { now: clock() });
+  s.pushPlan('x', { role: 'planning', items: items('a', 'b') });
+  s.setStatus('x', 'b', 'done', { role: 'dev' });
+  const out = s.pushPlan('x', { role: 'planning', items: items('a', 'b') });
+  assert.deepEqual(keys(out.plan), ['a']);
+  assert.ok(out.notes.some((n) => n.includes('already done')));
+});
+
+test('a finished run cannot post', () => {
+  const s = new Store(':memory:', { now: clock() });
+  const r = s.startRun('x', 'planning');
+  s.finishRun('x', r.run.id, '');
+  assert.throws(() => s.pushPlan('x', { runId: r.run.id, items: items('a') }), /already finished/);
 });
