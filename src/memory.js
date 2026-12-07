@@ -84,10 +84,13 @@ export const NOTE_MAX = 4000;
 export const MAX_DEPTH = 6;
 export const MAX_CATEGORIES = 40;
 
-/** The categories every board starts with. Agents propose more; the owner decides. */
 /** Categories about the person, not one piece of work: notes in them default to board-wide. */
 export const BOARD_WIDE_CATEGORIES = ['how-i-work', 'tools'];
 
+/**
+ * The categories a board starts with: a starter set, not a requirement. The
+ * owner can switch any of them off while it's empty, and agents propose more.
+ */
 export const DEFAULT_CATEGORIES = [
   ['how-i-work', 'lasting', "How the owner likes things done: habits, preferences, what they'd want you to know."],
   ['tools', 'lasting', 'Tools, commands and setups in use, and how to use them here.'],
@@ -250,13 +253,15 @@ export const memoryMethods = {
       lifespan: c.lifespan,
       description: c.description,
       status: c.status,
-      builtIn: false,
+      builtIn: DEFAULT_CATEGORIES.some((d) => d.name === c.name),
       proposedBy: c.proposed_by,
       reason: c.reason,
       createdAt: c.created_at,
       decidedAt: c.decided_at,
     }));
-    return [...DEFAULT_CATEGORIES.map((c) => ({ ...c })), ...own].map((c) => ({ ...c, notes: counts.get(c.name) || 0 }));
+    // A starter category the owner switched off has a row of its own, which wins.
+    const starters = DEFAULT_CATEGORIES.filter((d) => !own.some((c) => c.name === d.name)).map((c) => ({ ...c }));
+    return [...starters, ...own].map((c) => ({ ...c, notes: counts.get(c.name) || 0 }));
   },
 
   category(project, name) {
@@ -303,23 +308,31 @@ export const memoryMethods = {
     });
   },
 
-  /** The owner accepts or declines a proposed category. */
+  /** The owner accepts or declines a proposed category, or switches a starter off or back on. */
   decideCategory(project, name, accept) {
     name = checkCategory(name);
     return this.tx(project, () => {
-      const c = this.db.prepare('SELECT * FROM categories WHERE project = ? AND name = ?').get(project, name);
-      if (!c) throw new BoardError(404, DEFAULT_CATEGORIES.some((d) => d.name === name) ? `"${name}" is built in` : `No category "${name}"`);
+      const starter = DEFAULT_CATEGORIES.find((d) => d.name === name);
+      let c = this.db.prepare('SELECT * FROM categories WHERE project = ? AND name = ?').get(project, name);
+      if (!c && !starter) throw new BoardError(404, `No category "${name}"`);
       const status = accept ? 'accepted' : 'declined';
-      if (c.status === status) return this.category(project, name);
+      if ((c?.status ?? 'accepted') === status) return this.category(project, name);
+      if (!c) {
+        this.db
+          .prepare('INSERT INTO categories (project, name, description, lifespan, status, proposed_by, reason, created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(project, name, starter.description, starter.lifespan, 'accepted', '', '', this.stamp(), this.stamp());
+        c = { status: 'accepted' };
+      }
       if (!accept && this.db.prepare(`SELECT 1 FROM notes WHERE project = ? AND category = ? AND status = 'active' LIMIT 1`).get(project, name)) {
         throw new BoardError(409, `"${name}" has notes in it. Move or archive them first.`);
       }
-      this.db.prepare('UPDATE categories SET status = ?, decided_at = ? WHERE project = ? AND name = ?').run(status, this.stamp(), project, name);
+      if (starter && accept) this.db.prepare('DELETE FROM categories WHERE project = ? AND name = ?').run(project, name);
+      else this.db.prepare('UPDATE categories SET status = ?, decided_at = ? WHERE project = ? AND name = ?').run(status, this.stamp(), project, name);
       this.addEvent(project, {
         actor: this.owner,
         actorKind: 'human',
         kind: 'category.decided',
-        text: `${this.owner} ${accept ? 'accepted' : 'declined'} the note category "${name}"`,
+        text: `${this.owner} ${accept ? (starter ? 'switched on' : 'accepted') : starter ? 'switched off' : 'declined'} the note category "${name}"`,
         data: { category: name, status },
       });
       return this.category(project, name);

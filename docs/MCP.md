@@ -132,6 +132,6 @@ How that's secured (an owner key and a shared agent key, sessions, audit) and wh
 
 ## Open questions for John
 
-1. **Where do your agents run?** On your machine, the stdio server is enough and nothing needs public hosting. Cloud runs need the board on a public HTTPS address with MCP over HTTP turned on. This is the same question as in DESIGN.md, and it decides what gets built next.
+1. ~~**Where do your agents run?**~~ Answered: on your own machine first (laptop mode, stdio or loopback HTTP), with a shared hosted board later. See DESIGN.md.
 2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
 3. ~~**One token per role?**~~ Tried and dropped: it meant setup for every new role. Now one agent key per project, and each agent declares its role (and optionally a name) when it starts a run. See [SECURITY.md](SECURITY.md).

@@ -70,7 +70,11 @@ test('categories: agents file in accepted ones and propose new ones; the owner d
   s.addCategory(P, { runId: run, name: 'vibes', description: 'Feelings.' });
   s.decideCategory(P, 'vibes', false);
   assert.throws(() => s.addCategory(P, { runId: run, name: 'vibes', description: 'again' }), /declined/);
-  assert.throws(() => s.decideCategory(P, 'gotcha', false), /built in/);
+  // Starter categories are a starting point: the owner can switch an empty one off, and back on.
+  assert.equal(s.decideCategory(P, 'how-it-works', false).status, 'declined');
+  assert.throws(() => s.remember(P, { runId: run, text: 'x', category: 'how-it-works' }), /declined|isn't|No/);
+  assert.equal(s.decideCategory(P, 'how-it-works', true).status, 'accepted');
+  assert.equal(s.categories(P).filter((c) => c.name === 'how-it-works').length, 1);
   // Agents can't fill the board with proposals, but the owner is never locked out.
   for (let i = 0; i < 45; i++) try { s.addCategory(P, { runId: run, name: `spam-${i}`, description: 'x' }); } catch {}
   assert.throws(() => s.addCategory(P, { runId: run, name: 'one-more', description: 'x' }), /already/);

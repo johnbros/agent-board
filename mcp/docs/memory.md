@@ -44,7 +44,7 @@ Link when it will save the next session a search: what's waiting on what, where 
 
 A note is one thing worth knowing later, in a few sentences. File it with `board_remember` as soon as you learn it; don't save them up for the end.
 
-Note:
+Note these, each in whichever of the board's categories fits. A new board starts with the ones in parentheses; its owner may have switched some off or added others, so check `categories.md`:
 
 - a problem you hit, what caused it and what fixed it (`gotcha`)
 - how something actually works, once you've worked it out (`how-it-works`)

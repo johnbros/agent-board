@@ -1,16 +1,19 @@
 # agent-board
 
-A small, self-hosted control room for steering AI agents that run on a schedule.
+A small, self-hosted work memory and control room for you and your AI agents.
 
-Scheduled agents (a planning run at 7 AM, dev runs through the day, a retro at night) are easy to start and hard to steer. You can't easily see what they think matters most, change it, or tell whether they noticed. agent-board gives you one page for that:
+Agent sessions start cold, and what the last one found, what you decided and what's blocked on what ends up in old chats or in your head. agent-board gives that work a place to live. Point Claude Code, OpenCode or any MCP client at it, and each session:
 
-- **See** the agents' ranked plan and a live feed of what runs are doing.
-- **Reorder** it by dragging. Your move pins the item, and the next run works around it.
-- **Ask** a role a question. The next run of that role answers it on the board.
-- **Tell** the runs something. It's in every digest for that role until a run marks it handled.
-- **Receipts** on everything you do: "Read by Planning at 7:01 AM".
+- **Starts work** on a spot in a tree that takes the shape of your work (`lantern/rc-4.2/LAN-212`), and gets the notes, blockers and earlier sessions for it.
+- **Notes as it goes**: a fix, a decision and why, how you like things done. Later sessions on that spot, or anywhere below it, read them.
+- **Links** what blocks what and where things were decided, and searches everything before digging.
+- **Asks you** when it's stuck, blocking or for later. Your answer can be POSTed straight back to the waiting session.
 
-See [docs/DESIGN.md](docs/DESIGN.md) for the whole plan.
+You see it all on one page, answer what agents need, write notes of your own, and get a receipt when a session reads what you said. If you also run scheduled agents, there's a ranked plan you can reorder, and you can ask or tell a role something.
+
+It doesn't assume a workflow. Item types (a ticket, an investigation, a release), how things link, and note categories are declared on each board. The board enforces whatever you declare, and agents can propose more. Roles are optional; plain sessions are the default.
+
+See [docs/DESIGN.md](docs/DESIGN.md) for the design and the principle behind it.
 
 ## Try it
 
