@@ -559,3 +559,10 @@ a.doclink code { color: var(--accent); }
 .versions { margin-top: 18px; color: var(--muted); }
 .versions ul { list-style: none; padding: 0; display: grid; gap: 6px; }
 .version-body:not(:empty) { border-left: 3px solid var(--line); padding-left: 12px; margin-top: 6px; color: var(--text); }
+
+/* Asks: blocking, and where the answer was sent */
+.chip.blocking { background: var(--need); color: var(--bg, #fff); font-weight: 600; }
+.callbacks { list-style: none; margin: 8px 0; padding: 0; font-size: 13px; color: var(--muted); }
+.callbacks li { padding: 2px 0; }
+.callbacks li.failed b { color: var(--need); }
+.callbacks li.sent b { color: var(--ok); }

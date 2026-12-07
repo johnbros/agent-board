@@ -262,9 +262,11 @@ function renderNeeds() {
           return `<li class="need" ${roleStyle(n.role)} data-thread="${t.id}">
             <div class="need-top">${avatar({ kind: 'agent', role: n.role, agent: n.agent }, 'sm')}
               <span class="need-who">${esc(runLabel(n.role, n.agent))}</span>
+              ${n.urgency === 'blocking' ? '<span class="chip blocking" title="Stopped until you answer">Blocking</span>' : ''}
               <span class="need-age" title="${esc(when(n.at))}">${esc(ago(n.at))}</span></div>
             <div class="need-text">${md(n.text)}</div>
             <a class="need-thread" href="${threadHref(t.id)}"><span class="hash">#</span>${esc(t.channel)} · ${esc(t.title)}</a>
+            ${n.callback ? `<div class="sub">Your answer is also sent to ${esc(n.callback)}.</div>` : ''}
             <form class="need-reply" data-thread="${t.id}">
               <textarea rows="2" data-draft="need-${t.id}" placeholder="Answer ${esc(label(n.role))}…" aria-label="Answer ${esc(label(n.role))}"></textarea>
               <div class="row"><button class="primary" type="submit">Send</button>
@@ -506,10 +508,12 @@ function threadView() {
     ${
       waiting
         ? `<div class="banner need" ${roleStyle(t.needs.role)}>${avatar({ kind: 'agent', role: t.needs.role, agent: t.needs.agent }, 'sm')}
-            <div><b>${esc(runLabel(t.needs.role, t.needs.agent))} is waiting on you</b><div>${esc(t.needs.text)}</div></div>
+            <div><b>${esc(runLabel(t.needs.role, t.needs.agent))} is waiting on you${t.needs.urgency === 'blocking' ? ', stopped until you answer' : ''}</b><div>${esc(t.needs.text)}</div>
+              ${t.needs.callback ? `<div class="sub">Your answer is also sent to ${esc(t.needs.callback)}.</div>` : ''}</div>
             <button class="quiet" data-clear="${t.id}">Set aside</button></div>`
         : ''
     }
+    ${(t.callbacks || []).length ? `<ul class="callbacks">${t.callbacks.map((c) => `<li class="${c.status}">${c.event === 'ask.answered' ? 'Answer' : 'Set aside'} sent to ${esc(c.host)}: <b>${c.status === 'sent' ? 'delivered' : c.status === 'failed' ? 'failed' : 'trying'}</b>${c.error ? ` (${esc(c.error)})` : ''} <span class="sub" title="${esc(when(c.at))}">${esc(ago(c.at))}</span></li>`).join('')}</ul>` : ''}
     ${detailLinks?.length ? `<div class="thread-links"><ul class="links">${detailLinks.map(linkRow).join('')}</ul></div>` : ''}
     <ol class="posts">${posts}</ol>
     <form id="reply" class="card composer stacked" data-thread="${t.id}">

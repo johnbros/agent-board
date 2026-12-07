@@ -1,3 +1,4 @@
+import { CallbackSender, callbackHosts } from './callbacks.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
@@ -37,13 +38,16 @@ const STREAMS_PER_TOKEN = 10;
  *   trustProxy?: boolean,      take the client IP from X-Forwarded-For
  * }} opts
  */
-export function createBoardServer({ store, token, auth, mcp = false, origins = [], allowOpen = false, rateLimit = 600, trustProxy = false }) {
+export function createBoardServer({ store, token, auth, callbackFetch = fetch, mcp = false, origins = [], allowOpen = false, rateLimit = 600, trustProxy = false }) {
   auth ??= new Auth({ token });
   const limiter = new RateLimit({ perMinute: rateLimit });
   // Wrong tokens are counted per client IP, so guessing can't flood the audit log.
   const failLimiter = new RateLimit({ perMinute: FAILED_AUTH_PER_MINUTE });
   const streams = new Map();
   const allowedOrigins = new Set(origins.map((o) => o.replace(/\/$/, '')));
+  // Asks can carry a callback URL; the owner's answer is POSTed there (src/callbacks.js).
+  const callbacks = new CallbackSender(store, { fetchImpl: callbackFetch });
+  callbacks.kick();
 
   /** One API call, from HTTP or from an MCP session. Never throws. */
   async function dispatch(ctx) {
@@ -52,6 +56,10 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
       ({ status, data } = await route(ctx, ctx));
     } catch (err) {
       ({ status, data, headers } = failure(err));
+    }
+    if (store.callbacksQueued) {
+      store.callbacksQueued = false;
+      callbacks.kick();
     }
     if (ctx.method !== 'GET' || status === 401 || status === 403) {
       safeAudit({
@@ -148,7 +156,7 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
       const b = await body();
       author(ctx, project, b, who);
       const thread = store.post(project, {
-        runId: b.run || undefined, channel: b.channel, title: b.title, to: b.to, doc: b.doc, text: b.text, needsYou: b.needs_you ?? b.needsYou,
+        runId: b.run || undefined, channel: b.channel, title: b.title, to: b.to, doc: b.doc, text: b.text, needsYou: b.needs_you ?? b.needsYou, urgency: b.urgency, callbackUrl: b.callback_url ?? b.callbackUrl, callbackBody: b.callback_body ?? b.callbackBody,
       });
       return reply(201, { thread });
     }
@@ -156,7 +164,7 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
       const b = await body();
       author(ctx, project, b, who);
       const thread = store.post(project, {
-        runId: b.run || undefined, thread: Number(x[1]), text: b.text, needsYou: b.needs_you ?? b.needsYou, resolve: b.resolve === true,
+        runId: b.run || undefined, thread: Number(x[1]), text: b.text, needsYou: b.needs_you ?? b.needsYou, urgency: b.urgency, callbackUrl: b.callback_url ?? b.callbackUrl, callbackBody: b.callback_body ?? b.callbackBody, resolve: b.resolve === true,
       });
       return reply(201, { thread });
     }
@@ -412,6 +420,8 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
     });
   });
   server.mcpSessions = mcpHttp?.sessions;
+  server.callbacks = callbacks;
+  server.on('close', () => callbacks.stop());
   return server;
 }
 
@@ -506,7 +516,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const dbPath = process.env.BOARD_DB || join(here, '..', 'data', 'board.db');
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
-  const store = new Store(dbPath, { owner: process.env.BOARD_OWNER || 'Owner' });
+  const store = new Store(dbPath, { owner: process.env.BOARD_OWNER || 'Owner', callbackHosts: callbackHosts(process.env.BOARD_CALLBACK_HOSTS, opts) });
   const auth = new Auth({ token: opts.token, tokensFile: opts.tokensFile });
   const server = createBoardServer({ store, auth, ...opts });
   server.listen(opts.port, opts.host, () => {
@@ -514,5 +524,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (auth.open) console.log('No tokens set: anyone who can reach this port can use it.');
     else console.log(`Tokens: ${[opts.token && 'BOARD_TOKEN', opts.tokensFile].filter(Boolean).join(' + ')}`);
     if (opts.mcp) console.log(`MCP over HTTP at /api/p/<project>/mcp`);
+    console.log(store.callbackHosts.length ? `Ask callbacks go to: ${store.callbackHosts.join(', ')}` : 'Ask callbacks are off (BOARD_CALLBACK_HOSTS).');
   });
 }

@@ -8,6 +8,7 @@
 // Library: markdown files agents write at paths like design/gate.md. The owner
 // reads them rendered; other agents read them as files over MCP.
 
+import { URGENCIES, checkCallbackUrl, checkCallbackBody } from './callbacks.js';
 import { BoardError, checkName, label, runLabel } from './store.js';
 
 export const THREAD_SCHEMA = `
@@ -152,7 +153,8 @@ export const threadMethods = {
    * One post: a new thread (channel + title) or a reply (thread).
    * Agents post as their open run; with no run, it's the owner (the server checks).
    * @param {{runId?: string, thread?: number, channel?: string, title?: string, to?: string,
-   *   doc?: string, text: string, needsYou?: string, resolve?: boolean}} p
+   *   doc?: string, text: string, needsYou?: string, urgency?: string, callbackUrl?: string,
+   *   callbackBody?: string, resolve?: boolean}} p
    */
   post(project, p) {
     const text = clean(p.text, POST_MAX);
@@ -161,6 +163,13 @@ export const threadMethods = {
     const human = !p.runId;
     if (human && needsYou) throw new BoardError(400, 'only agents mark a thread as needing the owner');
     if (needsYou && p.resolve) throw new BoardError(400, "a post can't both ask the owner for something and resolve the thread");
+    const askOnly = [p.urgency && 'urgency', p.callbackUrl && 'callback_url', p.callbackBody && 'callback_body'].filter(Boolean);
+    if (askOnly.length && !needsYou) throw new BoardError(400, `${askOnly.join(' and ')} only go with needs_you`);
+    const urgency = p.urgency ? String(p.urgency).toLowerCase() : 'later';
+    if (!URGENCIES.includes(urgency)) throw new BoardError(400, `urgency is ${URGENCIES.join(' or ')}`);
+    const callbackUrl = p.callbackUrl ? checkCallbackUrl(p.callbackUrl, this.callbackHosts) : '';
+    const callbackBody = checkCallbackBody(p.callbackBody);
+    if (callbackBody && !callbackUrl) throw new BoardError(400, 'callback_body goes with callback_url');
     return this.tx(project, () => {
       const run = human ? null : this.openRun(project, p.runId);
       const at = this.stamp();
@@ -195,6 +204,14 @@ export const threadMethods = {
       if (needsYou && thread.needs_status === 'waiting' && thread.needs_role !== who.role) {
         throw new BoardError(409, `Thread ${thread.id} is already waiting on ${this.owner} for ${label(thread.needs_role)}. Reply without needs_you, or start a thread of your own.`);
       }
+      // Asking again on a waiting thread keeps the callback it has: whoever asked first may be waiting on it.
+      let callback = { url: callbackUrl, body: callbackBody };
+      if (needsYou && thread.needs_status === 'waiting' && thread.callback_url) {
+        if (callbackUrl && callbackUrl !== thread.callback_url) {
+          throw new BoardError(409, `Thread ${thread.id} is waiting with its answer going to ${new URL(thread.callback_url).host}. Ask without callback_url, or start a thread of your own.`);
+        }
+        callback = { url: thread.callback_url, body: callbackUrl ? callbackBody : thread.callback_body };
+      }
       if (p.resolve && run) mayResolve(thread, run);
       if (thread.status === 'resolved' && !p.resolve) {
         this.db.prepare(`UPDATE threads SET status = 'open' WHERE id = ?`).run(thread.id);
@@ -210,10 +227,14 @@ export const threadMethods = {
       // Who the ball is with.
       if (needsYou) {
         this.db
-          .prepare(`UPDATE threads SET needs = ?, needs_status = 'waiting', needs_role = ?, needs_agent = ?, needs_at = ? WHERE id = ?`)
-          .run(needsYou, who.role, who.agent, at, thread.id);
+          .prepare(
+            `UPDATE threads SET needs = ?, needs_status = 'waiting', needs_role = ?, needs_agent = ?, needs_at = ?,
+               needs_urgency = ?, callback_url = ?, callback_body = ? WHERE id = ?`,
+          )
+          .run(needsYou, who.role, who.agent, at, urgency, callback.url, callback.body, thread.id);
       } else if (human && thread.needs_status === 'waiting') {
         this.db.prepare(`UPDATE threads SET needs_status = 'answered' WHERE id = ?`).run(thread.id);
+        this.queueCallback(project, thread, { event: 'ask.answered', answer: text });
       }
       if (p.resolve) {
         this.db
@@ -250,6 +271,7 @@ export const threadMethods = {
       const run = runId ? this.openRun(project, runId) : null;
       if (run) mayResolve(t, run);
       if (t.status === 'resolved') return this.thread(project, t.id);
+      if (!run && t.needs_status === 'waiting') this.queueCallback(project, t, { event: 'ask.set-aside' });
       this.db
         .prepare(`UPDATE threads SET status = 'resolved', needs_status = CASE WHEN needs_status = 'waiting' THEN 'cleared' ELSE needs_status END, updated_at = ? WHERE id = ?`)
         .run(this.stamp(), t.id);
@@ -271,6 +293,7 @@ export const threadMethods = {
       const t = this.threadRow(project, id);
       if (t.needs_status !== 'waiting') return this.thread(project, t.id);
       this.db.prepare(`UPDATE threads SET needs_status = 'cleared', updated_at = ? WHERE id = ?`).run(this.stamp(), t.id);
+      this.queueCallback(project, t, { event: 'ask.set-aside' });
       this.addEvent(project, {
         actor: this.owner,
         actorKind: 'human',
@@ -345,6 +368,7 @@ export const threadMethods = {
     const posts = this.db.prepare('SELECT * FROM posts WHERE thread_id = ? ORDER BY id').all(t.id);
     return {
       ...publicThread(t, this.threadStats(t.id)),
+      callbacks: this.callbacksFor(project, t.id),
       posts: posts.map((p) => ({
         id: p.id,
         kind: p.kind,
@@ -393,7 +417,7 @@ export const threadMethods = {
   /** What's waiting on the owner, oldest first. */
   needs(project) {
     return this.db
-      .prepare(`SELECT * FROM threads WHERE project = ? AND needs_status = 'waiting' ORDER BY needs_at, id`)
+      .prepare(`SELECT * FROM threads WHERE project = ? AND needs_status = 'waiting' ORDER BY needs_urgency = 'blocking' DESC, needs_at, id`)
       .all(project)
       .map((t) => publicThread(t, this.threadStats(t.id)));
   },
@@ -527,7 +551,13 @@ function publicThread(t, stats) {
     startedBy: t.started_kind === 'human' ? { kind: 'human' } : { kind: 'agent', role: t.started_role, agent: t.started_agent },
     doc: t.doc_path,
     status: t.status,
-    needs: t.needs_status === 'waiting' || t.needs_status === 'answered' ? { text: t.needs, status: t.needs_status, role: t.needs_role, agent: t.needs_agent, at: t.needs_at } : null,
+    needs:
+      t.needs_status === 'waiting' || t.needs_status === 'answered'
+        ? {
+            text: t.needs, status: t.needs_status, role: t.needs_role, agent: t.needs_agent, at: t.needs_at,
+            urgency: t.needs_urgency || 'later', callback: t.callback_url ? new URL(t.callback_url).host : null,
+          }
+        : null,
     posts: stats.count,
     createdAt: t.created_at,
     updatedAt: t.updated_at,
