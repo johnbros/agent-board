@@ -138,6 +138,20 @@ export function checkLinkSpec({ inverse, blocking } = {}) {
 }
 
 /** One field value, checked against its declaration. */
+/** The first stored field value a spec can't hold: [name, why], or [null]. */
+function badField(spec, fields) {
+  for (const [k, v] of Object.entries(fields)) {
+    const f = spec.fields.find((x) => x.name === k);
+    if (!f) return [k, 'not a field any more'];
+    try {
+      checkFieldValue(f, v);
+    } catch (e) {
+      return [k, `${JSON.stringify(v)} isn't a ${f.type === 'choice' ? 'choice' : f.type}`];
+    }
+  }
+  return [null];
+}
+
 function checkFieldValue(f, v) {
   if (v === null || v === '') return null;
   if (f.type === 'number') {
@@ -230,16 +244,18 @@ export const declaredMethods = {
       const run = p.runId ? this.openRun(project, p.runId) : null;
       const existing = this.type(project, family, name);
       const what = family === 'item' ? 'item type' : 'link type';
-      if (existing && (run || existing.status === 'proposed')) {
+      if (existing && run) {
         if (existing.status === 'declined') throw new BoardError(409, `"${name}" was declined. Use one of the declared ${what}s.`);
         throw new BoardError(409, `"${name}" already exists (${existing.status}).${existing.status === 'proposed' ? ` It's waiting on ${this.owner}.` : ''}`);
       }
-      if (existing && family === 'item') {
-        const bad = this.db
-          .prepare('SELECT path, status FROM work_nodes WHERE project = ? AND kind = ?')
-          .all(project, name)
-          .filter((w) => w.status !== 'archived' && !spec.statuses.includes(w.status));
+      if (existing?.status === 'accepted' && family === 'item') {
+        const items = this.db.prepare('SELECT path, status, fields FROM work_nodes WHERE project = ? AND kind = ?').all(project, name);
+        const bad = items.filter((w) => w.status !== 'archived' && !spec.statuses.includes(w.status));
         if (bad.length) throw new BoardError(409, `${bad.length} item${bad.length === 1 ? ' is' : 's are'} in a status this leaves out (${bad[0].path}: ${bad[0].status}). Move them first.`);
+        for (const w of items) {
+          const [k, why] = badField(spec, JSON.parse(w.fields || '{}'));
+          if (k) throw new BoardError(409, `${w.path} has a ${k} this leaves out (${why}). Change or clear it first.`);
+        }
       }
       if (run && this.db.prepare(`SELECT COUNT(*) AS n FROM types WHERE project = ? AND family = ? AND status != 'declined'`).get(project, family).n >= MAX_TYPES) {
         throw new BoardError(409, `This board has ${MAX_TYPES} ${what}s already. Use one of them.`);
@@ -253,12 +269,13 @@ export const declaredMethods = {
              status = excluded.status, decided_at = excluded.decided_at`,
         )
         .run(project, family, name, description, JSON.stringify(spec), run ? 'proposed' : 'accepted', run ? runLabel(run) : this.owner, reason, at, run ? null : at);
+      const fitted = !run && family === 'item' && existing?.status !== 'accepted' ? this.fitItems(project, name, spec) : 0;
       this.addEvent(project, {
         actor: run ? run.role : this.owner,
         actorKind: run ? 'agent' : 'human',
         runId: run?.id,
         kind: run ? 'type.proposed' : 'type.declared',
-        text: run ? `${runLabel(run)} proposed an ${what} "${name}": ${description}` : `${this.owner} ${existing ? 'changed' : 'declared'} the ${what} "${name}"`,
+        text: run ? `${runLabel(run)} proposed an ${what} "${name}": ${description}` : `${this.owner} ${existing?.status === 'accepted' ? 'changed' : 'declared'} the ${what} "${name}"${fitted ? `, moving ${fitted} item${fitted === 1 ? '' : 's'} already called that onto its statuses` : ''}`,
         data: { family, name },
       });
       return this.type(project, family, name);
@@ -274,22 +291,24 @@ export const declaredMethods = {
       if (!t) throw new BoardError(404, `No ${family} type "${name}"`);
       const status = accept ? 'accepted' : 'declined';
       if (t.status === status) return t;
-      if (!accept && t.uses) {
+      if (!accept && t.uses && t.status === 'accepted') {
         throw new BoardError(409, `"${name}" is in use (${t.uses} ${family === 'item' ? 'item' : 'link'}${t.uses === 1 ? '' : 's'}). ${family === 'item' ? 'Change their type' : 'Remove them'} first.`);
       }
       const at = this.stamp();
       const starter = STARTER_LINK_TYPES.find((s) => s.family === family && s.name === name);
-      if (starter && accept) this.db.prepare('DELETE FROM types WHERE project = ? AND family = ? AND name = ?').run(project, family, name);
+      const row = this.db.prepare('SELECT spec FROM types WHERE project = ? AND family = ? AND name = ?').get(project, family, name);
+      if (starter && accept && row && row.spec === JSON.stringify(starter.spec)) this.db.prepare('DELETE FROM types WHERE project = ? AND family = ? AND name = ?').run(project, family, name);
       else if (starter && !this.db.prepare('SELECT 1 FROM types WHERE project = ? AND family = ? AND name = ?').get(project, family, name)) {
         this.db
           .prepare('INSERT INTO types (project, family, name, description, spec, status, proposed_by, created_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
           .run(project, family, name, starter.description, JSON.stringify(starter.spec), status, '', at, at);
       } else this.db.prepare('UPDATE types SET status = ?, decided_at = ? WHERE project = ? AND family = ? AND name = ?').run(status, at, project, family, name);
+      const fitted = accept && family === 'item' ? this.fitItems(project, name, t.spec) : 0;
       this.addEvent(project, {
         actor: this.owner,
         actorKind: 'human',
         kind: 'type.decided',
-        text: `${this.owner} ${accept ? (starter ? 'switched on' : 'accepted') : starter ? 'switched off' : 'declined'} the ${family} type "${name}"`,
+        text: `${this.owner} ${accept ? (starter ? 'switched on' : 'accepted') : starter ? 'switched off' : 'declined'} the ${family} type "${name}"${fitted ? `, moving ${fitted} item${fitted === 1 ? '' : 's'} already called that onto its statuses` : ''}`,
         data: { family, name, status },
       });
       return this.type(project, family, name);
@@ -297,6 +316,32 @@ export const declaredMethods = {
   },
 
   // ---- item types on work items ----------------------------------------------
+
+  /**
+   * Items can carry a kind before it's declared (from an older board, or an
+   * agent's proposal). When the type becomes real, move each onto its
+   * statuses, keeping whether it was closed, and drop field values it can't hold.
+   * Returns how many changed.
+   */
+  fitItems(project, name, spec, before) {
+    const was = before?.closed ? before : UNTYPED;
+    let n = 0;
+    for (const w of this.db.prepare('SELECT id, status, fields FROM work_nodes WHERE project = ? AND kind = ?').all(project, name)) {
+      let status = w.status;
+      if (status !== 'archived' && !spec.statuses.includes(status)) {
+        const closed = was.closed.includes(status) || ['done', 'dropped', 'closed'].includes(status);
+        status = closed ? spec.closed[0] : spec.statuses.find((x) => !spec.closed.includes(x));
+      }
+      const old = JSON.parse(w.fields || '{}');
+      const fields = {};
+      for (const [k, v] of Object.entries(old)) if (!badField(spec, { [k]: v })[0]) fields[k] = v;
+      if (status !== w.status || JSON.stringify(fields) !== JSON.stringify(old)) {
+        this.db.prepare('UPDATE work_nodes SET status = ?, fields = ? WHERE id = ?').run(status, JSON.stringify(fields), w.id);
+        n++;
+      }
+    }
+    return n;
+  },
 
   /** The statuses, closed statuses and fields a work item of this kind takes. */
   itemSpec(project, kind) {
@@ -329,8 +374,7 @@ export const declaredMethods = {
       out.status = this.isClosed(project, w) ? spec.closed[0] : spec.statuses[0];
     } else if (!w) out.status = spec.statuses[0];
     const old = w ? JSON.parse(w.fields || '{}') : {};
-    let next = { ...old };
-    if (kind !== undefined && w && nextKind !== w.kind) next = Object.fromEntries(Object.entries(old).filter(([k]) => spec.fields.some((f) => f.name === k)));
+    const next = Object.fromEntries(Object.entries(old).filter(([k, v]) => !badField(spec, { [k]: v })[0]));
     if (fields !== undefined && fields !== null) {
       if (typeof fields !== 'object' || Array.isArray(fields)) throw new BoardError(400, 'fields is an object, like {"severity": "high"}');
       for (const [k, v] of Object.entries(fields)) {
@@ -417,6 +461,9 @@ export const declaredMethods = {
         .prepare('SELECT id FROM links WHERE project = ? AND type = ? AND removed_at IS NULL AND ((from_ref = ? AND to_ref = ?) OR (? = 1 AND from_ref = ? AND to_ref = ?))')
         .get(project, t.name, a.key, b.key, t.spec.inverse === t.name.replace(/-/g, ' ') ? 1 : 0, b.key, a.key);
       if (dup) return this.link(project, dup.id);
+      if (t.spec.blocking && this.db.prepare('SELECT 1 FROM links WHERE project = ? AND type = ? AND removed_at IS NULL AND from_ref = ? AND to_ref = ?').get(project, t.name, b.key, a.key)) {
+        throw new BoardError(409, `${b.ref} already ${t.name.replace(/-/g, ' ')} ${a.ref}; the two can't hold each other up.`);
+      }
       const by = run ? runLabel(run) : this.owner;
       const r = this.db
         .prepare('INSERT INTO links (project, type, from_ref, to_ref, note, kind, by, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -489,7 +536,7 @@ export const declaredMethods = {
         at: l.created_at,
         waitsOnIt: heldUp,
         holdsItUp: holdsUp,
-        blocking: heldUp && other.open !== false,
+        blocking: heldUp && other.open === true,
       };
     });
   },

@@ -837,7 +837,7 @@ function nodePane(n) {
     <div class="crumbs">${crumbs.map((c, i) => `${i < crumbs.length - 1 ? `<a href="${workHref(c.path)}">${esc(c.name)}</a><span class="sep">/</span>` : `<span>${esc(c.name)}</span>`}`).join('')}</div>
     <header class="doc-head"><h1>${esc(n.title)}</h1>
       <div class="meta">
-        <select class="chip-select" data-node-kind data-path="${esc(n.path)}" aria-label="Type"><option value="">no type</option>${state.memory.itemTypes
+        <select class="chip-select" data-node-kind data-path="${esc(n.path)}" aria-label="Type"><option value="">no type</option>${n.kind && !state.memory.itemTypes.some((t) => t.name === n.kind) ? `<option value="${esc(n.kind)}" selected disabled>${esc(n.kind)} (not declared)</option>` : ''}${state.memory.itemTypes
           .filter((t) => t.status === 'accepted' || t.name === n.kind)
           .map((t) => `<option value="${esc(t.name)}" ${t.name === n.kind ? 'selected' : ''}>${esc(t.name)}</option>`)
           .join('')}</select>

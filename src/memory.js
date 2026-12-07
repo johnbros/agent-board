@@ -667,8 +667,9 @@ export const memoryMethods = {
       const run = this.openRun(project, runId);
       const by = runLabel(run);
       const existed = this.nodeRow(project, path);
-      // An existing item keeps its type unless one is given.
-      const typed = this.checkItem(project, existed, { kind: kind === undefined || kind === '' ? undefined : kind });
+      // Starting work gives a type only to an item that has none; changing a
+      // type is board_work_item's job, so a session can't retype one in passing.
+      const typed = this.checkItem(project, existed, { kind: kind === undefined || kind === '' || existed?.kind ? undefined : kind });
       let w = this.ensureNode(project, path, { title, by });
       if (existed && title && existed.title === existed.name) {
         this.db.prepare('UPDATE work_nodes SET title = ? WHERE id = ?').run(title, w.id);

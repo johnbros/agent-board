@@ -187,3 +187,41 @@ test('over HTTP and MCP: only the owner decides types; agents link, propose and 
     server.close();
   }
 });
+
+test('review fixes: older kinds, redeclaring, cycles, starters and kept versions', () => {
+  const s = new Store(':memory:', { owner: 'John' });
+  const run = s.startRun(P).run.id;
+  // A board from before types: kind was any word.
+  s.putNode(P, { runId: run, path: 'lan/LAN-1', status: 'done' });
+  s.putNode(P, { runId: run, path: 'lan/LAN-2' });
+  s.db.prepare("UPDATE work_nodes SET kind = 'ticket' WHERE path LIKE 'lan/LAN-%'").run();
+  // An agent proposes "ticket"; the owner can still decline it.
+  s.declareType(P, { ...TICKET, runId: run, statuses: ['todo', 'doing', 'finished'], closed: ['finished'], fields: [] });
+  assert.equal(s.decideType(P, 'item', 'ticket', false).status, 'declined');
+  // The owner declares it (over a declined or proposed one), and old items move onto its statuses.
+  s.declareType(P, { ...TICKET, statuses: ['todo', 'doing', 'finished'], closed: ['finished'] });
+  assert.equal(s.node(P, 'lan/LAN-1').status, 'finished');
+  assert.equal(s.node(P, 'lan/LAN-1').closed, true);
+  assert.equal(s.node(P, 'lan/LAN-2').status, 'todo');
+  // Redeclaring can't strand a stored field value.
+  s.putNode(P, { runId: run, path: 'lan/LAN-2', fields: { size: 'large' } });
+  assert.throws(() => s.declareType(P, { ...TICKET, statuses: ['todo', 'doing', 'finished'], closed: ['finished'], fields: ['size: number'] }), /LAN-2 has a size/);
+  // Starting work doesn't retype an item.
+  s.declareType(P, { family: 'item', name: 'bug', description: 'A bug.', statuses: ['open', 'fixed'] });
+  assert.equal(s.startWork(P, { runId: run, path: 'lan/LAN-2', kind: 'bug' }).node.kind, 'ticket');
+  // Two things can't hold each other up, and a doc or note never holds anything up.
+  s.addLink(P, { runId: run, from: 'lan/LAN-1', type: 'blocks', to: 'lan/LAN-2' });
+  assert.throws(() => s.addLink(P, { runId: run, from: 'lan/LAN-2', type: 'blocks', to: 'lan/LAN-1' }), /can't hold each other up/);
+  s.writeDoc(P, { path: 'plan.md', title: 'Plan', body: 'x' });
+  s.addLink(P, { runId: run, from: 'doc:plan.md', type: 'blocks', to: 'lan/LAN-2' });
+  assert.deepEqual(s.linksFor(P, 'lan/LAN-2').filter((l) => l.blocking).map((l) => l.other.ref), []);
+  // Switching a starter off and on keeps the owner's version of it.
+  s.declareType(P, { family: 'link', name: 'relates-to', description: 'Loosely related.', inverse: 'is related to' });
+  s.decideType(P, 'link', 'relates-to', false);
+  assert.equal(s.decideType(P, 'link', 'relates-to', true).spec.inverse, 'is related to');
+  // A doc keeps its last 50 versions.
+  for (let i = 0; i < 60; i++) s.writeDoc(P, { path: 'plan.md', title: 'Plan', body: `v${i}` });
+  const versions = s.doc(P, 'plan.md').versions;
+  assert.equal(versions.length, 50);
+  assert.equal(versions.at(-1).version, 11);
+});

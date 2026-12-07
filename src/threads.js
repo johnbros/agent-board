@@ -83,6 +83,7 @@ export const POST_MAX = 8000;
 export const DOC_MAX = 200_000;
 export const NEEDS_MAX = 300;
 const THREAD_LIST = 200;
+export const DOC_VERSIONS_KEPT = 50;
 export const MAX_CHANNELS = 50;
 export const DIGEST_THREADS = 20;
 export const DIGEST_AGENT_POSTS = 5;
@@ -301,6 +302,8 @@ export const threadMethods = {
         this.db
           .prepare('INSERT OR IGNORE INTO doc_versions (project, path, version, title, body, role, agent, kind, written_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
           .run(project, path, old.version, old.title, old.body, old.role, old.agent, old.kind, old.updated_at);
+        // The last 50 are kept, so a doc rewritten in a loop can't grow the board without end.
+        this.db.prepare('DELETE FROM doc_versions WHERE project = ? AND path = ? AND version <= ?').run(project, path, old.version - DOC_VERSIONS_KEPT);
       }
       this.db
         .prepare(
