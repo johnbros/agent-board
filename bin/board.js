@@ -9,7 +9,7 @@ import { searchText } from '../src/memory-text.js';
 const HELP = `board: talk to an agent-board server
 
 Usage:
-  board start <role> [--name x]   Start a run as any role; a new role appears on first
+  board start [role] [--name x]   Start a run, as "session" or any role; a new role appears on first
                                   use, and --name tells agents of one role apart. Prints
                                   the digest (the plan plus the owner's changes since
                                   this role's last run) and marks those changes as read.
@@ -114,8 +114,7 @@ async function main() {
   if (!cmd || opts.help) return console.log(HELP);
 
   if (cmd === 'start') {
-    const role = args[1] || opts.role;
-    if (!role) throw new Error('usage: board start <role> [--name <name>]');
+    const role = args[1] || opts.role || 'session';
     const out = await api('POST', '/runs', { role, ...(opts.name ? { name: opts.name } : {}) });
     await writeFile(runFile(out.run.role, out.run.id), out.run.id);
     if (opts.json) return console.log(JSON.stringify(out, null, 2));

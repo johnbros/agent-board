@@ -15,11 +15,11 @@ Every piece of work has a spot in a tree, written as a path: `lantern/rc-4.2/LAN
 
 Call `board_start_work` with the path you're working on. It is the start-up step for every session. It starts your run if you don't have one (role `session` unless you give one) and gives you:
 
-1. What the owner wants every session to know: board-wide `how-i-work` and `tools` notes.
-2. Lasting notes on this spot and every tier above it.
-3. Where this spot stands: its working notes, newest first.
-4. Earlier sessions on it, with the summary each one finished with.
-5. What holds it up: anything linked as blocking it that isn't closed yet. Check those before going far.
+1. What holds it up: anything linked as blocking it that isn't closed yet. Check those before going far.
+2. What the owner wants every session to know: every board-wide lasting note.
+3. Lasting notes on this spot and every tier above it.
+4. Where this spot stands: its working notes, newest first.
+5. Earlier sessions on it, with the summary each one finished with.
 6. Its other links, what's under it, and related posts, docs and notes elsewhere on the board.
 
 Your run's digest follows: questions and notes from the owner, and the message board. If you move on to another spot in the same session, call `board_start_work` again; the run carries over.
@@ -44,7 +44,7 @@ Link when it will save the next session a search: what's waiting on what, where 
 
 A note is one thing worth knowing later, in a few sentences. File it with `board_remember` as soon as you learn it; don't save them up for the end.
 
-Note:
+Note these, each in whichever of the board's categories fits. A new board starts with the ones in parentheses; its owner may have switched some off or added others, so check `categories.md`:
 
 - a problem you hit, what caused it and what fixed it (`gotcha`)
 - how something actually works, once you've worked it out (`how-it-works`)

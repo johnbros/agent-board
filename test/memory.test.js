@@ -70,7 +70,25 @@ test('categories: agents file in accepted ones and propose new ones; the owner d
   s.addCategory(P, { runId: run, name: 'vibes', description: 'Feelings.' });
   s.decideCategory(P, 'vibes', false);
   assert.throws(() => s.addCategory(P, { runId: run, name: 'vibes', description: 'again' }), /declined/);
-  assert.throws(() => s.decideCategory(P, 'gotcha', false), /built in/);
+  // Starter categories are a starting point: the owner can switch an empty one off, and back on.
+  assert.equal(s.decideCategory(P, 'how-it-works', false).status, 'declined');
+  assert.throws(() => s.remember(P, { runId: run, text: 'x', category: 'how-it-works' }), /switched off, not open/);
+  assert.equal(s.decideCategory(P, 'how-it-works', true).status, 'accepted');
+  assert.equal(s.categories(P).filter((c) => c.name === 'how-it-works').length, 1);
+  // A starter with notes in it stays on, and leaves nothing behind.
+  s.remember(P, { runId: run, text: 'Sync retries three times.', category: 'how-it-works' });
+  assert.throws(() => s.decideCategory(P, 'how-it-works', false), /has notes/);
+  assert.equal(s.db.prepare(`SELECT COUNT(*) AS n FROM categories WHERE project = ? AND name = 'how-it-works'`).get(P).n, 0);
+  // The owner adding a switched-off or declined category brings it back; agents still can't.
+  s.decideCategory(P, 'tools', false);
+  assert.throws(() => s.addCategory(P, { runId: run, name: 'tools', description: 'x' }), /switched off/);
+  assert.equal(s.addCategory(P, { name: 'tools', description: 'ignored for a starter' }).status, 'accepted');
+  assert.equal(s.addCategory(P, { name: 'vibes', description: 'How a release felt.' }).description, 'How a release felt.');
+  // The last open category stays on, so notes always have somewhere to go.
+  const t = new Store(':memory:', { owner: 'John' });
+  const open = t.categories(P).filter((c) => c.status === 'accepted').map((c) => c.name);
+  for (const name of open.slice(1)) t.decideCategory(P, name, false);
+  assert.throws(() => t.decideCategory(P, open[0], false), /last category/);
   // Agents can't fill the board with proposals, but the owner is never locked out.
   for (let i = 0; i < 45; i++) try { s.addCategory(P, { runId: run, name: `spam-${i}`, description: 'x' }); } catch {}
   assert.throws(() => s.addCategory(P, { runId: run, name: 'one-more', description: 'x' }), /already/);
@@ -175,6 +193,7 @@ test('over HTTP: agents write as their run, only the owner edits notes and decid
     assert.equal((await call('ag', 'POST', '/categories/runbook/accept')).status, 403);
     assert.equal((await call('own', 'POST', '/categories/runbook/accept')).data.category.status, 'accepted');
     assert.equal((await call('own', 'POST', '/categories', { name: 'people', description: 'Who owns what.' })).data.category.status, 'accepted');
+    assert.equal((await call('ag', 'POST', '/categories/tools/decline')).status, 403);
     const put = await call('ag', 'PUT', '/work/lantern/LAN-10', { run, title: "Dana's ticket", record_only: true });
     assert.equal(put.data.node.recordOnly, true);
     assert.equal((await call('ag', 'GET', '/work/lantern')).data.node.children.length, 2);

@@ -76,9 +76,9 @@ The server's `instructions` (sent at connect) say one thing: read `README.md` fi
 ### Choices, and why
 
 - **Reads are files, writes are tools.** A write needs an answer back (the merge notes, an error the agent can fix), which a file write can't give. mcpfs is read-only for the same reason.
-- **Reading never counts as a receipt.** Only `board_start_run` marks the owner's changes as read, so an agent peeking at `inbox/planning.md` doesn't tell the owner it acted on anything.
+- **Reading never counts as a receipt.** Only starting a run (`board_start_run`, or `board_start_work` when it starts one) marks the owner's changes as read, so an agent peeking at `inbox/planning.md` doesn't tell the owner it acted on anything.
 - **One run per MCP connection.** Claude Code starts one stdio process per session, so the server remembers the run after `board_start_run` and the write tools need no run id. A second start in the same session is refused until the first finishes. `BOARD_RUN` lets a session adopt a run started some other way.
-- **One server, nine tools, short descriptions.** The usage docs are files inside the same server, not a second MCP. The message board and library added two tools, not eight: one verb to post (new thread, reply, needs you and resolve are all a post) and one to write a doc. Reading threads and docs is files.
+- **One server, a handful of tools, short descriptions.** The usage docs are files inside the same server, not a second MCP. The message board and library added two tools, not eight: one verb to post (new thread, reply, needs you and resolve are all a post) and one to write a doc. Reading threads and docs is files.
 - **Short descriptions.** Each description is under 300 characters (a test checks it) and points at a doc instead of explaining the rules itself.
 - **Zero dependencies.** The JSON-RPC is hand-written, like the rest of the repo. It speaks the `initialize` handshake (protocol versions 2024-11-05 through 2025-11-25). A client on the newer stateless protocol probes with `server/discover` first, gets "method not found", and falls back, which is what [the spec asks](https://modelcontextprotocol.io/specification/draft/basic/transports/stdio) of such clients. If keeping up with the spec gets expensive, the official SDK is a drop-in change.
 - **Not a Skill yet.** `README.md` already reads like a `SKILL.md`. Once Claude Code supports the Skills extension, the server can also serve it as `skill://agent-board/SKILL.md`. Until then, resources plus `board_read` reach every client.
@@ -132,6 +132,6 @@ How that's secured (an owner key and a shared agent key, sessions, audit) and wh
 
 ## Open questions for John
 
-1. **Where do your agents run?** On your machine, the stdio server is enough and nothing needs public hosting. Cloud runs need the board on a public HTTPS address with MCP over HTTP turned on. This is the same question as in DESIGN.md, and it decides what gets built next.
+1. ~~**Where do your agents run?**~~ Answered: on your own machine first (laptop mode, stdio or loopback HTTP), with a shared hosted board later. See DESIGN.md.
 2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
 3. ~~**One token per role?**~~ Tried and dropped: it meant setup for every new role. Now one agent key per project, and each agent declares its role (and optionally a name) when it starts a run. See [SECURITY.md](SECURITY.md).
