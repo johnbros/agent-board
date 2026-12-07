@@ -74,5 +74,5 @@ server.listen(port, '127.0.0.1', async () => {
   } else {
     console.log('Demo agents are off (TRY_INTERVAL=0).');
   }
-  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/api/p/${project}/mcp\n`);
+  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/api/mcp\n`);
 });

@@ -3,7 +3,7 @@
 import { readFile, writeFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { boardApi } from '../src/client.js';
+import { boardApi, envSettings, listBoards } from '../src/client.js';
 import { searchText } from '../src/memory-text.js';
 import { kanbanLines } from '../src/digest.js';
 
@@ -47,10 +47,13 @@ Work memory:
 Options (or env vars):
   --url      BOARD_URL      default http://localhost:4747
   --token    BOARD_TOKEN    bearer token, if the server has one
-  --project  BOARD_PROJECT  default "default"
-  --run      BOARD_RUN      run id. Optional when this machine has one open run in the
-                            project, or with --role when it has one open run for that role
-  --role                    which role's run to use; also who you are when there is no run
+  --board    BOARD_PROJECT  which board. Optional when the token reaches one board;
+                            with several, say which (--project works too)
+  --run      BOARD_RUN      run id. Optional when this machine has one open run on the
+                            board, or with --role when it has one open run for that role
+  --role     BOARD_ROLE     which role's run to use; also who you are when there is no run,
+                            and the role "board start" uses when you give none
+             BOARD_SOURCE   a label shown on what this machine posts, like "laptop"
   --json                    print raw JSON
 `;
 
@@ -69,10 +72,24 @@ function parse(argv) {
 }
 
 const { args, opts } = parse(process.argv.slice(2));
+if (!opts.role && process.env.BOARD_ROLE) opts.role = process.env.BOARD_ROLE;
 const cmd = args[0];
 const url = (opts.url || process.env.BOARD_URL || 'http://localhost:4747').replace(/\/$/, '');
 const token = opts.token || process.env.BOARD_TOKEN || '';
-const project = opts.project || process.env.BOARD_PROJECT || 'default';
+const project = opts.board || opts.project || process.env.BOARD_PROJECT || (cmd && !opts.help && cmd !== 'help' ? await onlyBoard() : 'default');
+
+/** With no board named, the one board this token reaches; with several, say which. */
+async function onlyBoard() {
+  let boards;
+  try {
+    boards = await listBoards({ url, token });
+  } catch {
+    return 'default'; // the call that follows says what's wrong
+  }
+  if (boards.length === 1) return boards[0];
+  console.error(`This token reaches ${boards.length} boards: ${boards.join(', ')}. Say which with --board or BOARD_PROJECT.`);
+  process.exit(1);
+}
 // One file per open run, so overlapping runs on one machine don't share an id.
 const runPrefix = `agent-board-${project}-`;
 // Roles can be any name now ("dev work"), so keep them filename-safe.
@@ -80,7 +97,7 @@ const runPrefix = `agent-board-${project}-`;
 const roleSlug = (role) => encodeURIComponent(String(role).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40));
 const runFile = (role, id) => join(tmpdir(), `${runPrefix}${roleSlug(role)}~${id}.run`);
 
-const api = boardApi({ url, token, project });
+const api = boardApi({ url, token, project, headers: envSettings().headers });
 
 async function openRunFiles() {
   const names = await readdir(tmpdir()).catch(() => []);

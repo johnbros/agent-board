@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Store, BoardError } from './store.js';
-import { Auth, AuthError, RateLimit, canProject, needOwner, normRole } from './auth.js';
+import { Store, BoardError, checkName } from './store.js';
+import { Auth, AuthError, RateLimit, addKey, boardsFor, canProject, needKeyAdmin, needOwner, normRole, presentedKey, removeKey, rotateKey } from './auth.js';
 import { createMcpHttp } from './mcp-http.js';
 import { workContextText } from './memory-text.js';
 
@@ -22,6 +22,14 @@ const PROJECT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_BODY = 1_000_000;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const REALM = 'Bearer realm="agent-board"';
+// Headers a proxy or tunnel adds. An open board refuses anything that came through one.
+// Headers a proxy, CDN or tunnel adds. A keyless board refuses any request that
+// carries one. A plain TCP forward (ssh -R, socat) adds none and can't be told
+// apart from this machine, which is why the docs say to make keys before sharing.
+const PROXY_HEADERS = [
+  'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'forwarded', 'via',
+  'x-real-ip', 'x-client-ip', 'x-original-forwarded-for', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'fly-client-ip', 'cdn-loop',
+];
 const FAILED_AUTH_PER_MINUTE = 30;
 const STREAMS_PER_TOKEN = 10;
 
@@ -32,14 +40,14 @@ const STREAMS_PER_TOKEN = 10;
  *   store: Store,
  *   token?: string,            one owner token for everything (the original setup)
  *   auth?: Auth,               owner and agent keys; built from `token` when absent
- *   mcp?: boolean | object,    serve MCP over HTTP at /api/p/<project>/mcp (an object passes options to it)
+ *   mcp?: boolean | object,    serve MCP over HTTP at /api/mcp (every board the key reaches) and
+ *                              /api/p/<board>/mcp (one board); an object passes options to it
  *   origins?: string[],        extra browser origins allowed to call the API
- *   allowOpen?: boolean,       no tokens and reachable beyond localhost: skip the Host check
  *   rateLimit?: number,        requests per minute per token; 0 turns it off
  *   trustProxy?: boolean,      take the client IP from X-Forwarded-For
  * }} opts
  */
-export function createBoardServer({ store, token, auth, callbackFetch = fetch, mcp = false, origins = [], allowOpen = false, rateLimit = 600, trustProxy = false }) {
+export function createBoardServer({ store, token, auth, callbackFetch = fetch, mcp = false, origins = [], rateLimit = 600, trustProxy = false }) {
   auth ??= new Auth({ token });
   const limiter = new RateLimit({ perMinute: rateLimit });
   // Wrong tokens are counted per client IP, so guessing can't flood the audit log.
@@ -65,7 +73,7 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     if (ctx.method !== 'GET' || status === 401 || status === 403) {
       safeAudit({
         who: ctx.who?.name, scope: ctx.who?.scope, ip: ctx.ip, via: ctx.via, method: ctx.method,
-        project: ctx.project, path: ctx.rest, status, role: ctx.role, agent: ctx.agent,
+        project: ctx.project, path: ctx.rest, status, role: ctx.role, agent: ctx.agent, source: ctx.labels?.source,
       });
     }
     return { status, data, headers };
@@ -92,7 +100,39 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     let x;
 
     if (project === null) {
-      if (r === 'GET /projects') return ok({ projects: store.projects().filter((p) => canProject(who, p)) });
+      if (r === 'GET /projects') return ok({ projects: boardsFor(who, store.projects()) });
+      // Keys, for the page's Keys view. Only an owner key for every board, and only with a tokens file.
+      if (rest === '/keys' || rest.startsWith('/keys/')) {
+        needKeyAdmin(who);
+        const file = auth.tokensFile;
+        if (r === 'GET /keys') {
+          if (file) auth.reload(true);
+          return ok({ managed: !!file, you: who.name, keys: auth.entries.map(({ name, scope, projects, created }) => ({ name, scope, boards: projects, created })) });
+        }
+        if (!file) throw new BoardError(409, 'Keys live in a tokens file. Start the server with BOARD_TOKENS_FILE to manage them here (see docs/SECURITY.md).');
+        const done = (out) => {
+          auth.reload(true);
+          return out;
+        };
+        if (r === 'POST /keys') {
+          const b = await body();
+          const boards = b.boards === undefined || b.boards === '*' || (Array.isArray(b.boards) && !b.boards.length) ? '*' : b.boards;
+          if (boards !== '*' && (!Array.isArray(boards) || boards.some((x) => typeof x !== 'string' || !PROJECT.test(x)))) throw new BoardError(400, 'boards is "*" or a list of board names');
+          const scope = b.scope ?? 'agent';
+          if (scope !== 'owner' && scope !== 'agent') throw new BoardError(400, 'scope is "owner" or "agent"');
+          const { entry, token: key } = addKey(file, { name: String(b.name ?? '').trim(), scope, projects: boards });
+          return done(reply(201, { key: { name: entry.name, scope: entry.scope, boards: entry.projects, created: entry.created }, token: key }));
+        }
+        if ((x = rest.match(/^\/keys\/([^/]+)(\/rotate)?$/))) {
+          const name = decodeURIComponent(x[1]);
+          if (name === who.name) throw new BoardError(409, "That's the key you're using. Rotate or remove it with board-token, or from another owner key.");
+          if (method === 'POST' && x[2]) return done(ok({ token: rotateKey(file, name).token }));
+          if (method === 'DELETE' && !x[2]) {
+            removeKey(file, name);
+            return done(ok({ removed: name }));
+          }
+        }
+      }
       if (r === 'GET /audit') {
         needOwner(who);
         return ok({ audit: store.auditLog({ projects: who.projects, limit: query?.get('limit') }) });
@@ -109,9 +149,11 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     // Agent side: any agent key (or the owner) acts as the role it declares.
     if (r === 'POST /runs') {
       const b = await body();
-      ctx.role = normRole(b.role) || 'session';
+      // X-Board-Role is the connection's default role; a role in the call wins.
+      const role = b.role || ctx.labels?.role || '';
+      ctx.role = normRole(role) || 'session';
       ctx.agent = String(b.name ?? '').trim().slice(0, 40);
-      return reply(201, store.startRun(project, b.role, { agent: b.name }));
+      return reply(201, store.startRun(project, role, { agent: b.name, source: ctx.labels?.source || '' }));
     }
     if ((x = rest.match(/^\/runs\/([^/]+)\/finish$/)) && method === 'POST') {
       const id = decodeURIComponent(x[1]);
@@ -283,7 +325,9 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     return reply(404, { error: 'Not found' });
   }
 
-  const mcpHttp = mcp ? createMcpHttp({ dispatch, audit: (e) => safeAudit(e), maxBody: MAX_BODY, ...(typeof mcp === 'object' ? mcp : {}) }) : null;
+  const mcpHttp = mcp
+    ? createMcpHttp({ dispatch, boards: (who) => boardsFor(who, store.projects()), audit: (e) => safeAudit(e), maxBody: MAX_BODY, ...(typeof mcp === 'object' ? mcp : {}) })
+    : null;
 
   function clientIp(req) {
     if (trustProxy) {
@@ -307,12 +351,34 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     }
   }
 
-  // With no tokens, the board trusts whoever connects, so it must only answer
-  // to localhost names. This also stops DNS rebinding from another site.
-  function hostAllowed(req) {
-    if (allowOpen || !auth.open) return true;
+  // With no keys, the board trusts whoever connects, so it only answers this
+  // machine: a localhost name (which also stops DNS rebinding from another
+  // site), from a loopback address, and not through a proxy or tunnel, which
+  // would make a local port public.
+  function openAllowed(req) {
+    if (!auth.open) return true;
     const host = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
-    return LOOPBACK.has(host);
+    const from = String(req.socket.remoteAddress || '');
+    const loopback = from === '::1' || from.startsWith('127.') || from.startsWith('::ffff:127.');
+    const proxied = PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
+    return LOOPBACK.has(host) && loopback && !proxied;
+  }
+
+  // Labels a connection may send with every call. Anyone holding the key can set
+  // them to anything, so they name things; they never grant anything.
+  function labelsOf(req) {
+    const one = (h) => {
+      const v = req.headers[h];
+      if (v === undefined) return '';
+      // Header values are bytes, not text, so labels are plain ASCII.
+      if (!/^[\x20-\x7e]*$/.test(String(v))) throw new BoardError(400, `${h}: use plain ASCII letters, numbers, spaces, _ . and -`);
+      try {
+        return checkName(String(v), h);
+      } catch (err) {
+        throw new BoardError(400, `${h}: ${err.message}`);
+      }
+    };
+    return { role: one('x-board-role'), source: one('x-board-source') };
   }
 
   const refuse = (req, res, ip, path, status, error, headers) => {
@@ -346,19 +412,16 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
       }
       if (url.pathname === '/healthz') return send(res, 200, { ok: true });
       if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
-      if (!hostAllowed(req)) return refuse(req, res, ip, url.pathname, 403, 'This board has no tokens, so it only answers on localhost');
+      if (!openAllowed(req)) return refuse(req, res, ip, url.pathname, 403, 'This board has no keys, so it only answers on this machine, not through a proxy or tunnel. Set up keys (docs/SECURITY.md) to reach it from anywhere else.');
       if (!originAllowed(req)) return refuse(req, res, ip, url.pathname, 403, 'Origin not allowed');
 
-      const header = req.headers.authorization || '';
-      // EventSource can't send headers, so the live stream alone may pass the token in the URL.
-      const fromQuery = req.method === 'GET' && url.pathname.endsWith('/stream') ? url.searchParams.get('token') : '';
-      const given = /^Bearer /i.test(header) ? header.slice(7).trim() : fromQuery || '';
-      who = auth.identify(given);
+      who = auth.identify(presentedKey(req.headers));
       if (!who) {
         failLimiter.hit(`ip:${ip}`); // over the limit: 429, and no audit row
         return refuse(req, res, ip, url.pathname, 401, 'Missing or wrong token', { 'www-authenticate': REALM });
       }
       if (!auth.open) limiter.hit(who.name);
+      const labels = labelsOf(req);
 
       let project = null;
       let rest = url.pathname.slice(4); // after /api
@@ -371,10 +434,10 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
         return send(res, 404, { error: 'Not found' });
       }
 
-      if (project !== null && rest === '/mcp') {
+      if (rest === '/mcp') {
         if (!mcpHttp) return send(res, 404, { error: 'MCP over HTTP is off. Start the server with BOARD_MCP=1.' });
-        if (!canProject(who, project)) throw new AuthError(403, `This token isn't for project ${project}`, { scope: `project:${project}` });
-        return await mcpHttp.handle(req, res, { project, who, ip });
+        if (project !== null && !canProject(who, project)) throw new AuthError(403, `This key isn't for board ${project}`, { scope: `project:${project}` });
+        return await mcpHttp.handle(req, res, { project, who, ip, labels });
       }
       if (project !== null && req.method === 'GET' && rest === '/stream') {
         if (!canProject(who, project)) throw new AuthError(403, `This token isn't for project ${project}`, { scope: `project:${project}` });
@@ -389,7 +452,7 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
         return stream(req, res, store, project);
       }
 
-      const out = await dispatch({ method: req.method, rest, project, who, ip, via: 'http', query: url.searchParams, body: () => body(req) });
+      const out = await dispatch({ method: req.method, rest, project, who, ip, labels, via: 'http', query: url.searchParams, body: () => body(req) });
       return send(res, out.status, out.data, out.headers);
     } catch (err) {
       const out = failure(err);
@@ -478,7 +541,6 @@ export function envOptions(env = process.env) {
     tokensFile: env.BOARD_TOKENS_FILE || '',
     mcp: env.BOARD_MCP === '1',
     origins: list(env.BOARD_ALLOWED_ORIGINS),
-    allowOpen: env.BOARD_ALLOW_OPEN === '1',
     rateLimit: env.BOARD_RATE_LIMIT === undefined ? 600 : Number(env.BOARD_RATE_LIMIT),
     trustProxy: env.BOARD_TRUST_PROXY === '1',
   };
@@ -487,9 +549,13 @@ export function envOptions(env = process.env) {
 /** Refuse to start an open board that the network can reach. Returns an error message or ''. */
 export function startupProblem(opts) {
   const open = !opts.token && !opts.tokensFile;
-  if (open && !LOOPBACK.has(opts.host) && !opts.allowOpen) {
-    return `HOST=${opts.host} would let anyone on the network use this board, and no tokens are set. ` +
-      'Set BOARD_TOKENS_FILE (see docs/SECURITY.md) or BOARD_TOKEN, or BOARD_ALLOW_OPEN=1 if you really mean it.';
+  if (open && !LOOPBACK.has(opts.host)) {
+    return `HOST=${opts.host} would let anyone on the network use this board, and no keys are set. ` +
+      'A board with no keys only runs on this machine. Set BOARD_TOKENS_FILE (see docs/SECURITY.md) to reach it from anywhere else.';
+  }
+  if (open && opts.trustProxy) {
+    return 'BOARD_TRUST_PROXY=1 means a proxy or tunnel is in front, and no keys are set. ' +
+      'A board with no keys only runs on this machine. Set BOARD_TOKENS_FILE (see docs/SECURITY.md).';
   }
   return '';
 }
@@ -512,7 +578,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.log(`agent-board on http://${opts.host}:${opts.port}  (db: ${dbPath})`);
     if (auth.open) console.log('No tokens set: anyone who can reach this port can use it.');
     else console.log(`Tokens: ${[opts.token && 'BOARD_TOKEN', opts.tokensFile].filter(Boolean).join(' + ')}`);
-    if (opts.mcp) console.log(`MCP over HTTP at /api/p/<project>/mcp`);
+    if (opts.mcp) console.log('MCP over HTTP at /api/mcp (every board the key reaches) and /api/p/<board>/mcp (one board)');
     console.log(store.callbackHosts.length ? `Ask callbacks go to: ${store.callbackHosts.join(', ')}` : 'Ask callbacks are off (BOARD_CALLBACK_HOSTS).');
   });
 }

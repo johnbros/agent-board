@@ -297,11 +297,11 @@ class ToolError extends Error {}
 class NotFound extends Error {}
 
 /**
- * The protocol side, independent of transport.
+ * One board as one agent session sees it: its files and its tools.
  * @param {{api: Function, run?: string, docsDir?: string}} opts
  */
-export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
-  // One MCP process serves one agent session, so it remembers that session's run.
+function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
+  // One MCP session serves one agent session, so it remembers that session's run on this board.
   let current = run ? { id: run, role: '' } : null;
 
   // ---- files ---------------------------------------------------------------
@@ -450,7 +450,8 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
         if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
       let started = null;
       if (!current || current.finished) {
-        const out = await api('POST', '/runs', { role: role || 'session', ...(name ? { name } : {}) });
+        // No role: the server uses the connection's X-Board-Role, or "session".
+        const out = await api('POST', '/runs', { ...(role ? { role } : {}), ...(name ? { name } : {}) });
         current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
         started = out;
       }
@@ -608,6 +609,163 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
     },
   };
 
+  return { handlers, readPath, listPath, files, get run() { return current; } };
+}
+
+const BOARD_PROP = {
+  type: 'string',
+  description: 'Which board. Leave out when this connection reaches one board; with several it is required (boards.md lists them).',
+};
+const withBoard = (tools) => tools.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { board: BOARD_PROP, ...t.inputSchema.properties } } }));
+
+/**
+ * The protocol side, independent of transport. One connection can reach
+ * several boards: every tool takes a board, which may be left out when there
+ * is just one, and the files of each board sit under its name.
+ * @param {{
+ *   api: (method: string, path: string, body?: object, board?: string) => Promise<any>,
+ *   board?: string,                          one fixed board (a /api/p/<board>/mcp connection)
+ *   listBoards?: () => Promise<string[]>,    or: the boards this connection's key reaches
+ *   run?: string, docsDir?: string,
+ * }} opts
+ */
+export function createMcpServer({ api, board = '', listBoards, run = '', docsDir = DOCS_DIR }) {
+  const fixed = !listBoards;
+  const sessions = new Map();
+  const tools = withBoard(TOOLS);
+
+  async function boards() {
+    if (fixed) return [board || 'default'];
+    return [...(await listBoards())];
+  }
+
+  function session(name) {
+    let s = sessions.get(name);
+    if (!s) {
+      s = createBoardSession({ api: (m, p, b) => api(m, p, b, name), run: fixed ? run : '', docsDir });
+      sessions.set(name, s);
+    }
+    return s;
+  }
+
+  const listing = (list) => list.map((b) => `"${b}"`).join(', ');
+
+  /** The board a call is for: the one it names, or the only one there is. */
+  async function pick(name) {
+    const list = await boards();
+    if (name !== undefined && name !== null && name !== '') {
+      if (typeof name !== 'string') throw new ToolError('board must be a string');
+      const n = name.trim();
+      const hit = list.find((b) => b === n) || list.find((b) => b.toLowerCase() === n.toLowerCase());
+      if (!hit) throw new ToolError(`No board "${n}" on this connection. It reaches ${listing(list)}.`);
+      return hit;
+    }
+    if (list.length === 1) return list[0];
+    throw new ToolError(`This connection reaches ${list.length} boards, so say which with board: ${listing(list)}. boards.md has what's on each.`);
+  }
+
+  /**
+   * A path on one board's own files, when the connection reaches several and
+   * the path starts with a board's name. With one board, paths are the board's
+   * own, so a board named "work" or "docs" keeps its folders.
+   */
+  function split(list, path) {
+    if (list.length < 2) return null;
+    const slash = path.indexOf('/');
+    if (slash === -1) return null;
+    const head = path.slice(0, slash);
+    const b = list.find((x) => x === head) || list.find((x) => x.toLowerCase() === head.toLowerCase());
+    return b ? { board: b, rest: path.slice(slash + 1) } : null;
+  }
+
+  async function boardsText(list) {
+    const lines = ['# Boards', '', `This connection reaches ${list.length === 1 ? 'one board' : `${list.length} boards`}. ${list.length === 1 ? 'Tools use it without being told.' : 'Every tool takes board: one of these names. Its files are under its name, like ' + `${list[0]}/kanban.md.`}`, ''];
+    for (const b of list) {
+      let line = `- **${b}**`;
+      try {
+        const k = await api('GET', '/kanban', undefined, b);
+        line += `: ${k.columns.map((c) => `${c.title} ${c.count}`).join(', ')}, backlog ${k.backlog.cards.length}`;
+      } catch (err) {
+        line += `: couldn't read it (${err.message})`;
+      }
+      lines.push(line);
+    }
+    return lines.join('\n');
+  }
+
+  async function readme(list) {
+    const doc = await session(list[0]).readPath('README.md');
+    const tail =
+      list.length === 1
+        ? `\n\n## The board on this connection\n\nThis connection reaches one board, **${list[0]}**, so tools use it without being told.\n`
+        : `\n\n## The boards on this connection\n\nThis connection reaches ${list.length} boards: ${list.map((b) => `**${b}**`).join(', ')}. Every tool takes \`board\`, and it's required: name the board the work belongs on. Each board's files are under its name, like \`${list[0]}/kanban.md\`; boards.md has what's on each. Your run is per board: starting work on one board doesn't start a run on another.\n`;
+    return { text: doc.text + tail, mimeType: 'text/markdown' };
+  }
+
+  async function files() {
+    const list = await boards();
+    const one = session(list[0]);
+    const own = await one.files();
+    const top = [own.find(([p]) => p === 'README.md'), ['boards.md', `The boards this connection reaches (${list.length}).`]].filter(Boolean);
+    if (list.length === 1) return [...top, ...own.filter(([p]) => p !== 'README.md')];
+    const docs = own.filter(([p]) => p.startsWith('docs/'));
+    const per = [];
+    for (const b of list) {
+      for (const [p, d] of await session(b).files()) if (p !== 'README.md' && !p.startsWith('docs/')) per.push([`${b}/${p}`, d]);
+    }
+    return [...top, ...per, ...docs];
+  }
+
+  async function readPath(raw) {
+    const path = normalize(raw);
+    const list = await boards();
+    if (path === 'README.md') return readme(list);
+    if (path === 'boards.md') return md(await boardsText(list));
+    const on = split(list, path);
+    if (on) return session(on.board).readPath(on.rest);
+    if (list.length === 1 || path.startsWith('docs/')) return session(list[0]).readPath(path);
+    throw new NotFound(`This connection reaches several boards, so put the board first, like "${list[0]}/${path.split('/').pop()}", or pass board. Boards: ${listing(list)}.`);
+  }
+
+  async function listPath(raw) {
+    const dir = normalize(raw).replace(/\/$/, '');
+    const list = await boards();
+    const on = split(list, `${dir}/`);
+    if (on) {
+      const out = await session(on.board).listPath(on.rest.replace(/\/$/, ''));
+      return out && out.replace(/^# .*$/m, `# ${dir}/`);
+    }
+    if (list.length === 1 || dir === 'docs' || dir.startsWith('docs/')) {
+      if (dir) return session(list[0]).listPath(dir);
+      const out = await session(list[0]).listPath('');
+      return out && out.replace(/^(- README\.md .*)$/m, `$1\n- boards.md  The boards this connection reaches (1).`);
+    }
+    if (dir) return null;
+    const lines = ['# board/', '', `- README.md  ${docDescription('README.md')}`, `- boards.md  The boards this connection reaches (${list.length}).`];
+    for (const b of list) lines.push(`- ${b}/  The board "${b}": kanban.md, the work tree, threads, the library and its runs.`);
+    lines.push(`- docs/  ${folderDescription('docs')}`);
+    return lines.join('\n');
+  }
+
+  async function readTool({ board: name, path = '' }) {
+    if (typeof path !== 'string') throw new ToolError('path must be a string');
+    const p = normalize(path).replace(/\/$/, '');
+    if (name !== undefined && name !== null && name !== '') {
+      // A named board reads that board's own files; the path is never taken as another board.
+      const b = await pick(name);
+      if (p === 'README.md' || p === 'boards.md') return (await readPath(p)).text;
+      const s = session(b);
+      if (/\.(md|json)$/.test(p)) return (await s.readPath(p)).text;
+      const out = await s.listPath(p);
+      if (out !== null) return out;
+      return (await s.readPath(p)).text;
+    }
+    if (/\.(md|json)$/.test(p)) return (await readPath(p)).text;
+    const out = await listPath(p);
+    if (out !== null) return out;
+    return (await readPath(p)).text;
+  }
+
   // ---- JSON-RPC ------------------------------------------------------------
 
   async function dispatch(method, params) {
@@ -616,23 +774,34 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
     switch (method) {
       case 'initialize': {
         const asked = params.protocolVersion;
+        const list = await boards();
         return {
           protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: false }, resources: { listChanged: false, subscribe: false } },
           serverInfo: { name: 'agent-board', title: 'Agent board', version: VERSION },
-          instructions: INSTRUCTIONS,
+          instructions:
+            INSTRUCTIONS +
+            (list.length === 1
+              ? ` This connection reaches one board, "${list[0]}".`
+              : ` This connection reaches ${list.length} boards (${listing(list)}): every tool needs board, so name the one the work belongs on.`),
         };
       }
       case 'ping':
         return {};
       case 'tools/list':
-        return { tools: TOOLS };
+        return { tools };
       case 'tools/call': {
-        const fn = Object.hasOwn(handlers, params.name) ? handlers[params.name] : null;
-        if (!fn) throw rpcError(-32602, `Unknown tool: ${params.name}`);
+        const name = params.name;
+        if (name !== 'board_read' && !TOOLS.some((t) => t.name === name)) throw rpcError(-32602, `Unknown tool: ${name}`);
         try {
-          const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
-          const text = await fn(args);
+          const args = params.arguments && typeof params.arguments === 'object' ? { ...params.arguments } : {};
+          let text;
+          if (name === 'board_read') text = await readTool(args);
+          else {
+            const b = await pick(args.board);
+            delete args.board;
+            text = await session(b).handlers[name](args);
+          }
           return { content: [{ type: 'text', text }] };
         } catch (err) {
           // Board errors go back to the model as a tool result it can read and act on.
@@ -648,14 +817,16 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
             mimeType: p.endsWith('.json') ? 'application/json' : 'text/markdown',
           })),
         };
-      case 'resources/templates/list':
+      case 'resources/templates/list': {
+        const pre = (await boards()).length === 1 ? '' : '{board}/';
         return {
           resourceTemplates: [
-            { uriTemplate: `${SCHEME}inbox/{role}.md`, name: 'inbox', description: 'Open questions and notes for a role.', mimeType: 'text/markdown' },
-            { uriTemplate: `${SCHEME}inbox/{role}.json`, name: 'inbox-json', description: 'Open questions and notes for a role, as JSON.', mimeType: 'application/json' },
-            { uriTemplate: `${SCHEME}messages/{id}.md`, name: 'message', description: 'One question or note with its answer and receipts.', mimeType: 'text/markdown' },
+            { uriTemplate: `${SCHEME}${pre}inbox/{role}.md`, name: 'inbox', description: 'Open questions and notes for a role.', mimeType: 'text/markdown' },
+            { uriTemplate: `${SCHEME}${pre}inbox/{role}.json`, name: 'inbox-json', description: 'Open questions and notes for a role, as JSON.', mimeType: 'application/json' },
+            { uriTemplate: `${SCHEME}${pre}messages/{id}.md`, name: 'message', description: 'One question or note with its answer and receipts.', mimeType: 'text/markdown' },
           ],
         };
+      }
       case 'resources/read': {
         const uri = String(params.uri || '');
         if (!uri.startsWith(SCHEME)) throw rpcError(-32002, `Resource not found: ${uri}`);
@@ -689,7 +860,18 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
     }
   }
 
-  return { handle, readPath, listPath, files, get run() { return current; } };
+  return {
+    handle,
+    readPath,
+    listPath,
+    files,
+    boards,
+    /** The run on a board (the only board, if none is named). */
+    run(name) {
+      const s = name ? sessions.get(name) : sessions.size === 1 ? [...sessions.values()][0] : null;
+      return s?.run ?? null;
+    },
+  };
 }
 
 /**

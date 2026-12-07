@@ -4,11 +4,14 @@
 
 /**
  * Open an MCP session.
- * @param {{url: string, token?: string, project?: string, timeoutMs?: number}} opts
- *   url: the board, like http://localhost:4747 (the /api/p/<project>/mcp path is added)
+ * @param {{url: string, token?: string, project?: string, headers?: object, timeoutMs?: number}} opts
+ *   url: the board server, like http://localhost:4747. With project, the
+ *   connection is that one board (/api/p/<project>/mcp); without, it reaches
+ *   every board the key does (/api/mcp). headers: extra ones on every call,
+ *   like {"x-board-role": "dev"}.
  */
-export async function connectMcp({ url, token = '', project = 'default', timeoutMs = 20_000 }) {
-  const endpoint = `${url.replace(/\/$/, '')}/api/p/${encodeURIComponent(project)}/mcp`;
+export async function connectMcp({ url, token = '', project = '', headers = {}, timeoutMs = 20_000 }) {
+  const endpoint = `${url.replace(/\/$/, '')}/api${project ? `/p/${encodeURIComponent(project)}` : ''}/mcp`;
   let session = '';
   let version = '';
   let id = 0;
@@ -19,6 +22,7 @@ export async function connectMcp({ url, token = '', project = 'default', timeout
       headers: {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
+        ...headers,
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(session ? { 'mcp-session-id': session } : {}),
         ...(version ? { 'mcp-protocol-version': version } : {}),
@@ -35,7 +39,7 @@ export async function connectMcp({ url, token = '', project = 'default', timeout
   async function rpc(method, params) {
     const { res, data } = await post({ jsonrpc: '2.0', id: ++id, method, params });
     if (!data) throw new Error(`MCP ${method}: the board answered ${res.status} with no JSON`);
-    if (data.error) throw new Error(`MCP ${method}: ${data.error.message}`);
+    if (data.error) throw new Error(`MCP ${method}: ${data.error.message ?? data.error}`);
     return data.result;
   }
 
@@ -46,12 +50,14 @@ export async function connectMcp({ url, token = '', project = 'default', timeout
     params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'agent-board-demo', version: '1' } },
   });
   if (!data) throw new Error(`MCP initialize: the board answered ${res.status} with no JSON`);
-  if (data.error) throw new Error(`MCP initialize: ${data.error.message}`);
+  if (data.error) throw new Error(`MCP initialize: ${res.status} ${data.error.message ?? data.error}`);
   session = res.headers.get('mcp-session-id') || '';
   version = data.result.protocolVersion;
   await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
 
   return {
+    /** What the server said to read first, with the boards this connection reaches. */
+    instructions: data.result.instructions || '',
     /** Call a tool. Returns its text; throws if the tool reports an error. */
     async call(name, args = {}) {
       const r = await rpc('tools/call', { name, arguments: args });
@@ -68,7 +74,7 @@ export async function connectMcp({ url, token = '', project = 'default', timeout
       if (!session) return;
       await fetch(endpoint, {
         method: 'DELETE',
-        headers: { 'mcp-session-id': session, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        headers: { ...headers, 'mcp-session-id': session, ...(token ? { authorization: `Bearer ${token}` } : {}) },
         signal: AbortSignal.timeout(timeoutMs),
       }).catch(() => {});
       session = '';

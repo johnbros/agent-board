@@ -3,15 +3,22 @@
 // A token is a random secret. The server keeps only its SHA-256 hash, in a JSON
 // tokens file, next to a name and a scope:
 //
-//   owner  the human: everything, including setting columns, moving cards with no run, asks and tells.
+//   owner  the human: everything, including setting columns, moving cards with
+//          no run, asks and tells. An owner key for every board also manages keys.
 //   agent  everything the owner runs: read the board, and act as whatever role
 //          it says it is on each call. One agent key covers every role.
 //
-// Either kind can be limited to some projects. The old single BOARD_TOKEN still
-// works and counts as an owner token for every project.
+// Either kind can be limited to some boards (the "projects" field, a name from
+// before boards had one). The old single BOARD_TOKEN still works and counts as
+// an owner token for every board.
+//
+// A request carries its key as Authorization: Bearer <key> or X-API-Key: <key>,
+// never in the URL, so keys stay out of logs and browser history.
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { BoardError } from './errors.js';
 
 export const SCOPES = ['owner', 'agent'];
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -27,6 +34,14 @@ export class AuthError extends Error {
     this.scope = scope;
     this.retryAfter = retryAfter;
   }
+}
+
+/** The key a request carries, from Authorization: Bearer or X-API-Key; '' if none. */
+export function presentedKey(headers = {}) {
+  const auth = String(headers.authorization || '');
+  if (/^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '').trim();
+  const x = headers['x-api-key'];
+  return x ? String(Array.isArray(x) ? x[0] : x).trim() : '';
 }
 
 export const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
@@ -77,6 +92,49 @@ export function readTokensFile(path) {
     names.add(e.name);
   }
   return entries;
+}
+
+/** The tokens file's entries, or a clear error when a hand edit broke it. */
+function entriesOf(file) {
+  try {
+    return readTokensFile(file);
+  } catch (err) {
+    throw new BoardError(500, `The tokens file can't be read, so keys can't change until it's fixed: ${err.message}`);
+  }
+}
+
+/** Make a key, save its hash, and return the key once. */
+export function addKey(file, { name, scope, projects = '*' }) {
+  const entries = entriesOf(file);
+  if (entries.some((t) => t.name === name)) throw new BoardError(409, `There's already a key named ${name}. Rotate it to replace it.`);
+  const token = newToken();
+  let entry;
+  try {
+    entry = checkEntry({ name, scope, projects, hash: hashToken(token), created: new Date().toISOString() });
+  } catch (err) {
+    throw new BoardError(400, err.message);
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  writeTokensFile(file, [...entries, entry]);
+  return { entry, token };
+}
+
+/** Give a key a new secret, keeping its scope and boards. The old one stops working. */
+export function rotateKey(file, name) {
+  const entries = entriesOf(file);
+  const e = entries.find((t) => t.name === name);
+  if (!e) throw new BoardError(404, `No key named ${name}`);
+  const token = newToken();
+  e.hash = hashToken(token);
+  e.created = new Date().toISOString();
+  writeTokensFile(file, entries);
+  return { entry: e, token };
+}
+
+export function removeKey(file, name) {
+  const entries = entriesOf(file);
+  if (!entries.some((t) => t.name === name)) throw new BoardError(404, `No key named ${name}`);
+  writeTokensFile(file, entries.filter((t) => t.name !== name));
 }
 
 export function writeTokensFile(path, entries) {
@@ -151,6 +209,21 @@ export class Auth {
 }
 
 export const canProject = (who, project) => who.projects === '*' || who.projects.includes(project);
+
+/**
+ * The boards a key reaches: every board there is for an all-boards key, or the
+ * key's own list (a board it names exists from its first use). An all-boards
+ * key on an empty server gets "default".
+ */
+export function boardsFor(who, existing) {
+  const list = who.projects === '*' ? existing : who.projects;
+  return list.length ? [...list] : ['default'];
+}
+
+/** Keys are managed with an owner key that reaches every board. */
+export function needKeyAdmin(who) {
+  if (who.scope !== 'owner' || who.projects !== '*') throw new AuthError(403, 'Only an owner key for every board can manage keys', { scope: 'owner' });
+}
 
 export function needOwner(who) {
   if (who.scope !== 'owner') throw new AuthError(403, 'Only the owner can do this', { scope: 'owner' });

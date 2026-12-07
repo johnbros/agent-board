@@ -579,3 +579,21 @@ a.doclink code { color: var(--accent); }
 .callbacks li { padding: 2px 0; }
 .callbacks li.failed b { color: var(--need); }
 .callbacks li.sent b { color: var(--ok); }
+
+/* ---------------------------------------------------------------- keys, sources */
+.via { font-size: 11.5px; color: var(--faint); font-weight: 400; margin-left: 6px; }
+table.keys { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; font-size: 14px; }
+table.keys th, table.keys td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+table.keys th { font-size: 12px; color: var(--muted); font-weight: 500; }
+table.keys tr:last-child td { border-bottom: 0; }
+.key-actions { text-align: right; white-space: nowrap; }
+button.danger { color: #b42318; }
+.new-key { background: var(--ok-bg); border: 1px solid var(--ok); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 16px; }
+.new-key p { margin: 0 0 8px; }
+code.secret { display: block; font-size: 13px; padding: 8px 10px; background: var(--panel); border-radius: 8px; word-break: break-all; user-select: all; margin-bottom: 8px; }
+.new-key-form { display: grid; gap: 10px; max-width: 520px; }
+.new-key-form label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.new-key-form fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: grid; gap: 4px; }
+.new-key-form legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
+.new-key-form label.check { display: flex; gap: 6px; align-items: center; color: var(--text); }
+.new-key-form button[type=submit] { justify-self: start; }

@@ -1,6 +1,6 @@
 # Hosting the board, and keeping it safe
 
-The short version: put the board behind HTTPS, make one owner key for you and one agent key that all of a project's agents share, and turn on MCP over HTTP. Agents say which role they are on each call, so a new role needs no setup. Changing a board's columns, asks and tells stay with the owner; agents move cards only as a run of theirs. Every write and every refused call lands in an audit log, with the key and the role and name the agent gave.
+The short version: put the board behind HTTPS, make one owner key for you and an agent key for each place agents run, limited to the boards they work on, and turn on MCP over HTTP. Agents say which role they are on each call, so a new role needs no setup. Changing a board's columns, asks and tells stay with the owner; agents move cards only as a run of theirs. Every write and every refused call lands in an audit log, with the key and the role and name the agent gave.
 
 Everything on this page is built and tested except where it says otherwise. Nothing is deployed.
 
@@ -8,21 +8,24 @@ Everything on this page is built and tested except where it says otherwise. Noth
 
 | Risk | What stops it |
 | --- | --- |
-| A stranger finds the URL | Every API call needs a token (401 without one). A board with no tokens refuses to start on a non-localhost address. |
-| An agent key leaks, or an agent is talked into misbehaving by something it read | Agent keys act only in their projects. They can't change columns, move cards without a run, ask, tell, close messages or read the audit log. A per-key rate limit caps runaway loops (shared by every agent using the key). The audit log shows what it did and which role it claimed. |
+| A stranger finds the URL | Every API call needs a key (401 without one). A board with no keys refuses to start on a non-localhost address, and refuses requests that carry a proxy's or tunnel's headers. A plain port forward (`ssh -R`, `socat`) adds no headers and can't be told apart from this machine, so make keys before you share a board in any way. |
+| A key ends up in a log | Keys are read only from the `Authorization: Bearer` or `X-API-Key` header, never from the URL, so access logs and browser history don't hold them. |
+| An agent key leaks, or an agent is talked into misbehaving by something it read | Agent keys act only on their boards. They can't change columns, move cards without a run, ask, tell, close messages or read the audit log. A per-key rate limit caps runaway loops (shared by every agent using the key). The audit log shows what it did and which role it claimed. |
 | A website you visit calls the board from your browser | Browser calls are refused unless their Origin is the board itself or one you list. With no tokens set, the board also refuses any Host header that isn't localhost, which stops DNS rebinding. |
 | An old token keeps working | Tokens are revoked or rotated by editing the tokens file; the server notices within a few seconds, including mid-MCP-session. |
 | Secrets sitting on disk | The tokens file keeps only SHA-256 hashes. A token is printed once, when it's made. |
 
-Not covered: someone with access to the host or the database; a leaked **owner** key (rotate it); and read access inside a project, which is project-wide. Any agent key for `work` can read the whole `work` board, including asks and tells meant for other roles.
+Not covered: someone with access to the host or the database; a leaked **owner** key (rotate it); and read access inside a board, which is board-wide. Any agent key for `work` can read the whole `work` board, including asks and tells meant for other roles.
 
-Roles are declared, not proven. An agent with the project's key can say it's any role, so a confused or misled agent could answer Planning's question while claiming to be Planning. That's the price of needing no setup per role, and it's the right trade for agents you run yourself: the role keeps your agents organised, the key keeps strangers out. The feed and the audit log show the role each call claimed, so a mix-up is easy to spot. If you ever share a board with agents you don't control, give them their own key limited to their own project.
+Roles are declared, not proven. An agent with the project's key can say it's any role, so a confused or misled agent could answer Planning's question while claiming to be Planning. That's the price of needing no setup per role, and it's the right trade for agents you run yourself: the role keeps your agents organised, the key keeps strangers out. The feed and the audit log show the role each call claimed, so a mix-up is easy to spot. If you ever share a board with agents you don't control, give them their own key limited to their own board.
+
+The `X-Board-Role` and `X-Board-Source` headers a connection may send are labels in the same way: the role is the default when a run names none, and the source shows on the runs that connection starts, on those runs' posts, and in the audit log. Both are plain ASCII. Neither changes what the key may do.
 
 Agents can still move any card, close and reopen work, and set statuses, because that's how they keep the board current. Each move is kept on the card and shows in the feed with the role (and name, if given) that made it, and your own moves are listed in their next digest with a rule not to undo them without saying why. Moving a card never changes its title.
 
 ## Transport: MCP over Streamable HTTP
 
-With `BOARD_MCP=1`, each project has an MCP endpoint at `/api/p/<project>/mcp`. It serves the same files and tools as the stdio server (see [MCP.md](MCP.md)), so a cloud run connects with a URL and a token and runs nothing extra.
+With `BOARD_MCP=1`, the board serves MCP at `/api/mcp`, reaching every board the key can, and at `/api/p/<board>/mcp` for one board. Both serve the same files and tools as the stdio server (see [MCP.md](MCP.md)), so a cloud run connects with a URL and a key and runs nothing extra.
 
 What it speaks, checked against the MCP spec's 2025-11-25 Streamable HTTP transport:
 
@@ -30,7 +33,7 @@ What it speaks, checked against the MCP spec's 2025-11-25 Streamable HTTP transp
 - **initialize** returns an `Mcp-Session-Id` header; later calls must send it. A missing id is `400`, an unknown or expired one is `404` (the client re-initializes). Sessions expire after 30 idle minutes. A key has at most 50 at once, shared by the agents using it; past that, sessions idle for 2 minutes are ended to make room, and if none are, a new one gets `429` rather than cutting off an agent mid-run.
 - **DELETE** with the session id ends the session. **GET** is `405`: the board never pushes messages to agents.
 - An unsupported `MCP-Protocol-Version` header gets `400` with a generic JSON-RPC error. That's deliberate: clients on the newer, session-less draft protocol read it as "fall back to initialize".
-- A session belongs to the key and project that opened it. Another key presenting the same session id gets `404`.
+- A session belongs to the key and the door (all its boards, or one board) that opened it. Another key presenting the same session id gets `404`.
 
 The tools inside a session call the board in-process, as whoever made the current HTTP request, so scope checks and revocation apply to every tool call. The role and name come from the run the agent started with `board_start_run`.
 
@@ -45,9 +48,9 @@ One agent key is meant to be shared by every agent in a project: the planning ru
 
 **Upgrading from role-limited tokens:** a tokens file entry that still has a `roles` list is refused at startup, so it can't quietly become an any-role key. Delete the entry's `roles` field to accept the new behaviour, or remove the token.
 
-Either kind of key can be limited to some projects (`--projects work`). The old single `BOARD_TOKEN` still works and is an owner key for every project, so existing setups keep running.
+Either kind of key can be limited to some boards (`--boards work,personal`); without that, it reaches every board, including ones made later. A board listing, the MCP README and `boards.md` show a key only the boards it reaches. Only an owner key that reaches every board can make, rotate and remove keys, from the page's Keys view or `GET/POST /api/keys`, `POST /api/keys/<name>/rotate` and `DELETE /api/keys/<name>`. It can't remove or rotate the key it's using, so you can't lock yourself out from the page. The old single `BOARD_TOKEN` still works and is an owner key for every board, so existing setups keep running.
 
-A wrong project gets `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="project:x"`, and an agent trying a human-only action gets `scope="owner"`. A missing or wrong key gets `401` with `WWW-Authenticate: Bearer realm="agent-board"`.
+A wrong board gets `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="project:x"`, and an agent trying a human-only action gets `scope="owner"`. A missing or wrong key gets `401` with `WWW-Authenticate: Bearer realm="agent-board"`.
 
 ### Why static tokens, not OAuth, for v1
 
@@ -74,25 +77,26 @@ An agent that asks the owner something can give a `callback_url`, and the board 
 - The board sends no credentials. The body holds the question and the answer, so point callbacks only at things you'd show the answer to.
 
 
-- **Making keys:** `node bin/board-token.js add alex --owner` (or `add my-agents --agent --projects work`) prints a key once and stores its hash. Run one `board-token` command at a time; two at once can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names and scopes, never secrets. The file is written with mode 600.
+- **Making keys:** `node bin/board-token.js add alex --owner` (or `add laptop --agent --boards work`) prints a key once and stores its hash. The Keys page does the same and shows the key once. Make one key change at a time; two at once (two `board-token` commands, or one and the Keys page) can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names, scopes and boards, never secrets. The file is written with mode 600.
 - **Where agents keep them:** in the cloud environment's secret settings, as an environment variable such as `BOARD_TOKEN`. Never in a repo; `.mcp.json` can refer to `${BOARD_TOKEN}`.
-- **Tokens in URLs:** only the page's live update stream accepts `?token=`, because browsers' EventSource can't send headers. That owner token can end up in reverse-proxy access logs; turn off query logging for `/api/p/*/stream`, or treat those logs as secret. The MCP endpoint and every other route only accept the `Authorization` header.
+- **Keys in URLs:** never accepted. Every route, the page's live update stream included, reads the key from `Authorization: Bearer <key>` or `X-API-Key: <key>`. A `?token=` in the address is ignored, so the call is `401`.
+- **No keys at all:** only for a board on your own machine. It must listen on a loopback address, and each request must come from loopback, name a loopback host and carry no proxy headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP` and the like). A tunnel or reverse proxy that adds those headers gets `403`, and `BOARD_TRUST_PROXY=1` without keys refuses to start. A forward that adds no headers, such as `ssh -R` or nginx's bare `proxy_pass`, looks like this machine and gets through, which is why sharing a board always starts with making keys.
 - **The database** holds the work tree, the board, messages and audit log, not tokens. Back it up like any private data.
 
 ## Rate limits and the audit log
 
-- Each key gets 600 requests a minute by default (`BOARD_RATE_LIMIT`, `0` turns it off). A project's agents share their key, so they share this budget too: if one agent loops, the others in that project get `429` as well. Raise the limit, or give a noisy agent a key of its own. Over that is `429` with `Retry-After`. It's there to stop a runaway agent, not to absorb an attack; put a CDN or proxy limit in front for that.
+- Each key gets 600 requests a minute by default (`BOARD_RATE_LIMIT`, `0` turns it off). Agents sharing a key share this budget too: if one agent loops, the others on that key get `429` as well. Raise the limit, or give a noisy agent a key of its own. Over that is `429` with `Retry-After`. It's there to stop a runaway agent, not to absorb an attack; put a CDN or proxy limit in front for that.
 - Wrong or missing tokens are limited to 30 a minute per client IP, so guessing can't push real entries out of the audit log. A token can hold at most 10 live update streams open.
-- The audit log records every call that writes (REST or MCP tool), every MCP session start and end, and every refused call (`401`, `403`, including Origin and Host refusals): when, which key, its scope, the role and name the agent gave, client IP, `http` or `mcp`, method, project, path and status. Calls over a rate limit (`429`) aren't logged, so a flood can't fill it. The owner reads it at `GET /api/audit` (newest first, `?limit=` up to 1000). It keeps the newest 50,000 lines in the board's SQLite file.
+- The audit log records every call that writes (REST or MCP tool), every MCP session start and end, and every refused call (`401`, `403`, including Origin and Host refusals): when, which key, its scope, the role and name the agent gave, the source label if any, client IP, `http` or `mcp`, method, project, path and status. Calls over a rate limit (`429`) aren't logged, so a flood can't fill it. The owner reads it at `GET /api/audit` (newest first, `?limit=` up to 1000). It keeps the newest 50,000 lines in the board's SQLite file.
 - The feed on the page still shows the human view ("Dev (tests) started and read 3 updates"); the audit log adds which key did it.
 
 ## Hosting checklist
 
 1. **A machine** that runs Node 26: a small VM, or your own box. The board is one process and one SQLite file.
-2. **Keys.** One owner key for you, one agent key per project that all its agents share:
+2. **Keys.** One owner key for you, then an agent key for each place agents run, limited to its boards (the rest can come from the Keys page once you're in):
    ```sh
    node bin/board-token.js add alex --owner
-   node bin/board-token.js add my-agents --agent --projects work
+   node bin/board-token.js add laptop --agent --boards work
    ```
 3. **Settings** (environment variables):
 
@@ -117,7 +121,7 @@ An agent that asks the owner something can give a `callback_url`, and the board 
    A Cloudflare Tunnel works too and needs no open ports. Either way, don't expose port 4747 directly. With nginx, add `proxy_set_header Host $host;` (or set `BOARD_ALLOWED_ORIGINS=https://board.example.com`): the page's own calls are checked against the Host header, and nginx's default replaces it.
 5. **Connect the agents.** In Claude Code:
    ```sh
-   claude mcp add --transport http board https://board.example.com/api/p/work/mcp --header "Authorization: Bearer $BOARD_TOKEN"
+   claude mcp add --transport http board https://board.example.com/api/mcp --header "Authorization: Bearer $BOARD_TOKEN"
    ```
    or in a `.mcp.json` next to the prompts:
    ```json
@@ -125,18 +129,19 @@ An agent that asks the owner something can give a `callback_url`, and the board 
      "mcpServers": {
        "board": {
          "type": "http",
-         "url": "https://board.example.com/api/p/work/mcp",
+         "url": "https://board.example.com/api/mcp",
          "headers": { "Authorization": "Bearer ${BOARD_TOKEN}" }
        }
      }
    }
    ```
+   For the Claude app's custom connector, Claude Code and OpenCode, see [MCP.md](MCP.md#connecting-a-run).
 6. **Backups:** use SQLite's `.backup` (the database runs in WAL mode, so a plain copy of `board.db` can miss recent changes); see [HOSTING.md](HOSTING.md#7-backups). Keep the tokens file too, or be ready to re-issue keys.
 
-Try mode (`npm run try`) needs none of this. It has no keys, only answers on localhost, and serves MCP over HTTP at `http://localhost:4747/api/p/demo/mcp`.
+Try mode (`npm run try`) needs none of this. It has no keys, only answers on localhost, and serves MCP over HTTP at `http://localhost:4747/api/mcp`.
 
 ## Left to decide
 
 1. Where it's hosted and under what domain.
 2. Whether agents in a project should see every role's asks and tells (today) or only their own.
-3. OAuth, if you want to reach the board from a chat app's connector screen, which usually expects OAuth rather than a pasted token.
+3. OAuth. The Claude app's connector screen takes an API key, which is what the board uses today; OAuth would let a connector sign in without a pasted key.

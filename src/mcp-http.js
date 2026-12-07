@@ -1,7 +1,10 @@
 // The board's MCP server over Streamable HTTP, for hosting it where agents
 // connect by URL (claude mcp add --transport http ...). Same files and tools as
 // the stdio server in mcp.js; each MCP session gets its own server instance,
-// which holds that session's open run.
+// which holds that session's open runs.
+//
+// Two doors: /api/mcp reaches every board the key does, and every tool takes a
+// board; /api/p/<board>/mcp is one board, for clients set up before boards.
 //
 // What it speaks: the 2025-11-25 transport with plain JSON responses. POST one
 // JSON-RPC message; initialize returns an Mcp-Session-Id to send from then on;
@@ -14,12 +17,13 @@ import { createMcpServer, PROTOCOL_VERSIONS } from './mcp.js';
 /**
  * @param {{
  *   dispatch: (ctx: object) => Promise<{status: number, data: any}>,
+ *   boards?: (who: object) => string[],
  *   audit?: (entry: object) => void,
  *   docsDir?: string, ttlMs?: number, maxPerCaller?: number, busyMs?: number, maxBody?: number, now?: () => number
  * }} opts
  */
-export function createMcpHttp({ dispatch, audit = () => {}, docsDir, ttlMs = 30 * 60_000, maxPerCaller = 50, busyMs = 2 * 60_000, maxBody = 1_000_000, now = () => Date.now() }) {
-  /** @type {Map<string, {server: any, owner: string, project: string, last: number, caller: any, ip: string, queue: Promise<any>}>} */
+export function createMcpHttp({ dispatch, boards = () => [], audit = () => {}, docsDir, ttlMs = 30 * 60_000, maxPerCaller = 50, busyMs = 2 * 60_000, maxBody = 1_000_000, now = () => Date.now() }) {
+  /** @type {Map<string, {server: any, owner: string, project: string|null, last: number, caller: any, ip: string, labels: object, queue: Promise<any>}>} */
   const sessions = new Map();
 
   function sweep() {
@@ -39,17 +43,18 @@ export function createMcpHttp({ dispatch, audit = () => {}, docsDir, ttlMs = 30 
   // The session's tools call the board in-process, as the caller of the current
   // HTTP request, so a revoked token stops working mid-session.
   function apiFor(s) {
-    return async (method, path, body) => {
+    return async (method, path, body, board) => {
       const q = path.indexOf('?');
       const rest = q === -1 ? path : path.slice(0, q);
       const query = new URLSearchParams(q === -1 ? '' : path.slice(q + 1));
-      const r = await dispatch({ method, rest, query, project: s.project, who: s.caller, ip: s.ip, via: 'mcp', body: async () => body ?? {} });
+      const project = s.project ?? board;
+      const r = await dispatch({ method, rest, query, project, who: s.caller, ip: s.ip, labels: s.labels, via: 'mcp', body: async () => body ?? {} });
       if (r.status >= 400) throw new Error(`${r.status}: ${r.data?.error || 'error'}`);
       return r.data;
     };
   }
 
-  async function handle(req, res, { project, who, ip }) {
+  async function handle(req, res, { project = null, who, ip, labels = {} }) {
     const sid = req.headers['mcp-session-id'];
 
     if (req.method === 'DELETE') {
@@ -94,8 +99,10 @@ export function createMcpHttp({ dispatch, audit = () => {}, docsDir, ttlMs = 30 
         audit({ who: who.name, scope: who.scope, ip, via: 'mcp', method: 'POST', project, path: '/mcp initialize', status: 429 });
         return rpcError(res, 429, msg.id, -32000, `This key has ${maxPerCaller} MCP sessions in use. End one (DELETE) or try again shortly.`, { 'retry-after': '30' });
       }
-      const s = { owner: who.name, project, last: now(), caller: who, ip, queue: Promise.resolve() };
-      s.server = createMcpServer({ api: apiFor(s), docsDir });
+      const s = { owner: who.name, project, last: now(), caller: who, ip, labels, queue: Promise.resolve() };
+      s.server = project === null
+        ? createMcpServer({ api: apiFor(s), listBoards: async () => boards(s.caller), docsDir })
+        : createMcpServer({ api: apiFor(s), board: project, docsDir });
       const out = await s.server.handle(msg);
       if (out?.error) return json(res, 200, out);
       // Concurrent initializes can overshoot the cap while awaiting; check again,
@@ -116,6 +123,7 @@ export function createMcpHttp({ dispatch, audit = () => {}, docsDir, ttlMs = 30 
     s.last = now();
     s.caller = who;
     s.ip = ip;
+    s.labels = labels;
     // One message at a time per session, like stdio: the session's run state is shared.
     const turn = s.queue.then(() => s.server.handle(msg));
     s.queue = turn.catch(() => {});

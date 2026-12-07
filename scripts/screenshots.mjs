@@ -38,6 +38,7 @@ const shots = [
   ['ticket', '/memory/w/lantern/rc-4.2/LAN-212'],
   ['docs', '/docs/design/share-gate.md'],
   ['runs', '/runs'],
+  ['keys', '/keys'],
 ];
 const looks = [
   { name: 'light', colorScheme: 'light', viewport: { width: 1440, height: 900 } },

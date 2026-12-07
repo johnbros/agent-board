@@ -144,6 +144,9 @@ export class Store {
     this.addColumn('runs', 'seen_post_id', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumn('audit', 'role', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('audit', 'agent', "TEXT NOT NULL DEFAULT ''");
+    // Where a run or a call came from, as its connection says (X-Board-Source): a label, not a check.
+    this.addColumn('runs', 'source', "TEXT NOT NULL DEFAULT ''");
+    this.addColumn('audit', 'source', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('threads', 'needs_urgency', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('threads', 'callback_url', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('threads', 'callback_body', "TEXT NOT NULL DEFAULT ''");
@@ -225,10 +228,10 @@ export class Store {
   // ---- reads -------------------------------------------------------------
 
   /** Append one line to the audit log. Keeps the newest AUDIT_KEEP lines. */
-  audit({ who, scope = '', ip = '', via = 'http', method, project = null, path, status, role = '', agent = '' }) {
+  audit({ who, scope = '', ip = '', via = 'http', method, project = null, path, status, role = '', agent = '', source = '' }) {
     const r = this.db
-      .prepare('INSERT INTO audit (at, who, scope, ip, via, method, project, path, status, role, agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(this.stamp(), who || '-', scope, ip, via, method, project, String(path).slice(0, 300), status, clean(role, 40), clean(agent, 40));
+      .prepare('INSERT INTO audit (at, who, scope, ip, via, method, project, path, status, role, agent, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(this.stamp(), who || '-', scope, ip, via, method, project, String(path).slice(0, 300), status, clean(role, 40), clean(agent, 40), clean(source, 40));
     if (Number(r.lastInsertRowid) % 1000 === 0) {
       this.db.prepare('DELETE FROM audit WHERE id <= ?').run(Number(r.lastInsertRowid) - AUDIT_KEEP);
     }
@@ -312,10 +315,11 @@ export class Store {
    * marked as read by this run, which is what the human sees as a receipt.
    */
   /** @param {{agent?: string}} [opts] agent: an optional name, so several agents of one role can tell themselves apart */
-  startRun(project, role, { agent = '' } = {}) {
+  startRun(project, role, { agent = '', source = '' } = {}) {
     // A run is a session unless it says otherwise; a role is just a label.
     role = roleOf(role ?? '') || 'session';
     agent = checkName(agent, 'name');
+    source = checkName(source, 'source');
     return this.tx(project, () => {
       // Where this agent's digest picks up: its own last run, so every named
       // agent of a role gets the owner's changes; an unnamed run, or a named
@@ -332,8 +336,8 @@ export class Store {
       const id = 'r_' + randomBytes(5).toString('hex');
       const at = this.stamp();
       this.db
-        .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id, agent, seen_post_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(id, project, role, at, seen, agent, maxPostId);
+        .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id, agent, seen_post_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, project, role, at, seen, agent, maxPostId, source);
       // Board changes since this role's last run. Asks, tells and the owner's
       // posts are delivered separately, only to the roles they are for.
       const since = this.db
@@ -367,7 +371,7 @@ export class Store {
         actorKind: 'agent',
         runId: id,
         kind: 'run.started',
-        text: `${runLabel({ role, agent })} started and read ${n} update${n === 1 ? '' : 's'} from ${this.owner}`,
+        text: `${runLabel({ role, agent })} started${source ? ` (via ${source})` : ''} and read ${n} update${n === 1 ? '' : 's'} from ${this.owner}`,
         data: { read: since.map((e) => e.id) },
       });
       const kanban = this.kanban(project);
@@ -580,6 +584,7 @@ function publicRun(r) {
     id: r.id,
     role: r.role,
     agent: r.agent || '',
+    source: r.source || '',
     startedAt: r.started_at,
     finishedAt: r.finished_at,
     summary: r.summary,

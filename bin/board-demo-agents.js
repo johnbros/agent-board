@@ -16,7 +16,7 @@ if (process.argv.includes('--help')) {
 }
 const settings = envSettings();
 const interval = Number(process.env.DEMO_INTERVAL ?? 45);
-const agents = new DemoAgents({ connect: () => connectMcp(settings) });
+const agents = new DemoAgents({ connect: () => connectMcp({ ...settings, project: settings.project || 'default' }) });
 
 async function once() {
   try {

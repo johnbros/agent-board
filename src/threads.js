@@ -365,7 +365,7 @@ export const threadMethods = {
       `SELECT reads.at, runs.role, runs.agent, runs.id AS run_id FROM reads JOIN runs ON runs.id = reads.run_id
        WHERE reads.event_id = ? ORDER BY reads.at`,
     );
-    const posts = this.db.prepare('SELECT * FROM posts WHERE thread_id = ? ORDER BY id').all(t.id);
+    const posts = this.db.prepare('SELECT posts.*, runs.source AS source FROM posts LEFT JOIN runs ON runs.id = posts.run_id WHERE thread_id = ? ORDER BY posts.id').all(t.id);
     return {
       ...publicThread(t, this.threadStats(t.id)),
       callbacks: this.callbacksFor(project, t.id),
@@ -374,6 +374,7 @@ export const threadMethods = {
         kind: p.kind,
         role: p.role,
         agent: p.agent,
+        source: p.source || '',
         author: author(p, this.owner),
         text: p.text,
         needs: p.needs,
