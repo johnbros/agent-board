@@ -24,17 +24,17 @@ Each color has one job. If a new part of the page needs a color, use one of thes
 | `--sunk` | Trays: rail, columns, code | `#ebe5d8` | `#1b1913` |
 | `--text` | Ink | `#1f1c17` | `#efe9dc` |
 | `--muted` | Secondary text | `#655d50` | `#aba291` |
-| `--faint` | Hints, paths, times | `#8f8574` | `#7d7565` |
+| `--faint` | Hints, paths, times | `#7a705f` | `#7d7565` |
 | `--line` | Rules and borders | `#e0d8c7` | `#343026` |
 | `--accent` | Teal ink: links, focus, the main button | `#0b6b66` | `#5fcbbf` |
 | `--pin` | The pin: marks what needs you | `#e2502a` | `#ff6a3d` |
 | `--need` / `--need-bg` | Text and fill of an ask | `#b93d12` / `#fcebe1` | `#ff9466` / `#33190e` |
-| `--ok` / `--ok-bg` | Done, delivered, live | `#2c7a4b` / `#e2f0e4` | `#8fd3a1` / `#17291c` |
+| `--ok` / `--ok-bg` | Done, delivered, live | `#28724a` / `#e2f0e4` | `#8fd3a1` / `#17291c` |
 | `--danger` | Removing things | `#b42318` | `#ff8a7a` |
 
 - **One loud color.** Orange (`--pin`, `--need`) only ever means "this waits on you": an open ask, a blocking question, a column over its limit. Nothing decorative is orange.
 - **Roles keep their own hues.** Each agent role gets a hue from its name, at the saturation and lightness in `--sat`, `--l-solid`, `--l-soft` and `--l-ink`. They show on avatars, role tags and card tape, never as a background for long text.
-- **Contrast.** On `--panel`, ink is 16.6:1 in light and 13.9:1 in dark, `--muted` is above 6:1 in both, and `--accent` is 6.2:1 and 8.6:1. `--faint` is about 3.6:1, so it's only for short labels next to something more readable. The count badge in Needs you uses `--badge` and `--badge-ink`, 5.6:1 and 6.5:1.
+- **Contrast.** On `--panel`, ink is 16.6:1 in light and 13.9:1 in dark, `--muted` is above 6:1 in both, and `--accent` is 6.2:1 and 8.6:1. `--faint` is at least 3.6:1 on every background, so it's only for short labels next to something more readable. Text on the tinted fills (`--need` on `--need-bg`, `--ok` on `--ok-bg`) is at least 4.8:1. The count badge in Needs you uses `--badge` and `--badge-ink`, 5.6:1 and 6.5:1.
 - **Dark mode** is the same desk at night, not an inverted page: warm near-black, cream ink, and a slightly brighter pin. It follows the system setting.
 
 ## Type
@@ -49,7 +49,7 @@ Each color has one job. If a new part of the page needs a color, use one of thes
 - **The dot grid.** The middle of the page has a faint 22px dot grid, like a cutting mat or engineering paper. Cards sit on it. Docs and forms sit on paper above it.
 - **Tape.** Each Kanban card has a short strip of tape at its top left, in the color of the role that moved it last. A card no agent has touched has plain tape.
 - **Pins.** Each ask in Needs you is pinned to the side of the desk with a small orange pin. Pins are for asks only.
-- **Paper lift.** Cards cast a short, warm shadow and lift a pixel on hover. Apart from that, only the live dot pulses.
+- **Paper lift.** Cards cast a short, warm shadow and lift a pixel on hover. Apart from that, only the live dots pulse (in the rail and on working runs). With reduced motion set in the system, nothing moves.
 
 ## Voice
 

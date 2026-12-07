@@ -15,7 +15,7 @@
   --sunk: #ebe5d8;
   --text: #1f1c17;
   --muted: #655d50;
-  --faint: #8f8574;
+  --faint: #7a705f;
   --line: #e0d8c7;
   --dot: rgb(31 28 23 / 11%);
   /* Teal ink for links, focus and the main button. */
@@ -28,7 +28,7 @@
   --need: #b93d12;
   --need-bg: #fcebe1;
   --need-line: #f1c2a8;
-  --ok: #2c7a4b;
+  --ok: #28724a;
   --ok-bg: #e2f0e4;
   --danger: #b42318;
   --owner: #2c2924;
@@ -153,11 +153,10 @@ button.quiet:hover { color: var(--text); }
   overflow: auto;
 }
 .brand { display: flex; align-items: center; gap: 9px; padding: 0 8px; color: var(--text); }
-.brand:hover { text-decoration: none; }
 /* The mark: a board with three columns of cards, one of them pinned. */
 .logo { width: 24px; height: 24px; flex: none; }
 .logo .frame { fill: var(--text); }
-.logo .card { fill: var(--bg); }
+.logo .logo-card { fill: var(--bg); }
 .logo .pin { fill: var(--pin); }
 .brand-name { font: 600 19px/1 var(--display); font-variation-settings: 'SOFT' 100; letter-spacing: -0.02em; display: inline-flex; align-items: center; }
 .brand-name .pin-dot { width: 6px; height: 6px; margin: 2px 3px 0; border-radius: 50%; background: var(--pin); }
@@ -671,3 +670,9 @@ code.secret { display: block; font-size: 13px; padding: 8px 10px; background: va
 .new-key-form legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
 .new-key-form label.tick { display: flex; gap: 6px; align-items: center; color: var(--text); }
 .new-key-form button[type=submit] { justify-self: start; }
+
+/* Less motion when the system asks for it. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .kcard:hover { transform: none; }
+}
