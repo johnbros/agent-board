@@ -4,6 +4,7 @@ import { mergeOrder, moveTo } from './order.js';
 
 export const OPEN = ['planned', 'doing'];
 export const STATUSES = ['planned', 'doing', 'done', 'dropped'];
+export const PLAN_SOFT_LIMIT = 15;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS items (
@@ -49,7 +50,29 @@ CREATE TABLE IF NOT EXISTS reads (
   at TEXT NOT NULL,
   PRIMARY KEY (event_id, run_id)
 );
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  project TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  event_id INTEGER,
+  created_at TEXT NOT NULL,
+  answer TEXT NOT NULL DEFAULT '',
+  answered_by TEXT,
+  answered_at TEXT,
+  closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS acks (
+  message_id INTEGER NOT NULL,
+  run_id TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  at TEXT NOT NULL,
+  PRIMARY KEY (message_id, run_id)
+);
 CREATE INDEX IF NOT EXISTS events_project ON events(project, id);
+CREATE INDEX IF NOT EXISTS messages_project ON messages(project, status);
 CREATE INDEX IF NOT EXISTS runs_project_role ON runs(project, role, started_at);
 `;
 
@@ -60,7 +83,9 @@ export class BoardError extends Error {
   }
 }
 
-const label = (role) => (role ? role[0].toUpperCase() + role.slice(1) : 'Agent');
+// "planning" -> "Planning"; short roles like "qa" -> "QA".
+export const label = (role) =>
+  !role ? 'Agent' : role.length <= 2 ? role.toUpperCase() : role[0].toUpperCase() + role.slice(1);
 const clean = (s, max = 500) => String(s ?? '').trim().slice(0, max);
 
 export class Store {
@@ -192,10 +217,19 @@ export class Store {
          ORDER BY r.started_at DESC`,
       )
       .all(project);
+    const roles = this.db
+      .prepare(
+        `SELECT role FROM runs WHERE project = ? UNION SELECT role FROM items WHERE project = ? AND role != ''
+         ORDER BY role`,
+      )
+      .all(project, project)
+      .map((r) => r.role);
     return {
       project,
       owner: this.owner,
       plan: this.plan(project),
+      roles,
+      messages: this.messages(project),
       runs: runs.map(publicRun),
       events: events.map((e) => ({
         id: e.id,
@@ -234,15 +268,31 @@ export class Store {
       this.db
         .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id) VALUES (?, ?, ?, ?, ?)')
         .run(id, project, role, at, seen);
+      // Plan changes since this role's last run. Asks and tells are delivered
+      // separately, only to the roles they are for.
       const since = this.db
         .prepare(
           `SELECT * FROM events WHERE project = ? AND actor_kind = 'human' AND id > ? AND id <= ?
+             AND kind NOT IN ('ask.created', 'tell.created')
            ORDER BY id`,
         )
         .all(project, prevSeen, seen);
       const mark = this.db.prepare('INSERT OR IGNORE INTO reads (event_id, run_id, at) VALUES (?, ?, ?)');
       for (const e of since) mark.run(e.id, id, at);
-      const n = since.length;
+      // Open asks and tells for this role are in every digest until handled.
+      const open = this.openMessagesFor(project, role);
+      const seenBefore = this.db.prepare(
+        `SELECT 1 FROM reads JOIN runs ON runs.id = reads.run_id WHERE reads.event_id = ? AND runs.role = ? LIMIT 1`,
+      );
+      let fresh = 0;
+      for (const m of open) {
+        if (!m.event_id) continue;
+        if (!seenBefore.get(m.event_id, role)) fresh++;
+        mark.run(m.event_id, id, at);
+      }
+      const asks = open.filter((m) => m.kind === 'ask').map(publicMessageBrief);
+      const tells = open.filter((m) => m.kind === 'tell').map(publicMessageBrief);
+      const n = since.length + fresh;
       this.addEvent(project, {
         actor: role,
         actorKind: 'agent',
@@ -258,8 +308,10 @@ export class Store {
         run,
         since: prev ? prev.started_at : null,
         changes,
+        asks,
+        tells,
         plan,
-        digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, plan }),
+        digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, plan, asks, tells }),
       };
     });
   }
@@ -366,6 +418,9 @@ export class Store {
       const final = mergeOrder(pinned, others);
       this.reindex(final);
 
+      if (final.length > PLAN_SOFT_LIMIT) {
+        notes.push(`The board now holds ${final.length} open items. It works best with the next 10-15; leave the rest in your backlog.`);
+      }
       // Notes use where pinned items actually ended up.
       for (const it of keptPinned) {
         notes.push(`Kept "${it.title}" at #${final.indexOf(it.id) + 1}: ${this.owner} placed it there.`);
@@ -426,7 +481,157 @@ export class Store {
     });
   }
 
+  openMessagesFor(project, role) {
+    return this.db
+      .prepare(
+        `SELECT * FROM messages WHERE project = ? AND status = 'open' AND (role = '' OR role = ?)
+         ORDER BY id`,
+      )
+      .all(project, role);
+  }
+
+  message(project, id) {
+    const m = this.db.prepare('SELECT * FROM messages WHERE project = ? AND id = ?').get(project, Number(id));
+    if (!m) throw new BoardError(404, `No ask or tell ${id}`);
+    return m;
+  }
+
+  /** Recent asks and tells with their receipts, newest first. */
+  messages(project, { limit = 50 } = {}) {
+    // Open ones always show; closed ones fill up to the limit.
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages WHERE project = ? AND (status = 'open' OR id IN (
+           SELECT id FROM messages WHERE project = ? ORDER BY id DESC LIMIT ?))
+         ORDER BY id DESC`,
+      )
+      .all(project, project, limit);
+    return rows.map((m) => this.publicMessage(m));
+  }
+
+  messageById(project, id) {
+    return this.publicMessage(this.message(project, id));
+  }
+
+  publicMessage(m) {
+    const reads = this.db.prepare(
+      `SELECT reads.at, runs.role, runs.id AS run_id FROM reads JOIN runs ON runs.id = reads.run_id
+       WHERE reads.event_id = ? ORDER BY reads.at`,
+    );
+    const acks = this.db.prepare(
+      `SELECT acks.at, acks.note, runs.role, runs.id AS run_id FROM acks JOIN runs ON runs.id = acks.run_id
+       WHERE acks.message_id = ? ORDER BY acks.at`,
+    );
+    const runRole = this.db.prepare('SELECT role FROM runs WHERE id = ?');
+    return {
+      ...publicMessageBrief(m),
+      status: m.status,
+      createdAt: m.created_at,
+      answer: m.answer,
+      answeredAt: m.answered_at,
+      answeredBy: m.answered_by ? runRole.get(m.answered_by)?.role ?? m.answered_by : null,
+      readBy: m.event_id ? reads.all(m.event_id).map((r) => ({ role: r.role, at: r.at, runId: r.run_id })) : [],
+      acks: acks.all(m.id).map((a) => ({ role: a.role, at: a.at, note: a.note, runId: a.run_id })),
+    };
+  }
+
+  /** An agent answers an open ask. */
+  answer(project, id, { runId, role, text }) {
+    text = clean(text, 4000);
+    if (!text) throw new BoardError(400, 'answer text is required');
+    return this.tx(project, () => {
+      const m = this.message(project, id);
+      if (m.kind !== 'ask') throw new BoardError(400, `${id} is a tell; use ack`);
+      if (m.status !== 'open') throw new BoardError(409, `Ask ${id} is already ${m.status}`);
+      const run = runId ? this.openRun(project, runId) : null;
+      const actor = run ? run.role : clean(role, 40).toLowerCase() || 'agent';
+      if (m.role && actor !== m.role) throw new BoardError(403, `Ask ${id} is for ${m.role}, not ${actor}`);
+      const at = this.stamp();
+      this.db
+        .prepare(`UPDATE messages SET status = 'answered', answer = ?, answered_by = ?, answered_at = ? WHERE id = ?`)
+        .run(text, run?.id ?? actor, at, m.id);
+      this.addEvent(project, {
+        actor,
+        actorKind: 'agent',
+        runId: run?.id,
+        kind: 'ask.answered',
+        text: `${label(actor)} answered "${short(m.text)}": ${short(text, 160)}`,
+        data: { messageId: m.id },
+      });
+      return this.messageById(project, m.id);
+    });
+  }
+
+  /** An agent acknowledges a tell; `handled` takes it out of future digests. */
+  ack(project, id, { runId, role, note, handled = false }) {
+    return this.tx(project, () => {
+      const m = this.message(project, id);
+      if (m.kind !== 'tell') throw new BoardError(400, `${id} is an ask; use answer`);
+      if (m.status !== 'open') throw new BoardError(409, `Tell ${id} is already ${m.status}`);
+      if (!runId) throw new BoardError(400, 'ack needs a run');
+      const run = this.openRun(project, runId);
+      if (m.role && run.role !== m.role) throw new BoardError(403, `Tell ${id} is for ${m.role}, not ${run.role}`);
+      const at = this.stamp();
+      note = clean(note, 1000);
+      this.db
+        .prepare('INSERT OR REPLACE INTO acks (message_id, run_id, note, at) VALUES (?, ?, ?, ?)')
+        .run(m.id, run.id, note, at);
+      if (handled) this.db.prepare(`UPDATE messages SET status = 'handled', closed_at = ? WHERE id = ?`).run(at, m.id);
+      this.addEvent(project, {
+        actor: run.role,
+        actorKind: 'agent',
+        runId: run.id,
+        kind: handled ? 'tell.handled' : 'tell.acked',
+        text:
+          `${label(run.role)} ${handled ? 'handled' : 'acknowledged'} "${short(m.text)}"` + (note ? `: ${short(note, 160)}` : ''),
+        data: { messageId: m.id },
+      });
+      return this.messageById(project, m.id);
+    });
+  }
+
   // ---- human side --------------------------------------------------------
+
+  /** The owner asks a role a question, or tells runs a fact. role '' = every role. */
+  humanMessage(project, kind, { text, role = '' }) {
+    if (kind !== 'ask' && kind !== 'tell') throw new BoardError(400, 'kind must be ask or tell');
+    text = clean(text, 2000);
+    role = clean(role, 40).toLowerCase();
+    if (!text) throw new BoardError(400, 'text is required');
+    return this.tx(project, () => {
+      const at = this.stamp();
+      const r = this.db
+        .prepare('INSERT INTO messages (project, kind, text, role, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(project, kind, text, role, at);
+      const id = Number(r.lastInsertRowid);
+      const who = role ? label(role) : 'every role';
+      const eventId = this.addEvent(project, {
+        actor: this.owner,
+        actorKind: 'human',
+        kind: `${kind}.created`,
+        text: kind === 'ask' ? `${this.owner} asked ${who}: "${short(text)}"` : `${this.owner} told ${who}: "${short(text)}"`,
+        data: { messageId: id },
+      });
+      this.db.prepare('UPDATE messages SET event_id = ? WHERE id = ?').run(eventId, id);
+      return this.messageById(project, id);
+    });
+  }
+
+  humanCloseMessage(project, id) {
+    return this.tx(project, () => {
+      const m = this.message(project, id);
+      if (m.status === 'closed') return this.messageById(project, m.id);
+      this.db.prepare(`UPDATE messages SET status = 'closed', closed_at = ? WHERE id = ?`).run(this.stamp(), m.id);
+      this.addEvent(project, {
+        actor: this.owner,
+        actorKind: 'human',
+        kind: `${m.kind}.closed`,
+        text: `${this.owner} closed "${short(m.text)}"`,
+        data: { messageId: m.id },
+      });
+      return this.messageById(project, m.id);
+    });
+  }
 
   humanMove(project, itemId, to) {
     to = Number(to);
@@ -513,6 +718,15 @@ function publicItem(it) {
   };
 }
 
+function short(s, n = 80) {
+  s = String(s ?? '');
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+function publicMessageBrief(m) {
+  return { id: m.id, kind: m.kind, text: m.text, role: m.role };
+}
+
 function publicRun(r) {
   return {
     id: r.id,
@@ -524,13 +738,27 @@ function publicRun(r) {
 }
 
 /** Markdown digest an agent reads at the start of its run. */
-export function digestText({ owner, role, run, since, changes, plan }) {
+export function digestText({ owner, role, run, since, changes, plan, asks = [], tells = [] }) {
   const lines = [`# Board digest for ${role} (run ${run.id})`, ''];
+  if (asks.length) {
+    lines.push(`## Questions from ${owner} for you`);
+    lines.push(`Answer each with: board answer <id> "your answer". The first role to answer closes it.`);
+    for (const a of asks) lines.push(`- [${a.id}] (${a.role ? `to ${a.role}` : 'to any role'}) ${a.text}`);
+    lines.push('');
+  }
+  if (tells.length) {
+    lines.push(`## Notes from ${owner}`);
+    lines.push(
+      `These stay in every digest until handled. Acknowledge with: board ack <id> --note "what you did". Add --handled once it no longer needs repeating; that takes it out of every role's digest.`,
+    );
+    for (const t of tells) lines.push(`- [${t.id}] (${t.role ? `for ${t.role}` : 'for every role'}) ${t.text}`);
+    lines.push('');
+  }
   if (changes.length) {
     lines.push(`## ${owner}'s changes since ${since ? `your last run (${since})` : 'the start'}`);
     for (const c of changes) lines.push(`- ${c.text}`);
   } else {
-    lines.push(`No changes from ${owner} since ${since ? `your last run (${since})` : 'the start'}.`);
+    lines.push(`No plan changes from ${owner} since ${since ? `your last run (${since})` : 'the start'}.`);
   }
   lines.push('', '## Current plan (top first)');
   if (!plan.length) lines.push('(empty)');

@@ -1,6 +1,6 @@
 # agent-board design
 
-Status: draft, December 7, 2026. Phase 1 (See and Reorder) has a working prototype in this repo.
+Status: draft, December 7, 2026. See, Reorder, Ask and Tell work in this repo, with a try mode that simulates agent runs (`npm run try`).
 
 ## The problem
 
@@ -21,12 +21,12 @@ It's open source and self-hosted: one process, one SQLite file, on a box you own
 
 | Verb | What it means | Phase |
 | --- | --- | --- |
-| **See** | One ranked list of what the agents plan to do next, plus a live feed of runs starting, posting plans, picking up work and finishing. | 1, built |
-| **Reorder** | Drag an item. It's pinned where you put it, and the next run works around it. You can also add an item straight onto the list. | 1, built |
-| **Ask** | Put a question to a role ("planning, why is the theme pass below the gate?"). The answer comes back on the board, next to the question. | 4 |
-| **Tell** | Drop a fact or feedback ("the server has 16 GB, not 32"). Every run it concerns gets it in its start-of-run digest until a run says it's handled. | 4 |
+| **See** | One ranked list of what the agents plan to do next, plus a live feed of runs starting, posting plans, picking up work and finishing. | built |
+| **Reorder** | Drag an item. It's pinned where you put it, and the next run works around it. You can also add an item straight onto the list. | built |
+| **Ask** | Put a question to a role, or to any role ("planning, why is the theme pass below the gate?"). It's in that role's digest until a run answers it; the answer shows on the board under the question. | built |
+| **Tell** | Drop a fact or feedback ("the server has 16 GB, not 32"). Every run it concerns gets it in its digest and acknowledges it, until a run marks it handled or you close it. | built |
 
-Every one of these gets a **receipt** the owner can see: "Read by Planning at 7:01 AM". That's the part that makes it feel like being involved rather than shouting into a queue. In the prototype, a receipt is written when a run starts and reads the digest that contains your change. A role's first run reads, and so gets a receipt on, every earlier change of yours.
+Every one of these gets a **receipt** the owner can see: "Read by Planning at 7:01 AM". That's the part that makes it feel like being involved rather than shouting into a queue. A receipt is written when a run starts and reads the digest that contains your change. Asks also show who answered and when; tells show each run's acknowledgement and note. A role's first run reads, and so gets a receipt on, every earlier change of yours.
 
 ## How the pieces fit
 
@@ -71,7 +71,10 @@ SQLite, four tables. `project` scopes everything, so one server can hold Cards a
 - **events**: the feed. Who did it (owner or a role), which run, what kind (`plan.updated`, `item.moved`, `item.status`, `run.started`, ...), a human-readable line and JSON details.
 - **reads**: which run read which owner event, and when. These are the receipts.
 
-Phase 4 adds **asks** (question, target role, answer, answered by which run) and **tells** (text, which roles it concerns, which runs read it, who marked it handled). Both reuse events and reads for the feed and receipts.
+- **messages**: the owner's asks and tells: kind, text, target role (empty for every role), status (`open`, `answered`, `handled`, `closed`), and for asks the answer and which run gave it.
+- **acks**: one row per run that acknowledged a tell, with its note.
+
+Asks and tells are delivered only to the roles they're for, so they don't show up as plan changes in other roles' digests.
 
 ## How agents talk to it
 
@@ -86,13 +89,20 @@ API, all JSON, under `/api/p/<project>`:
 | `POST /runs {role}` | agent | Start a run, get the digest |
 | `PUT /plan {run, items}` | agent | Post the ranked plan |
 | `POST /items/by-key/<key>/status {status, run, note}` | agent | Mark progress |
+| `POST /asks/<id>/answer {run, text}` | agent | Answer a question |
+| `POST /tells/<id>/ack {run, note, handled}` | agent | Acknowledge a note |
 | `POST /runs/<id>/finish {summary}` | agent | Finish with a receipt |
 | `GET /state`, `GET /stream` | page | Everything the page shows; live change pings |
 | `POST /items/<id>/move {to}`, `POST /items/<id>/unpin`, `POST /items {title, to}` | owner | Reorder, unpin, add |
+| `POST /asks {text, role}`, `POST /tells {text, role}`, `POST /messages/<id>/close` | owner | Ask, tell, close |
 
 ## The owner's page
 
-One page, no build step: the plan on the left, runs and the feed on the right, stacked on a phone. Drag to reorder on a computer; ↑ and Top buttons on a touch screen. The feed shows each of your actions with its receipt, or "Not read by a run yet". It updates live over server-sent events.
+One page, no build step: the plan on the left; "Talk to the agents" (ask or tell, pick a role), runs and the feed on the right, stacked on a phone. Drag to reorder on a computer; ↑ and Top buttons on a touch screen. The feed shows each of your actions with its receipt, or "Not read by a run yet". It updates live over server-sent events.
+
+## Try mode
+
+`npm run try` starts an in-memory board with a Cards-shaped sample plan and pretend runs (`src/simulate.js`) every 45 seconds, plus buttons to start one now. A pretend run does what a real one would, through the same store calls: reads the digest, answers asks with a canned reply, acknowledges tells (and marks handled the ones aimed only at its role), and then Planning re-ranks a pair of its own items and adds one, Dev finishes or picks up the top dev item, and QA counts finished items. Every summary ends "(simulated)".
 
 ## Stack and why
 
@@ -118,12 +128,14 @@ Put HTTPS in front (Caddy or nginx, or a Cloudflare Tunnel) and keep the token o
 
 ## Cards integration sketch
 
-Nothing in the Cards repo changes yet. This is how phase 2 would look.
+Nothing in the Cards repo changes yet. This is how phase 3 would look.
 
 **Planning run** (`org/prompts/planning.md` gains a short section):
 
 ```sh
-board start planning > digest.md   # read this first: John's moves and adds since your last run
+board start planning > digest.md   # read this first: John's questions, notes, moves and adds
+# answer each question:   board answer <id> "..."
+# act on each note:       board ack <id> --note "what you did" [--handled]
 # ... the usual three-perspective planning ...
 # write plan.json: the next 10-15 items, top first, key = "cards#<issue>" with the issue link
 board plan plan.json               # read the notes it prints: pinned items you ranked differently
@@ -136,23 +148,25 @@ Owner-added items have keys like `owner-1a2b3c4d`. Planning keeps them in its pl
 
 **Language runs**: same as dev with role `language`. **QA and retro**: `board start` and `board finish` only, so their runs show in the feed with a summary.
 
-**During the switch:** GitHub issues stay the source of truth for code work. The board's ranked list replaces the `next` label. The `from-john` label keeps working until Ask and Tell ship.
+**Every role** answers the questions and acknowledges the notes in its digest the same way.
+
+**During the switch:** GitHub issues stay the source of truth for code work. The board's ranked list replaces the `next` label, and Ask and Tell replace the `from-john` label.
 
 ## Roadmap
 
-1. **See and Reorder** (built here): ranked plan, live feed, drag to reorder with pins, add an item, run start and finish, receipts on reads.
-2. **Cards planning on the board:** host it, add the planning and dev sections above to the Cards prompts, retire the `next` label.
-3. **Better receipts:** each run's finish says what it did about your changes ("moved 2 items, started on your memory item"), not only that it read them. A run that never finishes gets flagged.
-4. **Ask and Tell:** questions routed to a role with answers on the board; facts that go into every relevant digest until handled. Replaces `from-john`.
-5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. An MCP server, per-run tokens and a phone-friendly view of the feed come in around here.
+1. **See and Reorder** (built): ranked plan, live feed, drag to reorder with pins, add an item, run start and finish, receipts on reads.
+2. **Ask and Tell** (built): questions routed to a role with answers on the board; notes that stay in every relevant digest until handled; try mode with simulated runs.
+3. **Cards on the board:** host it where the runs can reach it, add the board steps above to the Cards prompts, retire the `next` and `from-john` labels.
+4. **Better receipts:** each run's finish says what it did about your changes ("moved 2 items, started on your memory item"), not only that it read them. A run that never finishes gets flagged. Agents can ask you questions too.
+5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. An MCP server and per-run tokens come in around here.
 
 ## Open questions
 
-The first three are the ones that block phase 2.
+The first three are the ones that block hooking up Cards.
 
 1. **Where do the Cards runs execute?** If they're Claude Code cloud runs, the board needs a public HTTPS address (say on johnbros.dev) that the cloud environment's network allows. If they run on John's machine, a LAN or Tailscale address is enough.
 2. **How long should a pin last?** Today it lasts until you unpin. The other option: a pin holds for the next planning run, then the agents may re-rank it. Permanent is more predictable; one-run is less upkeep.
-3. **How long is the list?** Proposed: the next 10-15 items, with GitHub holding the full backlog. A full backlog on the board makes reordering harder to use.
-4. One token for everything, or separate owner and agent tokens so an agent can't make "owner" moves? Separate tokens are cheap and arrive with phase 2 hosting.
+3. **How long is the list?** Proposed and built as a soft limit: the next 10-15 items, with GitHub holding the full backlog. Past 15 the agent gets a note and the page shows a warning.
+4. One token for everything, or separate owner and agent tokens so an agent can't make "owner" moves? Separate tokens are cheap and arrive with phase 3 hosting.
 5. License. John wants it open source; MIT or Apache-2.0 are the usual picks. Not added yet.
-6. Prior art check: Vercel Board, Beads with MCP Agent Mail, and Claude Code agent teams cover agent-to-agent coordination. None found so far centers a human steering async scheduled runs on a self-hosted box. Worth one more look before phase 4.
+6. Prior art check: Vercel Board, Beads with MCP Agent Mail, and Claude Code agent teams cover agent-to-agent coordination. None found so far centers a human steering async scheduled runs on a self-hosted box. Worth one more look before going public.

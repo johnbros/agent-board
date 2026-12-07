@@ -16,7 +16,7 @@
     <section class="plan">
       <div class="section-head">
         <h2>Plan</h2>
-        <p class="hint">Drag to reorder, or use ↑ and Top. An item you move is pinned: agents keep it where you put it. The next run reads your change and you'll see the receipt in the feed.</p>
+        <p class="hint">The next 10 to 15 things the agents plan to do, top first. Drag to reorder, or use ↑ and Top. An item you move is pinned: agents keep it where you put it until you unpin it. The feed shows when a run reads your change.</p>
       </div>
       <form id="add">
         <input id="add-title" placeholder="Add something for the agents to do" autocomplete="off" maxlength="300">
@@ -26,7 +26,27 @@
     </section>
     <aside>
       <section>
+        <h2>Talk to the agents</h2>
+        <form id="talk">
+          <div class="seg" role="radiogroup" aria-label="Ask or tell">
+            <label><input type="radio" name="kind" value="ask" checked> Ask a question</label>
+            <label><input type="radio" name="kind" value="tell"> Tell them something</label>
+          </div>
+          <textarea id="talk-text" rows="2" maxlength="2000" placeholder="Why is the theme pass so low?"></textarea>
+          <div class="row">
+            <select id="talk-role" aria-label="Which role"></select>
+            <button type="submit">Send</button>
+          </div>
+          <p class="hint" id="talk-hint">The next run of that role answers it on the board.</p>
+        </form>
+        <ul id="messages"></ul>
+      </section>
+      <section>
         <h2>Runs</h2>
+        <div id="sim" hidden>
+          <p class="hint">Simulated agents (try mode). Start a run now instead of waiting:</p>
+          <div class="row" id="sim-buttons"></div>
+        </div>
         <ul id="runs"></ul>
       </section>
       <section>

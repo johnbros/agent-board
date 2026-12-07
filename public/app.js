@@ -33,7 +33,7 @@ function when(iso) {
     ? time
     : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
-const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+const cap = (s) => (!s ? s : s.length <= 2 ? s.toUpperCase() : s[0].toUpperCase() + s.slice(1));
 
 async function loadProjects() {
   const { projects } = await api('GET', '/api/projects');
@@ -47,7 +47,46 @@ async function refresh() {
   render();
 }
 
+function renderMessages() {
+  const roles = state.roles || [];
+  const sel = $('#talk-role');
+  const current = sel.value;
+  sel.innerHTML =
+    '<option value="">Every role</option>' +
+    roles.map((r) => `<option value="${esc(r)}" ${r === current ? 'selected' : ''}>${esc(cap(r))}</option>`).join('');
+
+  $('#messages').innerHTML = state.messages
+    .map((m) => {
+      const to = m.role ? cap(m.role) : 'every role';
+      const kind = m.kind === 'ask' ? `Question to ${esc(to)}` : `Note for ${esc(to)}`;
+      const status =
+        m.status === 'open' ? (m.kind === 'ask' ? 'waiting for an answer' : 'in every digest') : m.status;
+      const seen = m.readBy.length
+        ? `<div class="receipt">Seen by ${m.readBy.map((r) => `${esc(cap(r.role))} at ${when(r.at)}`).join(', ')}</div>`
+        : '<div class="receipt waiting">Not seen by a run yet</div>';
+      const answer = m.answer
+        ? `<div class="answer"><div class="who">${esc(cap(m.answeredBy || 'agent'))} answered at ${when(m.answeredAt)}</div>${esc(m.answer)}</div>`
+        : '';
+      const acks = m.acks
+        .map((a) => `<div class="answer"><div class="who">${esc(cap(a.role))} at ${when(a.at)}</div>${esc(a.note || 'Acknowledged')}</div>`)
+        .join('');
+      const close = m.status === 'open' ? `<button data-close="${m.id}">Close</button>` : '';
+      return `<li class="${esc(m.status)}">
+        <div class="head"><span>${kind} · ${when(m.createdAt)} · ${esc(status)}</span>${close}</div>
+        <div class="text">${esc(m.text)}</div>${seen}${answer}${acks}</li>`;
+    })
+    .join('');
+
+  $('#sim').hidden = !state.simulated;
+  if (state.simulated && !$('#sim-buttons').childElementCount) {
+    $('#sim-buttons').innerHTML = ['planning', 'dev', 'qa']
+      .map((r) => `<button data-sim="${r}">Run ${cap(r)}</button>`)
+      .join('');
+  }
+}
+
 function render() {
+  renderMessages();
   const plan = $('#plan');
   plan.innerHTML = state.plan.length
     ? state.plan
@@ -73,12 +112,18 @@ function render() {
         )
         .join('')
     : '<li class="empty">No plan yet. A planning run posts one with <code>board plan</code>.</li>';
+  if (state.plan.length > 15) {
+    plan.insertAdjacentHTML(
+      'afterbegin',
+      `<li class="empty warn">${state.plan.length} items. The board works best with the next 10 to 15.</li>`,
+    );
+  }
 
   $('#runs').innerHTML = state.runs.length
     ? state.runs
         .map(
           (r) => `<li>
-        <span class="role">${esc(r.role)}</span>
+        <span class="role">${esc(cap(r.role))}</span>
         ${r.finishedAt ? `<span class="when">finished ${when(r.finishedAt)}</span>` : `<span class="running">running since ${when(r.startedAt)}</span>`}
         ${r.summary ? `<div>${esc(r.summary)}</div>` : ''}
       </li>`,
@@ -153,6 +198,49 @@ $('#plan').addEventListener('drop', (ev) => {
   const id = dragId;
   dragId = null;
   if (id !== Number(li.dataset.id)) move(id, target);
+});
+
+$('#talk').addEventListener('change', (ev) => {
+  if (ev.target.name !== 'kind') return;
+  const ask = ev.target.value === 'ask';
+  $('#talk-text').placeholder = ask ? 'Why is the theme pass so low?' : 'The server has 16 GB of RAM, not 32.';
+  $('#talk-hint').textContent = ask
+    ? 'The next run of that role answers it on the board.'
+    : 'It goes into every digest for that role until a run marks it handled or you close it.';
+});
+
+$('#talk').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const text = $('#talk-text').value.trim();
+  if (!text) return;
+  const kind = document.querySelector('#talk input[name=kind]:checked').value;
+  try {
+    await api('POST', p(kind === 'ask' ? '/asks' : '/tells'), { text, role: $('#talk-role').value });
+    $('#talk-text').value = '';
+  } catch (err) {
+    alert(err.message);
+  }
+  await refresh();
+});
+
+$('#messages').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-close]');
+  if (!btn) return;
+  await api('POST', p(`/messages/${btn.dataset.close}/close`));
+  await refresh();
+});
+
+$('#sim-buttons').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-sim]');
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    await api('POST', p('/simulate'), { role: btn.dataset.sim });
+  } catch (err) {
+    alert(err.message);
+  }
+  btn.disabled = false;
+  await refresh();
 });
 
 $('#add').addEventListener('submit', async (ev) => {
