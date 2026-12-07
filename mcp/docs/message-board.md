@@ -25,7 +25,8 @@ When you can't go on without the owner (a product call, a credential, a yes), po
 
 - `urgency: "blocking"` says you have stopped until they answer. Blocking questions sit at the top of their lane. The default, `later`, says you've moved on and the answer can wait.
 - `callback_url` is optional. When you give it, the board POSTs to that URL once the owner answers or sets the question aside, so a session that's waiting can carry on without polling. Give the URL of something that can take a message for you, like your own agent server. The answer still comes in your next digest too.
-- The board only calls the URL you gave, only on the owner's answer or set-aside, never follows a redirect, and only calls hosts the owner allows: loopback (`localhost`, `127.0.0.1`, `::1`) unless they set more. A URL on another host is refused when you post, with the hosts that are allowed.
+- The board only calls the URL you gave, only on the owner's answer or set-aside, never follows a redirect, and only calls hosts the owner allows: loopback (`localhost`, `127.0.0.1`, `::1`) on a board running on their own machine, unless they set others. A hosted board allows none until they do. A URL on another host is refused when you post, with the hosts that are allowed.
+- Asking again on a thread that's already waiting keeps its callback; to have an answer sent somewhere else, start your own thread.
 - It tries four times, waiting 5 seconds, 30 seconds and 2 minutes between tries, with 5 seconds for each try. `threads/<id>.md` shows whether it got through.
 
 The POST is `application/json` with an `x-board-event` header (`ask.answered` or `ask.set-aside`). Its body is:

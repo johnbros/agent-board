@@ -15,8 +15,12 @@ const P = 'work';
 const LOOP = ['localhost', '127.0.0.1', '::1'];
 
 test('callback hosts: loopback by default, nothing for a board others can reach, or the owner list', () => {
-  assert.deepEqual(callbackHosts(undefined, '127.0.0.1'), LOOP);
-  assert.deepEqual(callbackHosts(undefined, '0.0.0.0'), []);
+  assert.deepEqual(callbackHosts(undefined, { host: '127.0.0.1' }), LOOP);
+  assert.deepEqual(callbackHosts(undefined, { host: '0.0.0.0' }), []);
+  // Behind a proxy, or with keys set up, the board is meant to be reached from elsewhere.
+  assert.deepEqual(callbackHosts(undefined, { host: '127.0.0.1', tokensFile: 'tokens.json' }), []);
+  assert.deepEqual(callbackHosts(undefined, { host: '127.0.0.1', trustProxy: true }), []);
+  assert.deepEqual(callbackHosts('localhost', { host: '0.0.0.0', tokensFile: 'x' }), ['localhost']);
   assert.deepEqual(callbackHosts('none'), []);
   assert.deepEqual(callbackHosts('agents.internal, *.example.com,[::1]'), ['agents.internal', '*.example.com', '::1']);
   assert.equal(checkCallbackUrl('http://127.0.0.1:4096/session/a/prompt', LOOP), 'http://127.0.0.1:4096/session/a/prompt');
@@ -41,15 +45,22 @@ test('body templates: known placeholders, JSON once filled, values escaped', () 
 });
 
 test('asks: urgency and a callback, queued only on the owner answering or setting aside', async () => {
-  const s = new Store(':memory:', { owner: 'John' });
+  const s = new Store(':memory:', { owner: 'John', callbackHosts: LOOP });
   const run = s.startRun(P, 'qa').run.id;
   assert.throws(() => s.post(P, { runId: run, channel: 'qa', title: 'x', text: 'x', callbackUrl: 'http://127.0.0.1/x' }), /only go with needs_you/);
+  const bare = new Store(':memory:'); // a Store sends no callbacks unless told which hosts
+  assert.throws(() => bare.post(P, { runId: bare.startRun(P).run.id, channel: 'x', title: 'x', text: 'x', needsYou: 'q', callbackUrl: 'http://127.0.0.1/x' }), /doesn't send callbacks/);
   assert.throws(() => s.post(P, { runId: run, channel: 'qa', title: 'x', text: 'x', needsYou: 'q', urgency: 'soon' }), /blocking or later/);
   const t = s.post(P, {
     runId: run, channel: 'qa', title: 'Copies', text: 'Asking.', needsYou: 'Who sees a copy?', urgency: 'blocking',
     callbackUrl: 'http://127.0.0.1:9/inbox', callbackBody: '{"text": "{{message}}", "answer": "{{answer}}"}',
   });
   assert.deepEqual([t.needs.urgency, t.needs.callback], ['blocking', '127.0.0.1:9']);
+  // Asking again keeps the callback, and can't send it elsewhere.
+  const run2 = s.startRun(P, 'qa', { agent: 'two' }).run.id;
+  assert.equal(s.post(P, { runId: run2, thread: t.id, text: 'Also this.', needsYou: 'Who sees a copy, and can they edit?' }).needs.callback, '127.0.0.1:9');
+  assert.throws(() => s.post(P, { runId: run2, thread: t.id, text: 'x', needsYou: 'q', callbackUrl: 'http://127.0.0.1:10/mine' }), /waiting with its answer going to 127\.0\.0\.1:9/);
+  s.post(P, { runId: run, thread: t.id, text: 'Back to the first question.', needsYou: 'Who sees a copy?', urgency: 'blocking' });
   const later = s.post(P, { runId: run, channel: 'qa', title: 'Later', text: 'x', needsYou: 'No rush' });
   assert.deepEqual(s.needs(P).map((x) => x.id), [t.id, later.id], 'blocking first');
   // An agent's reply sends nothing; the owner's answer queues one delivery.
@@ -71,7 +82,7 @@ test('asks: urgency and a callback, queued only on the owner answering or settin
 
 test('the sender: retries, gives up, never follows a redirect, and rechecks the host', async () => {
   let clock = new Date('2026-12-07T12:00:00Z');
-  const s = new Store(':memory:', { owner: 'John', now: () => clock });
+  const s = new Store(':memory:', { owner: 'John', now: () => clock, callbackHosts: LOOP });
   const run = s.startRun(P, 'qa').run.id;
   const ask = (url) => {
     const t = s.post(P, { runId: run, channel: 'qa', title: url, text: 'x', needsYou: 'q', callbackUrl: url });
@@ -89,7 +100,7 @@ test('the sender: retries, gives up, never follows a redirect, and rechecks the 
   const flaky = ask('http://127.0.0.1:1/flaky');
   const moved = ask('http://127.0.0.1:1/moved');
   await sender.kick();
-  sender.stop();
+  clearTimeout(sender.timer);
   assert.equal(seen.length, 3);
   assert.ok(seen.every((x) => x.redirect === 'manual' && x.event === 'ask.answered'));
   assert.equal(s.thread(P, ok).callbacks[0].status, 'sent');
@@ -97,7 +108,7 @@ test('the sender: retries, gives up, never follows a redirect, and rechecks the 
   for (let i = 0; i < 4; i++) {
     clock = new Date(clock.getTime() + 200_000);
     await sender.kick();
-    sender.stop();
+    clearTimeout(sender.timer);
   }
   const f = s.thread(P, flaky).callbacks[0];
   assert.deepEqual([f.status, f.attempts, f.error], ['failed', 4, 'HTTP 500']);
@@ -107,9 +118,16 @@ test('the sender: retries, gives up, never follows a redirect, and rechecks the 
   const later = ask('http://127.0.0.1:1/ok');
   sender.hosts = ['agents.internal'];
   await sender.kick();
-  sender.stop();
+  clearTimeout(sender.timer);
   assert.equal(seen.length, 9);
   assert.match(s.thread(P, later).callbacks[0].error, /only sends callbacks/);
+  // Once stopped, nothing more goes out, and a closed database doesn't crash it.
+  await sender.stop();
+  ask('http://127.0.0.1:1/ok');
+  s.db.close();
+  await sender.kick();
+  sender.schedule();
+  assert.equal(seen.length, 9);
 });
 
 test('end to end over HTTP and MCP: the owner answers and the agent server gets the POST', async () => {
@@ -130,7 +148,7 @@ test('end to end over HTTP and MCP: the owner answers and the agent server gets 
     });
   });
   await new Promise((r) => agentServer.listen(0, '127.0.0.1', r));
-  const store = new Store(':memory:', { owner: 'John' });
+  const store = new Store(':memory:', { owner: 'John', callbackHosts: LOOP });
   const server = createBoardServer({ store, auth: new Auth({ tokensFile: file, recheckMs: 0 }) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -165,4 +183,10 @@ test('end to end over HTTP and MCP: the owner answers and the agent server gets 
     server.close();
     agentServer.close();
   }
+});
+
+test('the server module loads on its own (import order)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', "await import('./src/server.js'); await import('./src/callbacks.js');"], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
 });

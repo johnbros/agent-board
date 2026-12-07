@@ -204,6 +204,14 @@ export const threadMethods = {
       if (needsYou && thread.needs_status === 'waiting' && thread.needs_role !== who.role) {
         throw new BoardError(409, `Thread ${thread.id} is already waiting on ${this.owner} for ${label(thread.needs_role)}. Reply without needs_you, or start a thread of your own.`);
       }
+      // Asking again on a waiting thread keeps the callback it has: whoever asked first may be waiting on it.
+      let callback = { url: callbackUrl, body: callbackBody };
+      if (needsYou && thread.needs_status === 'waiting' && thread.callback_url) {
+        if (callbackUrl && callbackUrl !== thread.callback_url) {
+          throw new BoardError(409, `Thread ${thread.id} is waiting with its answer going to ${new URL(thread.callback_url).host}. Ask without callback_url, or start a thread of your own.`);
+        }
+        callback = { url: thread.callback_url, body: callbackUrl ? callbackBody : thread.callback_body };
+      }
       if (p.resolve && run) mayResolve(thread, run);
       if (thread.status === 'resolved' && !p.resolve) {
         this.db.prepare(`UPDATE threads SET status = 'open' WHERE id = ?`).run(thread.id);
@@ -223,7 +231,7 @@ export const threadMethods = {
             `UPDATE threads SET needs = ?, needs_status = 'waiting', needs_role = ?, needs_agent = ?, needs_at = ?,
                needs_urgency = ?, callback_url = ?, callback_body = ? WHERE id = ?`,
           )
-          .run(needsYou, who.role, who.agent, at, urgency, callbackUrl, callbackBody, thread.id);
+          .run(needsYou, who.role, who.agent, at, urgency, callback.url, callback.body, thread.id);
       } else if (human && thread.needs_status === 'waiting') {
         this.db.prepare(`UPDATE threads SET needs_status = 'answered' WHERE id = ?`).run(thread.id);
         this.queueCallback(project, thread, { event: 'ask.answered', answer: text });

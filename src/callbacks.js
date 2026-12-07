@@ -3,7 +3,7 @@
 // POSTs to that URL, so an agent session that's waiting can carry on without
 // polling. The board only ever calls the URL the agent gave, only on the
 // owner's action, and only on hosts it allows: loopback by default.
-import { BoardError } from './store.js';
+import { BoardError } from './errors.js';
 
 export const CALLBACK_SCHEMA = `
 CREATE TABLE IF NOT EXISTS callbacks (
@@ -36,14 +36,20 @@ const TIMEOUT_MS = 5000;
 export const PLACEHOLDERS = ['message', 'answer', 'ask', 'event', 'thread', 'channel', 'title', 'project'];
 
 /**
- * Which hosts callbacks may go to. `env` is BOARD_CALLBACK_HOSTS: unset means
- * loopback when the board itself only listens on loopback, and none otherwise
- * (a hosted board's "localhost" is the server, not the agent's machine).
- * "none" turns callbacks off. A list replaces the default: exact host names,
- * or "*.example.com" for any subdomain.
+ * Which hosts callbacks may go to. `env` is BOARD_CALLBACK_HOSTS. Unset means
+ * loopback for a board on your own machine (listening on loopback, no keys,
+ * no proxy), and none for anything set up to be reached from elsewhere: there
+ * "localhost" is the server, not the agent's machine. "none" turns callbacks
+ * off. A list replaces the default: exact host names, or "*.example.com" for
+ * any subdomain.
+ * @param {string|undefined} env
+ * @param {{host?: string, token?: string, tokensFile?: string, trustProxy?: boolean, origins?: string[], allowOpen?: boolean}} [board]
  */
-export function callbackHosts(env, boardHost = '127.0.0.1') {
-  if (env === undefined || env === '') return LOOPBACK_HOSTS.includes(boardHost) ? [...LOOPBACK_HOSTS] : [];
+export function callbackHosts(env, board = {}) {
+  if (env === undefined || env === '') {
+    const local = LOOPBACK_HOSTS.includes(board.host ?? '127.0.0.1') && !board.token && !board.tokensFile && !board.trustProxy && !board.origins?.length && !board.allowOpen;
+    return local ? [...LOOPBACK_HOSTS] : [];
+  }
   if (env.trim().toLowerCase() === 'none') return [];
   return env.split(',').map((h) => h.trim().toLowerCase().replace(/^\[|\]$/g, '')).filter(Boolean);
 }
@@ -185,29 +191,42 @@ export class CallbackSender {
     this.hosts = hosts;
     this.running = null;
     this.timer = null;
+    this.stopped = false;
   }
 
-  /** Send whatever is due now, and set a timer for the next retry. */
+  /** Send whatever is due now, and set a timer for the next retry. Never throws. */
   kick() {
+    if (this.stopped) return Promise.resolve();
     if (this.running) {
       this.again = true;
       return this.running;
     }
     this.running = (async () => {
-      do {
-        this.again = false;
-        for (const c of this.store.dueCallbacks()) await this.send(c);
-      } while (this.again || this.store.dueCallbacks(1).length);
-    })().finally(() => {
-      this.running = null;
-      this.schedule();
-    });
+      try {
+        do {
+          this.again = false;
+          // A batch goes out together, so one host that never answers holds up the others by one timeout at most.
+          await Promise.all(this.store.dueCallbacks().map((c) => this.send(c)));
+        } while (!this.stopped && (this.again || this.store.dueCallbacks(1).length));
+      } catch (err) {
+        if (!this.stopped) console.error('Sending callbacks failed:', err?.message || err);
+      } finally {
+        this.running = null;
+        this.schedule();
+      }
+    })();
     return this.running;
   }
 
   schedule() {
     clearTimeout(this.timer);
-    const next = this.store.nextCallbackAt();
+    if (this.stopped) return;
+    let next;
+    try {
+      next = this.store.nextCallbackAt();
+    } catch {
+      return;
+    }
     if (!next) return;
     const wait = Math.max(0, new Date(next).getTime() - this.store.now().getTime());
     this.timer = setTimeout(() => this.kick(), wait);
@@ -233,7 +252,10 @@ export class CallbackSender {
     this.store.callbackTried(c, error);
   }
 
+  /** Stop sending. Resolves once a send under way has finished. */
   stop() {
+    this.stopped = true;
     clearTimeout(this.timer);
+    return this.running || Promise.resolve();
   }
 }

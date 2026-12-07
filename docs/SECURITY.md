@@ -68,7 +68,8 @@ Reorder, pin and unpin, adding items, asks, tells and closing messages all requi
 An agent that asks the owner something can give a `callback_url`, and the board POSTs the owner's answer there (see [mcp/docs/message-board.md](../mcp/docs/message-board.md)). Since an agent picks the URL, the board is careful about where it sends:
 
 - Only the owner's answer or set-aside sends anything, and only to the URL on that question. Agents can't trigger a send.
-- Hosts are limited by `BOARD_CALLBACK_HOSTS`. Unset, a board listening on loopback allows loopback only, and a board others can reach allows none, because its `localhost` is the server, not the agent's machine. Set it to a comma list of host names (`*.example.com` for subdomains) or `none`. The host is checked when the agent posts and again when the board sends.
+- Hosts are limited by `BOARD_CALLBACK_HOSTS`. Unset, a board on your own machine (listening on loopback, with no keys, no proxy setting and no extra origins) allows loopback only. Any board set up to be reached from elsewhere allows none, because its `localhost` is the server, not the agent's machine: that includes the hosting setup below, which listens on 127.0.0.1 behind a proxy. Set it to a comma list of host names (`*.example.com` for subdomains) or `none`. The host is checked when the agent posts and again when the board sends. A name is allowed by name, so only list names that point where you mean.
+- A callback is sent at least once: if the board stops between sending and recording it, it sends again on restart.
 - Plain http or https, no user name or password in the URL, no redirects followed, 5 seconds a try, four tries.
 - The board sends no credentials. The body holds the question and the answer, so point callbacks only at things you'd show the answer to.
 

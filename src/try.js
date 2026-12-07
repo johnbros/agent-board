@@ -7,12 +7,14 @@ import { Store } from './store.js';
 import { createBoardServer } from './server.js';
 import { DemoAgents, ROTATION } from './demo-agents.js';
 import { connectMcp } from './mcp-client.js';
+import { LOOPBACK_HOSTS } from './callbacks.js';
 import { createServer } from 'node:http';
 
 const project = 'demo';
 const port = Number(process.env.PORT || 4747);
 const interval = Number(process.env.TRY_INTERVAL ?? 20);
-const store = new Store(':memory:', { owner: process.env.BOARD_OWNER || 'You' });
+// Callbacks may go to this machine only: try mode listens on 127.0.0.1 with no keys.
+const store = new Store(':memory:', { owner: process.env.BOARD_OWNER || 'You', callbackHosts: [...LOOPBACK_HOSTS] });
 // MCP over HTTP is on here: the board only answers on localhost and has no tokens.
 const server = createBoardServer({ store, mcp: true });
 

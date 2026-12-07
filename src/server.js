@@ -516,7 +516,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const dbPath = process.env.BOARD_DB || join(here, '..', 'data', 'board.db');
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
-  const store = new Store(dbPath, { owner: process.env.BOARD_OWNER || 'Owner', callbackHosts: callbackHosts(process.env.BOARD_CALLBACK_HOSTS, opts.host) });
+  const store = new Store(dbPath, { owner: process.env.BOARD_OWNER || 'Owner', callbackHosts: callbackHosts(process.env.BOARD_CALLBACK_HOSTS, opts) });
   const auth = new Auth({ token: opts.token, tokensFile: opts.tokensFile });
   const server = createBoardServer({ store, auth, ...opts });
   server.listen(opts.port, opts.host, () => {

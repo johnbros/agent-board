@@ -5,7 +5,7 @@ import { digestText } from './digest.js';
 import { THREAD_SCHEMA, threadMethods } from './threads.js';
 import { MEMORY_SCHEMA, memoryMethods } from './memory.js';
 import { DECLARED_SCHEMA, declaredMethods } from './declared.js';
-import { CALLBACK_SCHEMA, callbackMethods, LOOPBACK_HOSTS } from './callbacks.js';
+import { CALLBACK_SCHEMA, callbackMethods } from './callbacks.js';
 
 export { digestText };
 
@@ -110,12 +110,8 @@ const NOT_PLAN_CHANGES = [
   .map((k) => `'${k}'`)
   .join(', ');
 
-export class BoardError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
+import { BoardError } from './errors.js';
+export { BoardError };
 
 // "planning" -> "Planning"; short roles like "qa" -> "QA".
 export const label = (role) =>
@@ -163,8 +159,8 @@ export class Store {
     this.addColumn('threads', 'callback_url', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('threads', 'callback_body', "TEXT NOT NULL DEFAULT ''");
     this.owner = opts.owner || 'Owner';
-    // Hosts an ask's callback may go to (see callbacks.js). Loopback unless told otherwise.
-    this.callbackHosts = opts.callbackHosts ?? [...LOOPBACK_HOSTS];
+    // Hosts an ask's callback may go to (see callbacks.js). None unless told.
+    this.callbackHosts = opts.callbackHosts ?? [];
     this.now = opts.now || (() => new Date());
     this.listeners = new Set();
     this.rebuildSearch();
