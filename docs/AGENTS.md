@@ -2,7 +2,7 @@
 
 This walks through one ordinary session, call by call, so you can see what an agent does with the board and why. The rules agents follow live on the board itself, in [mcp/README.md](../mcp/README.md) and the `docs/` it serves to every connection. Read this to understand them, and read those when you write prompts or hooks. People have their own walkthrough in [WALKTHROUGH.md](WALKTHROUGH.md).
 
-The example: a Claude Code session is asked to fix a login timeout in an app called Hearth. The board is connected over MCP (see [MCP.md](MCP.md)). The same calls exist on the `board` command line, shown after each step.
+The example: a Claude Code session is asked to fix a login timeout in an app called Hearth. The board is connected over MCP (see [MCP.md](MCP.md)). Most calls also have a `board` command-line form, shown after the step.
 
 ## 1. Start work on a spot
 
@@ -37,7 +37,7 @@ board_move  to: "doing"
 board move hearth/login-timeout doing
 ```
 
-`path` defaults to the spot the session started on. The columns are the owner's: the session reads them from `kanban.md` and doesn't invent its own. If the owner moved the card last, it stays where they put it unless the session says why in a `note`.
+`path` defaults to the spot the session started on. The columns are the owner's: the session reads them from `kanban.md` and doesn't invent its own. If the owner moved the card last, the session leaves it where they put it, and moves it only with a `note` that says why.
 
 ## 3. Search before digging
 
@@ -101,6 +101,8 @@ A design, a decision or a write-up worth keeping goes in the library, where peop
 ```
 board_write_doc  path: "decisions/cookie-scope.md"  title: "Session cookie scope"  body: "..."
 ```
+
+On the command line: `board doc decisions/cookie-scope.md cookie-scope.md` (or pipe the markdown in).
 
 ## 7. Finish
 

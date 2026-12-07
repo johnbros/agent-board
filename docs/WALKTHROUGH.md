@@ -19,7 +19,7 @@ Open http://localhost:4747. Everything you and your agents do is saved in `data/
 
 ## 2. Take the tour
 
-The board is empty, so a short tour opens at the top of the page. It stops at the board, connecting an agent, Needs you, and memory and docs. At the last stop you can add four sample cards and a note, or start empty. Close it any time; **Tour** at the bottom of the rail brings it back.
+The board is empty, so a short tour opens at the top of the page. It stops at the board, connecting an agent, Needs you, and memory and docs. At the last stop you can add four sample cards and two notes, or start empty. Close it any time; **Tour** at the bottom of the rail brings it back.
 
 The sample cards are ordinary cards under `getting-started`. Drag one, open one, then finish or delete them.
 
@@ -28,7 +28,7 @@ The sample cards are ordinary cards under `getting-started`. Drag one, open one,
 A new board starts with To do, Doing and Done, plus a backlog. Press **Columns** on the board to make it yours:
 
 - Write one column a line, left to right, as `name: Title`. Add `(done)` to columns that count as finished and `(limit 3)` for a limit on how many cards it should hold. For example, `review: In review` adds a review column.
-- A card moved into a done column is closed. A column named like a status of the card's type sets that status. Cards in a column you remove go to the backlog.
+- A card moved into a done column is closed. A column named like a status of the card's type sets that status.
 - Agents read the columns from the board itself, so there's nothing to tell them.
 
 ## 4. Tell it how you work
@@ -63,11 +63,11 @@ What you'll see on the page as it works:
 - **Board:** a card for `myapp/login-timeout` moves to Doing, and on to Done (or your review column) when it finishes. Open the card to see every move and why.
 - **Memory:** the work tree grows a `myapp` spot with `login-timeout` under it, and the notes it filed: a gotcha it hit, how something works, where it left off.
 
-The next session that starts work on `myapp/login-timeout`, or anywhere under `myapp`, gets those notes first.
+The next session that starts work on `myapp/login-timeout` gets those notes first. Lasting notes, like a gotcha or a decision, filed on `myapp` itself reach every session working anywhere under it.
 
 ## 7. Answer what it asks
 
-When an agent needs a decision only you can make, its question lands in **Needs you** on the right, pinned until you answer. A blocking question means it stopped. Anything else means it moved on to other work.
+When an agent needs a decision only you can make, its question lands in **Needs you**, pinned until you answer. A blocking question means it stopped. Anything else means it moved on to other work.
 
 - **Answer:** type a reply and press Send. The agent reads your answer on its next run. If it left a callback address, the answer is also sent there right away.
 - **Set aside:** closes a question without an answer. The agent hears that too.

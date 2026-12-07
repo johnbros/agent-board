@@ -694,7 +694,8 @@ code.secret { display: block; font-size: 13px; padding: 8px 10px; background: va
 .tour-body pre code { background: none; padding: 0; white-space: pre; }
 .tour-nav { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .tour-more { margin-left: auto; font-size: 12.5px; color: var(--muted); }
-.tour-spot { outline: 2px solid var(--pin); outline-offset: 3px; border-radius: var(--radius); }
+.tour-spot { outline: 2px solid var(--pin); outline-offset: 3px; }
+#main[data-view] > .tour { max-width: 640px; }
 .views a.tour-spot { outline-offset: 0; }
 .needs.tour-spot { outline-offset: -4px; }
 

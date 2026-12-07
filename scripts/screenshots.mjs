@@ -71,6 +71,8 @@ try {
     page.on('pageerror', (e) => errors.push(`${look.name}: ${e.message}`));
     page.on('console', (m) => m.type() === 'error' && errors.push(`${look.name}: ${m.text()}`));
     for (const [name, hash] of shots) {
+      // Load each shot fresh, so nothing carries over from the last one (like an open tour).
+      await page.goto('about:blank');
       await page.goto(hash.startsWith('#') ? root + hash : base + hash);
       await page.waitForSelector('#live.on', { state: 'attached', timeout: 10_000 });
       // A board switch keeps the page; wait until it shows the board asked for.
@@ -81,6 +83,7 @@ try {
     }
     // Drag a card from To do to Doing, the way you would with a mouse.
     if (look.name === 'light' && dragged) {
+      await page.goto('about:blank');
       await page.goto(`${base}/board`);
       await page.waitForSelector('.kcard');
       const card = page.locator('.kcol[data-col="todo"] .kcard').first();

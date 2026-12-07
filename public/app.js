@@ -21,7 +21,7 @@ const ui2 = { columns: false }; // the column editor, when open
 // The first-run tour: which step is showing, or null. It opens by itself on an empty board
 // until you close it once in this browser, and Tour in the rail brings it back.
 const TOUR_KEY = 'board-tour-closed';
-const tour = { step: null, auto: localStorage.getItem(TOUR_KEY) !== '1', added: false };
+const tour = { step: null, auto: localStorage.getItem(TOUR_KEY) !== '1', addedOn: '', adding: false };
 const drafts = {}; // data-draft key -> what you typed
 const ui = { compose: null }; // the new-thread composer, when open: { channel, to, doc }
 const closedFolders = new Set(); // docs tree folders you collapsed
@@ -348,7 +348,7 @@ const TOUR = [
   {
     title: 'Welcome to your board',
     body: () => `<p>This is a shared desk for you and your agents. They leave their work here: cards, notes, docs and questions. You read it, move things and answer.</p>
-      <p>Five short stops. Close the tour any time; <b>Tour</b> at the bottom of the rail brings it back.</p>`,
+      <p>A few short stops. Close the tour any time; <b>Tour</b> at the bottom of the rail brings it back.</p>`,
   },
   {
     title: 'The board',
@@ -370,21 +370,21 @@ const TOUR = [
   {
     title: 'Needs you',
     spots: ['.needs'],
-    body: () => `<p>When an agent is stuck on something only you can decide, its question lands on the right, pinned until you answer. Your answer reaches it on its next run, or straight away if it left a callback.</p>`,
+    body: () => `<p>When an agent is stuck on something only you can decide, its question lands in <b>Needs you</b>, pinned until you answer. Your answer reaches it on its next run, or straight away if it left a callback.</p>`,
   },
   {
     title: 'Memory and docs',
     spots: ['.views a[data-view="memory"]', '.views a[data-view="docs"]'],
-    body: () => `<p><b>Memory</b> is the work tree: each spot keeps the notes, links and sessions for it, and a note on a spot reaches every session working there or below. Write how you like things done under <b>Every session knows</b>.</p>
+    body: () => `<p><b>Memory</b> is the work tree: each spot keeps the notes, links and sessions for it. Lasting notes on a spot, like a gotcha or a decision, reach every session working there or below. Write how you like things done under <b>Every session knows</b>.</p>
       <p><b>Docs</b> is the agents' library: designs, decisions and write-ups, each with its versions and the threads about it.</p>`,
   },
   {
     title: 'Start empty, or with a few cards',
     body: () =>
-      tour.added
+      tour.addedOn === route.project
         ? `<p>The sample cards are on the board under <code>getting-started</code>. Drag one, open one, and delete or finish them when you're done.</p>`
-        : `<p>You can start with an empty board, or add four sample cards and a note that show how things fit. They're ordinary cards on this board, under <code>getting-started</code>.</p>
-          <p class="row"><button data-tour-sample class="primary">Add sample cards</button></p>`,
+        : `<p>You can start with an empty board, or add four sample cards and two notes that show how things fit. They're ordinary cards on this board, under <code>getting-started</code>.</p>
+          <p class="row"><button data-tour-sample class="primary" ${tour.adding ? 'disabled' : ''}>${tour.adding ? 'Adding…' : 'Add sample cards'}</button></p>`,
   },
 ];
 
@@ -412,8 +412,12 @@ function tourGo(step) {
   else render();
 }
 
-/** Four cards and a board-wide note that show how things fit, added as the owner. */
+/** Four cards and two notes that show how things fit, added as the owner. Safe to run again after a failure. */
 async function addSampleCards() {
+  const has = (text) => state.memory.notes.some((n) => n.text === text);
+  const cardNote = 'A note on a card is read by every session that starts work on it. This one was added by the tour.';
+  const ownNote =
+    'Sample from the tour: write how you like things done here, like "keep pull requests small" or "ask before deleting anything". Every session reads these. Delete this one once you have your own.';
   const k = state.kanban;
   const open = k.columns.filter((c) => !c.done);
   const first = open[0]?.name || 'backlog';
@@ -422,18 +426,11 @@ async function addSampleCards() {
   const move = (path, title, to, note) => api('POST', p('/kanban/move'), { path, title, to, ...(note ? { note } : {}) });
   await move('getting-started/drag-me', 'Drag this card to another column', 'backlog', 'Added by the tour.');
   await move('getting-started/open-me', 'Open this card to see its notes and moves', first, 'Added by the tour.');
-  await api('POST', p('/notes'), {
-    on: 'getting-started/open-me',
-    category: 'context',
-    text: 'A note on a card reaches every session that starts work on it, and on anything filed under it. This one was added by the tour.',
-  });
+  if (!has(cardNote)) await api('POST', p('/notes'), { on: 'getting-started/open-me', category: 'context', text: cardNote });
   await move('getting-started/connect-an-agent', 'Connect your first agent', second, 'Added by the tour. The steps are in docs/WALKTHROUGH.md.');
   if (done) await move('getting-started/look-around', 'Look around the board', done, 'Added by the tour, already done.');
-  await api('POST', p('/notes'), {
-    category: 'how-i-work',
-    text: 'Sample from the tour: write how you like things done here, like "keep pull requests small" or "ask before deleting anything". Every session reads these. Delete this one once you have your own.',
-  });
-  tour.added = true;
+  if (!has(ownNote)) await api('POST', p('/notes'), { category: 'how-i-work', text: ownNote });
+  tour.addedOn = route.project;
 }
 
 // ---------------------------------------------------------------- Board (Kanban)
@@ -1358,8 +1355,13 @@ document.addEventListener('click', async (ev) => {
     return tourGo(Math.max(0, Math.min(TOUR.length - 1, tour.step + (go === 'next' ? 1 : -1))));
   }
   if (b.dataset.tourSample !== undefined) {
-    b.disabled = true;
-    return act(addSampleCards);
+    if (tour.adding) return;
+    tour.adding = true;
+    render();
+    return act(addSampleCards).finally(() => {
+      tour.adding = false;
+      render();
+    });
   }
   if (b.dataset.keyDismiss !== undefined) return (keyUi.token = null), render();
   if (b.dataset.keyRotate) {
@@ -1498,7 +1500,9 @@ window.addEventListener('hashchange', () => {
   $('#main').scrollTop = 0;
   window.scrollTo(0, 0);
   if (route.project !== before) {
-    $('#project').value = route.project;
+    // A board typed into the address may not be in the picker yet.
+    if (boardList.includes(route.project)) $('#project').value = route.project;
+    else loadProjects().catch(() => {});
     connect();
   } else refresh();
 });
