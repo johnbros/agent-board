@@ -2,17 +2,17 @@
 // Make and manage the board's access tokens. The tokens file keeps only hashes,
 // so a new token is printed once and can't be shown again. See docs/SECURITY.md.
 import { join, dirname } from 'node:path';
-import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { checkEntry, hashToken, newToken, readTokensFile, writeTokensFile } from '../src/auth.js';
+import { addKey, readTokensFile, removeKey, rotateKey } from '../src/auth.js';
 
 const HELP = `board-token: make and manage agent-board tokens
 
 Usage:
-  board-token add <name> --owner [--projects a,b]
-  board-token add <name> --agent [--projects a,b]
-                          Make a token and print it once. The owner key can do
-                          everything. An agent key is for every agent you run:
+  board-token add <name> --owner [--boards a,b]
+  board-token add <name> --agent [--boards a,b]
+                          Make a key and print it once. An owner key can do
+                          everything on its boards; one for every board also
+                          manages keys. An agent key is for the agents you run:
                           they read the board and act as whatever role they say
                           they are, but can't set columns, ask or tell.
   board-token rotate <name>
@@ -22,7 +22,7 @@ Usage:
 
 Options:
   --file   tokens file (or BOARD_TOKENS_FILE), default data/tokens.json
-  --projects  limit to these projects; default all
+  --boards    limit the key to these boards; default every board (--projects works too)
 
 The server re-reads the file within a few seconds of a change; no restart needed.
 `;
@@ -53,47 +53,28 @@ function main() {
   if (!cmd || opts.help || cmd === 'help') return console.log(HELP);
   const file = opts.file || process.env.BOARD_TOKENS_FILE || join(here, '..', 'data', 'tokens.json');
   const entries = readTokensFile(file);
-  const find = () => {
-    const e = entries.find((t) => t.name === name);
-    if (!e) throw new Error(`No token named ${name} in ${file}`);
-    return e;
-  };
 
   if (cmd === 'list') {
     if (!entries.length) return console.log(`No tokens in ${file}`);
     for (const e of entries) {
-      const projects = e.projects === '*' ? '*' : e.projects.join(',');
-      console.log(`${e.name}  ${e.scope}  projects=${projects}  created=${e.created || '?'}`);
+      const boards = e.projects === '*' ? '*' : e.projects.join(',');
+      console.log(`${e.name}  ${e.scope}  boards=${boards}  created=${e.created || '?'}`);
     }
     return;
   }
   if (cmd === 'add') {
-    if (!name) throw new Error('Name the token: board-token add <name> --owner|--agent');
-    if (entries.some((t) => t.name === name)) throw new Error(`There's already a token named ${name}. Use rotate to replace it.`);
+    if (!name) throw new Error('Name the key: board-token add <name> --owner|--agent');
     if (!!opts.owner === !!opts.agent) throw new Error('Say --owner or --agent');
-    const token = newToken();
-    const entry = checkEntry({
-      name,
-      scope: opts.owner ? 'owner' : 'agent',
-      projects: list(opts.projects),
-      hash: hashToken(token),
-      created: new Date().toISOString(),
-    });
-    mkdirSync(dirname(file), { recursive: true });
-    writeTokensFile(file, [...entries, entry]);
+    const { token } = addKey(file, { name, scope: opts.owner ? 'owner' : 'agent', projects: list(opts.boards ?? opts.projects) });
     return printToken(name, token, file);
   }
   if (cmd === 'rotate') {
-    const e = find();
-    const token = newToken();
-    e.hash = hashToken(token);
-    e.created = new Date().toISOString();
-    writeTokensFile(file, entries);
-    return printToken(name, token, file);
+    if (!name) throw new Error('Name the key: board-token rotate <name>');
+    return printToken(name, rotateKey(file, name).token, file);
   }
   if (cmd === 'remove') {
-    find();
-    writeTokensFile(file, entries.filter((t) => t.name !== name));
+    if (!name) throw new Error('Name the key: board-token remove <name>');
+    removeKey(file, name);
     return console.log(`Removed ${name}. It stops working within a few seconds.`);
   }
   throw new Error(`Unknown command ${cmd}. Try board-token --help`);

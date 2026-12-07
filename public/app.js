@@ -15,7 +15,7 @@ let state = null; // GET /state
 let detail = null; // the open thread or doc, when the route has one
 let detailError = '';
 let detailLinks = null; // links on the open thread or doc
-let source = null;
+let boardList = []; // the boards this key reaches
 let dragPath = null; // the card being dragged on the board
 const ui2 = { columns: false }; // the column editor, when open
 const drafts = {}; // data-draft key -> what you typed
@@ -43,7 +43,7 @@ function parseHash() {
   // Old links were just "#project".
   if (!raw.startsWith('/')) return { project: decode(raw), view: 'board', rest: [] };
   const parts = raw.slice(1).split('/');
-  let view = ['board', 'threads', 'memory', 'docs', 'runs'].includes(parts[1]) ? parts[1] : 'board';
+  let view = ['board', 'threads', 'memory', 'docs', 'runs', 'keys'].includes(parts[1]) ? parts[1] : 'board';
   const rest = parts.slice(2).filter(Boolean).map(decode);
   // Before the Kanban, "board" was the message board: keep its thread and channel links working.
   if (view === 'board' && (rest[0] === 't' || rest[0] === 'c')) view = 'threads';
@@ -147,7 +147,10 @@ async function loadProjects() {
   const { projects } = await api('GET', '/api/projects');
   if (!route.project) route.project = projects[0] || 'default';
   const list = projects.includes(route.project) ? projects : [route.project, ...projects];
-  $('#project').innerHTML = list.map((x) => `<option ${x === route.project ? 'selected' : ''}>${esc(x)}</option>`).join('');
+  boardList = projects;
+  $('#project').innerHTML =
+    list.map((x) => `<option ${x === route.project ? 'selected' : ''}>${esc(x)}</option>`).join('') +
+    '<option value="+new">New board…</option>';
 }
 
 let refreshing = null;
@@ -171,6 +174,7 @@ async function refresh() {
         const linkRef = route.view === 'threads' && route.rest[0] === 't' ? `thread:${route.rest[1]}` : route.view === 'docs' && route.rest.length ? `doc:${route.rest.join('/')}` : '';
         if (linkRef && detail) detailLinks = (await api('GET', p(`/links?ref=${enc(linkRef)}`))).links;
         if (route.view === 'memory' && route.rest[0] === 'c' && route.rest[1]) detail = await api('GET', p(`/notes?category=${enc(route.rest[1])}&limit=500`));
+        if (route.view === 'keys') detail = await api('GET', '/api/keys');
         if (route.view === 'memory' && route.rest[0] === 's') detail = await api('GET', p(`/search?q=${enc(route.rest[1] || '')}&limit=40`));
       } catch (err) {
         detailError = err.status === 404 ? 'not-found' : err.message;
@@ -313,7 +317,7 @@ function renderNeeds() {
 
 function renderMain() {
   const main = $('#main');
-  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView }[route.view] || kanbanView;
+  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView, keys: keysView }[route.view] || kanbanView;
   setHtml(main, view());
   main.dataset.view = route.view;
 }
@@ -538,7 +542,7 @@ function threadView() {
       return `<li class="post ${mine ? 'mine' : ''}" ${roleStyle(p.role)}>
         ${avatar(p)}
         <div class="bubble">
-          <div class="post-head"><span class="author">${esc(p.author)}</span><span class="when">${when(p.at)}</span>
+          <div class="post-head"><span class="author">${esc(p.author)}</span>${p.source ? `<span class="via">via ${esc(p.source)}</span>` : ''}<span class="when">${when(p.at)}</span>
             ${p.needs ? '<span class="chip need">Asked you</span>' : ''}</div>
           ${p.needs ? `<div class="post-needs">${esc(p.needs)}</div>` : ''}
           <div class="md">${md(p.text)}</div>${receipt}
@@ -973,6 +977,67 @@ function categoryPane(c, notes) {
     ${c.status === 'proposed' ? `<p class="sub">Proposed by ${esc(c.proposedBy)}, waiting on you. <button class="primary" data-cat-accept="${esc(c.name)}">Accept</button><button class="quiet" data-cat-decline="${esc(c.name)}">Decline</button></p>` : ''}</div>`;
 }
 
+// ---------------------------------------------------------------- Keys
+
+const keyUi = { token: null }; // a key just made or rotated, shown once
+
+function keysView() {
+  const head = `<header class="view-head"><div><h1>Keys</h1>
+    <p class="sub">Each key has a name and reaches some boards. Agent keys work on their boards; an owner key on every board can also manage keys. Give each repo, tool or connector its own key so you can turn one off without touching the rest.</p></div></header>`;
+  if (detailError) {
+    const why = /403|owner/i.test(detailError) ? 'Only an owner key that reaches every board can manage keys.' : detailError;
+    return `${head}<p class="empty">${esc(why)}</p>`;
+  }
+  const k = detail;
+  if (!k) return `${head}<p class="empty">Loading…</p>`;
+  if (!k.managed)
+    return `${head}<p class="empty">This board runs with a single key from BOARD_TOKEN, or none on this machine. To name keys, start it with BOARD_TOKENS_FILE pointing at a file, then make keys here or with <code>npm run token</code>.</p>`;
+  const shown = keyUi.token
+    ? `<div class="new-key" role="status"><p><b>${esc(keyUi.token.name)}</b>: copy this key now. It isn't shown again.</p>
+        <code class="secret">${esc(keyUi.token.token)}</code>
+        <button class="quiet" data-key-dismiss>Done</button></div>`
+    : '';
+  const rows = k.keys
+    .map(
+      (x) => `<tr><td><b>${esc(x.name)}</b>${x.name === k.you ? ' <span class="chip">this page</span>' : ''}</td>
+        <td>${esc(x.scope)}</td>
+        <td>${x.boards === '*' ? 'every board' : (x.boards || ['default']).map(esc).join(', ')}</td>
+        <td>${esc(x.created ? ago(x.created) : '')}</td>
+        <td class="key-actions">${x.name === k.you ? '' : `<button class="quiet" data-key-rotate="${esc(x.name)}">New secret</button>
+          <button class="quiet danger" data-key-remove="${esc(x.name)}">Remove</button>`}</td></tr>`,
+    )
+    .join('');
+  const boxes = boardList
+    .map((b) => `<label class="check"><input type="checkbox" name="board" value="${esc(b)}" ${b === route.project ? 'checked' : ''}> ${esc(b)}</label>`)
+    .join('');
+  return `${head}${shown}
+    <table class="keys"><thead><tr><th>Name</th><th>Scope</th><th>Boards</th><th>Made</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    <h2 class="section">New key</h2>
+    <form id="new-key" class="new-key-form">
+      <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" placeholder="laptop-claude-code"></label>
+      <label>Scope <select name="scope"><option value="agent">agent</option><option value="owner">owner</option></select></label>
+      <fieldset><legend>Boards</legend>
+        <label class="check"><input type="checkbox" name="all" value="*"> every board, now and later</label>${boxes}</fieldset>
+      <button type="submit">Make key</button>
+    </form>`;
+}
+
+async function newBoard() {
+  const name = (prompt('Name the new board (letters, numbers, - and _)') || '').trim();
+  if (!name) return;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)) return toast('Use letters, numbers, - and _ for a board name.');
+  try {
+    // A board exists once it has columns; start it with the default ones.
+    const { columns } = await api('GET', `/api/p/${enc(name)}/kanban`);
+    await api('PUT', `/api/p/${enc(name)}/kanban/columns`, { columns: columns.map(({ name, title, done, wip }) => ({ name, title, done, wip })) });
+    route.project = name;
+    await loadProjects();
+    location.hash = `#/${enc(name)}/board`;
+  } catch (err) {
+    toast(`Couldn't make the board: ${err.message}`);
+  }
+}
+
 // ---------------------------------------------------------------- Runs
 
 function runsView() {
@@ -982,7 +1047,7 @@ function runsView() {
         .map(
           (r) => `<li class="run ${r.finishedAt ? '' : 'working'}" ${roleStyle(r.role)}>
             <div class="run-top">${avatar({ kind: 'agent', role: r.role, agent: r.agent })}
-              <div><div class="run-name">${esc(runLabel(r.role, r.agent))}</div>
+              <div><div class="run-name">${esc(runLabel(r.role, r.agent))}${r.source ? ` <span class="via">via ${esc(r.source)}</span>` : ''}</div>
               <div class="run-when">${r.finishedAt ? `Checked out ${esc(ago(r.finishedAt))}` : `<span class="pulse"></span>Working since ${when(r.startedAt)}`}</div></div></div>
             ${r.summary ? `<div class="run-summary">${esc(r.summary)}</div>` : ''}</li>`,
         )
@@ -1037,7 +1102,12 @@ document.addEventListener('change', (ev) => {
     drafts['talk-kind'] = ev.target.value;
     render();
   }
-  if (ev.target.id === 'project') location.hash = `#/${enc(ev.target.value)}/${route.view}`;
+  if (ev.target.id === 'project') {
+    if (ev.target.value === '+new') {
+      ev.target.value = route.project;
+      newBoard();
+    } else location.hash = `#/${enc(ev.target.value)}/${route.view === 'keys' ? 'board' : route.view}`;
+  }
   if (ev.target.dataset?.move) {
     const path = ev.target.dataset.move;
     act(() => api('POST', p('/kanban/move'), { path, to: ev.target.value }));
@@ -1054,6 +1124,19 @@ const clearDraft = (...keys) => keys.forEach((k) => delete drafts[k]);
 document.addEventListener('submit', async (ev) => {
   const form = ev.target;
   ev.preventDefault();
+  if (form.id === 'new-key') {
+    const data = new FormData(form);
+    const boards = data.get('all') ? '*' : data.getAll('board');
+    if (boards !== '*' && !boards.length) return toast('Pick at least one board.');
+    try {
+      const made = await api('POST', '/api/keys', { name: data.get('name'), scope: data.get('scope'), boards });
+      keyUi.token = { name: made.key.name, token: made.token };
+      form.reset();
+    } catch (err) {
+      toast(err.message);
+    }
+    return refresh();
+  }
   if (form.id === 'add-card') {
     const title = (drafts['card-title'] || '').trim();
     if (!title) return;
@@ -1151,6 +1234,18 @@ document.addEventListener('keydown', (ev) => {
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button');
   if (!b) return;
+  if (b.dataset.keyDismiss !== undefined) return (keyUi.token = null), render();
+  if (b.dataset.keyRotate) {
+    if (!confirm(`Make a new secret for ${b.dataset.keyRotate}? The old one stops working now.`)) return;
+    return act(async () => {
+      const { token: t } = await api('POST', `/api/keys/${enc(b.dataset.keyRotate)}/rotate`);
+      keyUi.token = { name: b.dataset.keyRotate, token: t };
+    });
+  }
+  if (b.dataset.keyRemove) {
+    if (!confirm(`Remove ${b.dataset.keyRemove}? Anything using it stops working now.`)) return;
+    return act(() => api('DELETE', `/api/keys/${enc(b.dataset.keyRemove)}`));
+  }
   if (b.dataset.clear) return act(() => api('POST', p(`/threads/${b.dataset.clear}/clear-needs`)));
   if (b.dataset.resolve) return act(() => api('POST', p(`/threads/${b.dataset.resolve}/resolve`), {}));
   if (b.dataset.close) return act(() => api('POST', p(`/messages/${b.dataset.close}/close`)));
@@ -1283,19 +1378,45 @@ window.addEventListener('hashchange', () => {
 // Keep "5m ago" honest without a server change.
 setInterval(() => state && render(), 60_000);
 
+// The live stream is read with fetch, not EventSource, so the key goes in a
+// header like every other call. Keys never ride in the address.
+let streamAbort = null;
+let streamTimer = null;
+function setLive(on) {
+  $('#live').classList.toggle('on', on);
+  $('#live').textContent = on ? 'live' : 'reconnecting';
+}
+async function readStream(signal) {
+  const res = await fetch(p('/stream'), { signal, headers: token ? { authorization: `Bearer ${token}` } : {} });
+  if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
+  setLive(true);
+  refresh();
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf += value;
+    let cut;
+    while ((cut = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      if (/^event: change$/m.test(block)) refresh();
+    }
+  }
+}
 function connect() {
-  source?.close();
-  const q = token ? `?token=${enc(token)}` : '';
-  source = new EventSource(p('/stream') + q);
-  source.addEventListener('open', () => {
-    $('#live').classList.add('on');
-    $('#live').textContent = 'live';
-  });
-  source.addEventListener('error', () => {
-    $('#live').classList.remove('on');
-    $('#live').textContent = 'reconnecting';
-  });
-  source.addEventListener('change', () => refresh());
+  streamAbort?.abort();
+  clearTimeout(streamTimer);
+  const ctl = new AbortController();
+  streamAbort = ctl;
+  readStream(ctl.signal)
+    .catch(() => {})
+    .finally(() => {
+      if (ctl.signal.aborted) return;
+      setLive(false);
+      streamTimer = setTimeout(connect, 3000);
+    });
   refresh();
 }
 

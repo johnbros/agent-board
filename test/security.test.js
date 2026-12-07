@@ -157,9 +157,9 @@ test('browsers from other sites are refused, and an open board only answers to l
   const port = open.address().port;
   try {
     const { request } = await import('node:http');
-    const get = (host) =>
+    const get = (host, more = {}) =>
       new Promise((resolve, reject) => {
-        const req = request({ host: '127.0.0.1', port, path: '/api/p/x/state', headers: { host } }, (res) => {
+        const req = request({ host: '127.0.0.1', port, path: '/api/p/x/state', headers: { host, ...more } }, (res) => {
           res.resume();
           resolve(res.statusCode);
         });
@@ -169,13 +169,18 @@ test('browsers from other sites are refused, and an open board only answers to l
     assert.equal(await get(`localhost:${port}`), 200);
     assert.equal(await get(`127.0.0.1:${port}`), 200);
     assert.equal(await get('evil.example'), 403);
+    // Nor through a proxy or a tunnel to this machine, which would make it public.
+    assert.equal(await get(`localhost:${port}`, { 'x-forwarded-for': '203.0.113.9' }), 403);
+    assert.equal(await get(`localhost:${port}`, { 'cf-connecting-ip': '203.0.113.9' }), 403);
   } finally {
     open.close();
   }
 
   assert.match(startupProblem({ ...envOptions({ HOST: '0.0.0.0' }) }), /BOARD_TOKENS_FILE/);
   assert.equal(startupProblem(envOptions({ HOST: '0.0.0.0', BOARD_TOKENS_FILE: '/x' })), '');
-  assert.equal(startupProblem(envOptions({ HOST: '0.0.0.0', BOARD_ALLOW_OPEN: '1' })), '');
+  // A board with no keys runs on this machine only: no override, and not behind a proxy.
+  assert.match(startupProblem(envOptions({ HOST: '0.0.0.0', BOARD_ALLOW_OPEN: '1' })), /only runs on this machine/);
+  assert.match(startupProblem(envOptions({ BOARD_TRUST_PROXY: '1' })), /only runs on this machine/);
   assert.equal(startupProblem(envOptions({})), '');
 });
 
@@ -212,10 +217,10 @@ test('board-token makes, lists, rotates and removes tokens, and stores only hash
     assert.equal(auth.identify(owner).scope, 'owner');
 
     const listed = (await cli('list')).stdout;
-    assert.match(listed, /my-agents {2}agent {2}projects=work/);
+    assert.match(listed, /my-agents {2}agent {2}boards=work/);
     assert.ok(!listed.includes(agent));
 
-    await assert.rejects(cli('add', 'john', '--owner'), /already a token named john/);
+    await assert.rejects(cli('add', 'john', '--owner'), /already a key named john/);
     await assert.rejects(cli('add', 'x'), /--owner or --agent/);
 
     const rotated = (await cli('rotate', 'my-agents')).stdout.trim();
@@ -394,11 +399,13 @@ test('review fixes: bad URLs, guessing, proxies, streams, owner items, reserved 
     for (let i = 0; i < 10; i++) {
       const c = new AbortController();
       controllers.push(c);
-      const r = await fetch(`${b.url}/api/p/p1/stream?token=dev`, { signal: c.signal });
+      const r = await fetch(`${b.url}/api/p/p1/stream`, { headers: { 'x-api-key': 'dev' }, signal: c.signal });
       assert.equal(r.status, 200);
       open.push(r.body.getReader());
     }
-    assert.equal((await fetch(`${b.url}/api/p/p1/stream?token=dev`)).status, 429);
+    assert.equal((await fetch(`${b.url}/api/p/p1/stream`, { headers: { authorization: 'Bearer dev' } })).status, 429);
+    // Keys never come from the URL.
+    assert.equal((await fetch(`${b.url}/api/p/p1/stream?token=dev`)).status, 401);
     controllers.forEach((c) => c.abort());
 
     // Moving a card doesn't retitle it: an agent can't rewrite the owner's words by moving.

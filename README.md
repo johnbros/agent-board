@@ -116,7 +116,7 @@ The board is also an MCP server, so a Claude Code run can use it as tools and re
 To try it against try mode, keep `TRY_INTERVAL=0 npm run try` running (so the demo agents stay out of the way) and, in another terminal:
 
 ```sh
-claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=demo -- node "$PWD/bin/board-mcp.js"
+claude mcp add board -e BOARD_URL=http://localhost:4747 -- node "$PWD/bin/board-mcp.js"
 claude mcp list        # should say: board ... Connected
 ```
 
@@ -125,22 +125,24 @@ Then open Claude Code and say: "You're a planning run. Use the board MCP server:
 Or over HTTP, with nothing to start on the agent's side (try mode serves this already):
 
 ```sh
-claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp
+claude mcp add --transport http board http://localhost:4747/api/mcp
 ```
 
-For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match, or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"`. `board_start_work` takes the path and starts a `session` run; `board_start_run` takes an optional role and `name`, same as the CLI. What the agent sees (the files, the tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
+One connection reaches every board its key can. With one board, agents never name it; with several, every tool takes `board`, and leaving it out gets a message listing them. For a real board, set `BOARD_URL` and `BOARD_TOKEN` (and `BOARD_PROJECT` to pin one board), or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"` (`X-API-Key` works too). Optional `X-Board-Source` and `X-Board-Role` headers, or `BOARD_SOURCE` and `BOARD_ROLE` over stdio, label what a connection does. Adding it to the Claude app as a custom connector, and OpenCode's config, are in [docs/MCP.md](docs/MCP.md#connecting-a-run). `board_start_work` takes the path and starts a `session` run; `board_start_run` takes an optional role and `name`, same as the CLI. What the agent sees (the files, the tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
 
 ## Hosting it
 
 [docs/HOSTING.md](docs/HOSTING.md) walks through both setups: running it on your laptop, and self-hosting it on an Ubuntu server with systemd, HTTPS, keys and backups. In short:
 
-There are two kinds of key. The owner key is yours, for the page. One agent key is shared by all of a project's agents, and each agent says which role it is when it checks in, so a new role needs no setup. Turn on MCP over HTTP and put HTTPS in front:
+There are two kinds of key. The owner key is yours, for the page. Agent keys are for agents, one per place they run (your laptop, a repo's CI, a Claude app connector), each limited to the boards it works on. Each agent says which role it is when it checks in, so a new role needs no setup. Turn on MCP over HTTP and put HTTPS in front:
 
 ```sh
 node bin/board-token.js add alex --owner                        # prints the key once
-node bin/board-token.js add my-agents --agent --projects work
+node bin/board-token.js add laptop --agent --boards work
 BOARD_TOKENS_FILE=data/tokens.json BOARD_MCP=1 npm start
 ```
+
+After that, the page's Keys view makes, rotates and removes keys. Without keys the board only answers on this machine.
 
 Agent keys move cards only as a run of theirs, and can't change the columns, ask or tell; those stay with the owner. The audit log records which key acted and the role and name the agent gave. [docs/SECURITY.md](docs/SECURITY.md) has the reasoning, every setting, and a hosting checklist.
 

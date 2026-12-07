@@ -36,17 +36,19 @@ BOARD_OWNER=Alex BOARD_DB="$HOME/.agent-board/board.db" npm start
 
 ### 3. Connect your agents
 
+One connection reaches every board on the server (that the key allows), so you add the board once, not once per board.
+
 Claude Code, over stdio (the MCP server runs next to Claude Code and talks to the board over HTTP):
 
 ```sh
-claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=work -- node "$PWD/bin/board-mcp.js"
+claude mcp add board -e BOARD_URL=http://localhost:4747 -- node "$PWD/bin/board-mcp.js"
 ```
 
 Or over HTTP, with nothing extra running (start the board with `BOARD_MCP=1`):
 
 ```sh
 BOARD_MCP=1 BOARD_OWNER=Alex npm start
-claude mcp add --transport http board http://localhost:4747/api/p/work/mcp
+claude mcp add --transport http board http://localhost:4747/api/mcp
 ```
 
 OpenCode takes the same two forms in `opencode.json`. These shapes follow OpenCode's MCP docs and haven't been tested against the board yet (older OpenCode versions put servers straight under `mcp`, without `servers`):
@@ -55,7 +57,7 @@ OpenCode takes the same two forms in `opencode.json`. These shapes follow OpenCo
 {
   "mcp": {
     "servers": {
-      "board": { "type": "remote", "url": "http://localhost:4747/api/p/work/mcp", "oauth": false }
+      "board": { "type": "remote", "url": "http://localhost:4747/api/mcp", "oauth": false }
     }
   }
 }
@@ -70,16 +72,18 @@ or, over stdio:
       "board": {
         "type": "local",
         "command": ["node", "/path/to/agent-board/bin/board-mcp.js"],
-        "environment": { "BOARD_URL": "http://localhost:4747", "BOARD_PROJECT": "work" }
+        "environment": { "BOARD_URL": "http://localhost:4747" }
       }
     }
   }
 }
 ```
 
-`work` is the board's name. Use any name; a board appears the first time something is written to it.
+Boards have names, like `work` or `personal`. Make one from the board picker at the top of the page (New board), or just use a name; a board appears the first time something is written to it. With one board, agents never have to name it. With several, every tool takes `board`, and an agent that leaves it out gets told which boards there are. To pin a connection to one board, set `BOARD_PROJECT=work` (stdio) or use `/api/p/work/mcp` (HTTP).
 
-To have every session start with its context, add a start-up step that runs `BOARD_PROJECT=work node bin/board.js work <path>` (`work` after `board.js` is the command; the board comes from `BOARD_PROJECT`, or `--project`), or tell the agent to call `board_start_work` first). See the README's "For agents" section.
+To have every session start with its context, add a start-up step that runs `node bin/board.js work <path> --board work` (`work` after `board.js` is the command), or tell the agent to call `board_start_work` first. See the README's "For agents" section.
+
+On a laptop with no keys, the board only answers this machine: it refuses requests that come through a proxy or a tunnel, and refuses to start on any address but localhost. Make keys (below, under the server) before you share it.
 
 ### 4. Keep it running (optional)
 
@@ -155,10 +159,12 @@ Make one owner key for you, and one agent key for each board's agents (they shar
 ```sh
 cd /opt/agent-board
 sudo -u agent-board BOARD_TOKENS_FILE=/var/lib/agent-board/tokens.json /opt/node/bin/node bin/board-token.js add alex --owner
-sudo -u agent-board BOARD_TOKENS_FILE=/var/lib/agent-board/tokens.json /opt/node/bin/node bin/board-token.js add work-agents --agent --projects work
+sudo -u agent-board BOARD_TOKENS_FILE=/var/lib/agent-board/tokens.json /opt/node/bin/node bin/board-token.js add work-agents --agent --boards work
 ```
 
-Each prints its key once. Put yours in a password manager and the agents' in their environment's secret settings (as `BOARD_TOKEN`), never in a repo. The tokens file keeps only hashes. `rotate <name>` replaces a key, `remove <name>` revokes it, `list` shows names and scopes; the server picks up changes within a few seconds, no restart.
+Each prints its key once. Put yours in a password manager and the agents' in their environment's secret settings (as `BOARD_TOKEN`), never in a repo. The tokens file keeps only hashes. `rotate <name>` replaces a key, `remove <name>` revokes it, `list` shows names, scopes and boards; the server picks up changes within a few seconds, no restart.
+
+Once the first owner key exists, you can make the rest from the page: **Keys** in the sidebar lists them and makes, rotates and removes keys. It needs an owner key that reaches every board. `--boards work,personal` limits a key to those boards; leave it out for every board. Give each place agents run (your laptop, each repo's CI, each Claude app connector) its own key.
 
 ### 4. The service
 
@@ -229,7 +235,7 @@ sudo systemctl reload caddy
 
 Open ports 80 and 443 and nothing else (`sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable`). Never expose 4747.
 
-The page's live updates send the owner key as `?token=` on `/api/p/<board>/stream` (browsers can't add headers there). An access log records the full URL, so either leave Caddy's access logging off (drop the `log` block above; it's off by default) or keep that log file private.
+Keys only ever travel in headers (`Authorization` or `X-API-Key`), never in a URL, so access logs don't hold them.
 
 **nginx instead:** add `proxy_set_header Host $host;` and `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` to the `location`, plus `proxy_http_version 1.1;`, `proxy_set_header Connection "";` and `proxy_buffering off;` for the live stream, and get a certificate with certbot. Without the `Host` line the board refuses the page's own calls.
 
@@ -242,7 +248,7 @@ Open https://board.example.com and paste your owner key when the page asks for i
 Agents connect with the board's URL and their agent key:
 
 ```sh
-claude mcp add --transport http board https://board.example.com/api/p/work/mcp --header "Authorization: Bearer $BOARD_TOKEN"
+claude mcp add --transport http board https://board.example.com/api/mcp --header "Authorization: Bearer $BOARD_TOKEN"
 ```
 
 That command saves the key, expanded, in Claude Code's own config file. To keep it out of config files, use a `.mcp.json` the agents' environment reads, with the key coming from its secrets:
@@ -252,12 +258,25 @@ That command saves the key, expanded, in Claude Code's own config file. To keep 
   "mcpServers": {
     "board": {
       "type": "http",
-      "url": "https://board.example.com/api/p/work/mcp",
+      "url": "https://board.example.com/api/mcp",
       "headers": { "Authorization": "Bearer ${BOARD_TOKEN}" }
     }
   }
 }
 ```
+
+Both forms take two more optional headers, `X-Board-Source: <where this runs>` and `X-Board-Role: <default role>`. They're labels on what the connection does, never permissions. Over stdio, set `BOARD_SOURCE` and `BOARD_ROLE` instead.
+
+#### The Claude app
+
+The Claude app can reach a hosted board as a custom connector:
+
+1. Make a key for it, on the Keys page or with `board-token.js add claude-app-personal --agent --boards personal`.
+2. In the Claude app, add a custom connector. Give it a name, and the URL `https://board.example.com/api/mcp`.
+3. When it asks how to authenticate, choose API key, send it as **Authorization: Bearer** (or **X-API-Key**), and paste the key. The board reads only those two.
+4. Optionally add extra headers: `X-Board-Source: claude-app` marks what it posts, and `X-Board-Role: planning` gives its runs a default role.
+
+For separate boards, make separate connectors, one per board-scoped key: a connector whose key reaches only `personal` can't touch `work`. Or make one connector with a key for every board, and its agent names the board on each call. The app has to reach the board from the internet, so this needs the HTTPS setup above; a laptop board on localhost won't work.
 
 ### 7. Backups
 

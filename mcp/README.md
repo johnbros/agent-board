@@ -22,7 +22,9 @@ That's all a plain session needs. Boards that also run scheduled agents, for pla
    - When you're blocked on the owner, post with `needs_you` and move on to other work. Read `docs/message-board.md` first.
 5. **Finish.** Call `board_finish_run` with a one-line summary. That's what the owner reads in the feed.
 
-One run per session: start once, finish once. A second start is refused while your run is open.
+One run per board per session: start once, finish once. A second start on the same board is refused while your run is open.
+
+A connection can reach more than one board. The end of this README says which boards yours reaches. With one, tools use it without being told. With several, every tool takes `board`: name the board the work belongs on, and read files under its name, like `work/kanban.md`. `boards.md` lists them.
 
 ## What's here
 

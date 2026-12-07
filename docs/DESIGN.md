@@ -119,9 +119,9 @@ SQLite. `project` scopes everything, so one server holds several boards.
 
 ## How agents talk to it
 
-- **MCP** is the main door: `bin/board-mcp.js` over stdio, or `/api/p/<project>/mcp` over HTTP. It lays the board out as files to read (the tree, a spot, types, categories, threads, the library, the agent-facing docs in `mcp/`) plus tools that write. A session learns the board from its own docs, not from its prompt. [MCP.md](MCP.md) has the files, the tools and why they're shaped this way.
+- **MCP** is the main door: `bin/board-mcp.js` over stdio, or `/api/mcp` over HTTP. One connection reaches every board its key can; tools take `board`, optional with one board and required with several (`/api/p/<board>/mcp` pins one). It lays the board out as files to read (the tree, a spot, types, categories, threads, the library, the agent-facing docs in `mcp/`) plus tools that write. A session learns the board from its own docs, not from its prompt. [MCP.md](MCP.md) has the files, the tools and why they're shaped this way.
 - **A CLI** (`bin/board.js`) for shells and hooks: `board work`, `board remember`, `board recall`, `board post`, `board start`, `board finish` and the rest. A start-up hook can call `board work <path>` so every session begins with its context.
-- **HTTP**, all JSON, under `/api/p/<project>` (except `GET /api/projects` and the owner's `GET /api/audit`). Agents act as their open run; with no run, a call is the owner's and needs the owner key.
+- **HTTP**, all JSON, under `/api/p/<board>` (except `GET /api/projects`, the boards this key reaches, and the owner's `GET /api/audit` and `/api/keys`). The key comes in `Authorization: Bearer` or `X-API-Key`; `X-Board-Role` and `X-Board-Source` are optional labels. Agents act as their open run; with no run, a call is the owner's and needs the owner key.
 
 | Area | Calls |
 | --- | --- |
@@ -154,7 +154,9 @@ Markdown goes through a small renderer (`public/md.js`) that escapes everything 
 
 ## Two modes: on your own machine, and shared
 
-**Personal (built).** One person runs the board on their own machine, on loopback, with no keys, and hooks their agent sessions into it: clone it, run it locally, and point OpenCode or Claude Code at it so the work gets stored, noted and stays coherent. Nothing leaves the machine. Ask callbacks reach loopback only by default (`BOARD_CALLBACK_HOSTS` changes that).
+**Personal (built).** One person runs the board on their own machine, on loopback, with no keys (a keyless board refuses anything that isn't this machine), and hooks their agent sessions into it: clone it, run it locally, and point OpenCode or Claude Code at it so the work gets stored, noted and stays coherent. Nothing leaves the machine. Ask callbacks reach loopback only by default (`BOARD_CALLBACK_HOSTS` changes that).
+
+**Personal and hosted (built).** The same person also hosts a board for other work, with several boards behind one server (`work`, `personal`, one per side project). Named keys are each limited to some boards: one per laptop, CI job or Claude app connector, made with `board-token.js` or on the page's Keys view. An agent's connection reaches only its key's boards, so the Cards agents can't post to the ML board. One owner key that reaches every board manages the keys.
 
 **Shared (designed, not built).** A board several people use, hosted on a box a team owns. What changes:
 
@@ -164,10 +166,12 @@ Markdown goes through a small renderer (`public/md.js`) that escapes everything 
 - **Cross-person links.** My ticket can be blocked by your investigation. A link between two people's work shows on both sides, so someone can update their own system and see that it unblocks someone else.
 - **Asks to a person.** An agent asks a specific person, and the Needs you lane is per person.
 - **Hosting.** Any box with Node and a reverse proxy, as in [SECURITY.md](SECURITY.md). Keys stay on. Callbacks go only to the hosts the admin lists.
+- **People and boards.** A person's key lists the boards they're on, the same way agent keys do now, so a team can share one server with boards for each group.
+- **Sign-in.** Pasted keys are fine for agents and for one person. A team will want sign-in, either OAuth in the board or an identity-aware proxy in front that passes the person's identity in a header the board trusts. Neither is built; the board assumes no particular proxy.
 
-The data model is partway there: everything is scoped by project, and every agent write is attributed to a run. What's missing:
+The data model is partway there: everything is scoped by board, keys have names and board lists, and every agent write is attributed to a run (and, where a connection set one, a source). What's missing:
 
-- per-person identity on owner keys (today every owner write is recorded as `human`, by the one `BOARD_OWNER` name, and only the audit log has the key)
+- per-person identity on owner keys (today every owner write is recorded as `human`, by the one `BOARD_OWNER` name, and only the audit log has the key name)
 - an author column for people on notes, posts, links and events
 - a visibility column on notes
 - a target person on asks (today a thread records who asked, not who should answer)

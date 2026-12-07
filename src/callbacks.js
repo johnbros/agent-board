@@ -43,11 +43,11 @@ export const PLACEHOLDERS = ['message', 'answer', 'ask', 'event', 'thread', 'cha
  * off. A list replaces the default: exact host names, or "*.example.com" for
  * any subdomain.
  * @param {string|undefined} env
- * @param {{host?: string, token?: string, tokensFile?: string, trustProxy?: boolean, origins?: string[], allowOpen?: boolean}} [board]
+ * @param {{host?: string, token?: string, tokensFile?: string, trustProxy?: boolean, origins?: string[]}} [board]
  */
 export function callbackHosts(env, board = {}) {
   if (env === undefined || env === '') {
-    const local = LOOPBACK_HOSTS.includes(board.host ?? '127.0.0.1') && !board.token && !board.tokensFile && !board.trustProxy && !board.origins?.length && !board.allowOpen;
+    const local = LOOPBACK_HOSTS.includes(board.host ?? '127.0.0.1') && !board.token && !board.tokensFile && !board.trustProxy && !board.origins?.length;
     return local ? [...LOOPBACK_HOSTS] : [];
   }
   if (env.trim().toLowerCase() === 'none') return [];
