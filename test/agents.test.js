@@ -24,11 +24,11 @@ test('every named agent of a role gets the owner changes since its own last run'
   s.finishRun('p', gate.run.id, 'ok');
   const b = s.plan('p').find((it) => it.key === 'b');
   s.humanMove('p', b.id, 0);
-  const studio = s.startRun('p', 'dev', { agent: 'studio' });
-  assert.equal(studio.changes.length, 1, 'studio, first run: picks up from the role');
-  s.finishRun('p', studio.run.id, 'ok');
+  const editor = s.startRun('p', 'dev', { agent: 'editor' });
+  assert.equal(editor.changes.length, 1, 'editor, first run: picks up from the role');
+  s.finishRun('p', editor.run.id, 'ok');
   const gate2 = s.startRun('p', 'dev', { agent: 'gate' });
-  assert.equal(gate2.changes.length, 1, 'gate still gets the move studio already read');
+  assert.equal(gate2.changes.length, 1, 'gate still gets the move editor already read');
   s.finishRun('p', gate2.run.id, 'ok');
   assert.equal(s.startRun('p', 'dev', { agent: 'gate' }).changes.length, 0, 'and only once');
 });
@@ -72,7 +72,7 @@ test('a token still limited to roles is refused, not quietly widened', () => {
   const dir = mkdtempSync(join(tmpdir(), 'board-tok-'));
   try {
     const file = join(dir, 'tokens.json');
-    const entry = { name: 'cards-qa', scope: 'agent', hash: hashToken('qa') };
+    const entry = { name: 'my-qa', scope: 'agent', hash: hashToken('qa') };
     writeFileSync(file, JSON.stringify({ tokens: [{ ...entry, roles: ['qa'] }] }));
     assert.throws(() => readTokensFile(file), /limited to roles \["qa"\].*Delete its "roles" field/);
     writeFileSync(file, JSON.stringify({ tokens: [{ ...entry, roles: '*' }] }));

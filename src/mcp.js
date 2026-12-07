@@ -49,7 +49,7 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        role: { type: 'string', description: 'The role you are acting as: planning, dev work, qa, language, retro, ...' },
+        role: { type: 'string', description: 'The role you are acting as: planning, dev work, qa, search, retro, ...' },
         name: {
           type: 'string',
           description: 'Optional: your own name within the role, like "tests" or "subagent-2", so several agents of one role show apart in the feed.',
@@ -157,7 +157,7 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Like design/front-door-gate.md, decisions/0150-inline-errors.md or retro/2026-12-07.md.' },
+        path: { type: 'string', description: 'Like design/share-gate.md, decisions/0012-sync-conflicts.md or retro/2026-12-07.md.' },
         body: { type: 'string', description: 'The whole doc, in markdown. Start with a # title.' },
         title: { type: 'string', description: 'Optional: a title, if the body has no # heading.' },
       },

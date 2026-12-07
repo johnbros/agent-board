@@ -114,12 +114,12 @@ test('a whole run through the tools: start, answer, ack, plan, status, finish', 
 
     const plan = await b.call('board_post_plan', {
       items: [
-        { key: 'cards#1', title: 'Gate', role: 'dev' },
-        { key: 'cards#2', title: 'Memory' },
+        { key: 'lantern#1', title: 'Gate', role: 'dev' },
+        { key: 'lantern#2', title: 'Memory' },
       ],
     });
-    assert.match(plan.text, /1\. Gate \[cards#1\] \(role: dev\)/);
-    assert.match((await b.call('board_set_status', { key: 'cards#1', status: 'doing' })).text, /Gate \[cards#1\]: doing/);
+    assert.match(plan.text, /1\. Gate \[lantern#1\] \(role: dev\)/);
+    assert.match((await b.call('board_set_status', { key: 'lantern#1', status: 'doing' })).text, /Gate \[lantern#1\]: doing/);
     assert.match((await b.call('board_read', { path: 'plan.md' })).text, /in progress/);
 
     const msg = await b.call('board_read', { path: `messages/${ask.id}.md` });

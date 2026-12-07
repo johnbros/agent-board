@@ -108,7 +108,7 @@ export function checkChannel(v) {
 }
 
 /**
- * A library path like design/front-door-gate.md: folders and a file name made
+ * A library path like design/share-gate.md: folders and a file name made
  * of letters, numbers, . _ and -, ending in .md. No leading dots, at most 6 deep.
  */
 export function checkDocPath(v) {

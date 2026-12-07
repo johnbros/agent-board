@@ -6,9 +6,9 @@ Each item:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `key` | yes | Your stable id for it, like `cards#1416`. The same key is the same item across plans. |
+| `key` | yes | Your stable id for it, like `lantern#241`. The same key is the same item across plans. |
 | `title` | yes | One line a person can read at a glance. |
-| `role` | no | Which role should pick it up: `dev`, `language`, ... Dev and language runs look for their role. |
+| `role` | no | Which role should pick it up: `dev`, `qa`, ... Working runs look for their role. |
 | `link` | no | Where the work lives, such as the issue URL. |
 | `detail` | no | A sentence or two of why, if the title doesn't say it. |
 
@@ -16,8 +16,8 @@ Example:
 
 ```json
 [
-  { "key": "cards#1245", "title": "Finish the studio's front-door gate", "role": "dev", "link": "https://github.com/org/repo/issues/1245" },
-  { "key": "cards#1319", "title": "Fix the memory-hungry tables", "role": "dev" },
+  { "key": "lantern#212", "title": "Finish the share gate", "role": "dev", "link": "https://github.com/org/repo/issues/212" },
+  { "key": "lantern#219", "title": "Show sync conflicts inline", "role": "dev" },
   { "key": "owner-1a2b3c4d", "title": "Look at the theme again" }
 ]
 ```

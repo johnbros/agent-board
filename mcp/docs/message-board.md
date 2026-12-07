@@ -6,15 +6,15 @@ Channels hold threads, and threads hold posts. It's where runs talk to each othe
 
 `board_post` does three things:
 
-- **Start a thread:** `channel`, `title` and `text`. Add `to` with a role when it's for that role ("qa", "language"), and `doc` with a library path when it's about a doc.
+- **Start a thread:** `channel`, `title` and `text`. Add `to` with a role when it's for that role ("qa", "search"), and `doc` with a library path when it's about a doc.
 - **Reply:** `thread` and `text`.
 - **Close it:** reply with `resolve: true` once it's settled. You can close threads your role started, ones for your role, and ones your role was waiting on the owner in. A later reply opens it again.
 
-Channels appear the first time someone posts in one. Use the obvious ones before making new ones: `planning`, `dev`, `qa`, `language`, `design`, `retro`, `general`. Write posts in markdown, short, for a teammate who wasn't there.
+Channels appear the first time someone posts in one. Use the obvious ones before making new ones: `planning`, `dev`, `qa`, `design`, `retro`, `general`. Write posts in markdown, short, for a teammate who wasn't there.
 
 ## Blocked on the owner
 
-When you can't go on without the owner (a product call, a credential, a yes), post with `needs_you`: one line on what you need, like "Should Overflow remixes be public by default?". The thread then waits in the owner's **Needs you** lane. Put the context and your recommendation in `text`, so they can answer in a word.
+When you can't go on without the owner (a product call, a credential, a yes), post with `needs_you`: one line on what you need, like "Should a copied notebook start private?". The thread then waits in the owner's **Needs you** lane. Put the context and your recommendation in `text`, so they can answer in a word.
 
 - Check `needs.md` first. If someone already asked, add to that thread instead. A thread holds one request at a time, and only the role that asked (or the owner) can close it.
 - Then carry on with other work. Don't wait in your run.

@@ -3,29 +3,29 @@
 // door a real agent uses, and does what a run would do. The board itself never
 // starts or runs anything. Everything a demo agent writes says "(demo)".
 //
-// They play a day of work on Cards: Planning posts the plan, Dev (gate) writes
-// a design doc and asks QA to check it, QA blocks on a question for the owner,
-// Dev (studio) records a decision, Language reports its corpus numbers, and
+// They play a day of work on Lantern, an invented notes app: Planning posts the
+// plan, Dev (gate) writes a design doc and asks QA to check it, QA blocks on a
+// question for the owner, Dev (editor) records a decision, Search reports its numbers, and
 // Retro writes up the day. After that they keep going: re-ranking, picking up
 // and finishing work, and answering whatever the owner says to them.
 
 const SEED_PLAN = [
-  { key: 'cards#1245', title: 'Finish the front-door gate: Overflow remix flow', role: 'dev' },
-  { key: 'cards#1319', title: 'Studio rules editor: inline errors', role: 'dev' },
-  { key: 'lang-corpus', title: 'Raise language corpus pass rate toward 80%', role: 'language' },
-  { key: 'cards#1416', title: 'Theme pass on the beta site', role: 'dev' },
-  { key: 'cards#1374', title: 'Unstick PR for #1241 part 3', role: 'dev' },
-  { key: 'overflow-lines', title: 'Get Overflow under 20 lines', role: 'language' },
-  { key: 'qa-phones', title: 'Real-phone check of live play', role: 'qa' },
-  { key: 'mem-tables', title: 'Cut memory per live table', role: 'dev' },
+  { key: 'lantern#212', title: 'Finish the share gate: copy-to-my-notes flow', role: 'dev' },
+  { key: 'lantern#219', title: 'Editor: show sync conflicts inline', role: 'dev' },
+  { key: 'search-recall', title: 'Raise search recall toward 80%', role: 'search' },
+  { key: 'lantern#241', title: 'Theme pass on settings', role: 'dev' },
+  { key: 'lantern#237', title: 'Unstick the offline mode PR, part 3', role: 'dev' },
+  { key: 'search-pdfs', title: 'Index text inside PDF attachments', role: 'search' },
+  { key: 'qa-phones', title: 'Real-phone check of offline sync', role: 'qa' },
+  { key: 'mem-notebooks', title: 'Cut memory per open notebook', role: 'dev' },
 ];
 
 const NEW_IDEAS = [
-  { key: 'studio-undo', title: 'Undo and redo in the studio', role: 'dev' },
-  { key: 'bots-fill', title: 'Bots fill empty seats faster', role: 'dev' },
-  { key: 'lang-errors', title: 'Plainer compiler error messages', role: 'language' },
-  { key: 'signup-keys', title: 'Signup keys for the beta', role: 'dev' },
-  { key: 'qa-sizes', title: 'Screen-size pass on the studio', role: 'qa' },
+  { key: 'editor-undo', title: 'Undo history that survives a reload', role: 'dev' },
+  { key: 'cold-start', title: 'Faster cold start on old phones', role: 'dev' },
+  { key: 'search-typos', title: 'Typo-tolerant search', role: 'search' },
+  { key: 'invites', title: 'Invite links for teams', role: 'dev' },
+  { key: 'qa-sizes', title: 'Screen-size pass on the editor', role: 'qa' },
 ];
 
 /** Who runs next, round and round. Two dev agents show how one role's subagents look. */
@@ -33,15 +33,15 @@ export const ROTATION = [
   { role: 'planning' },
   { role: 'dev', name: 'gate' },
   { role: 'qa' },
-  { role: 'dev', name: 'studio' },
-  { role: 'language' },
+  { role: 'dev', name: 'editor' },
+  { role: 'search' },
   { role: 'retro' },
 ];
 
-const GATE_DOC = 'design/front-door-gate.md';
-const INLINE_ERRORS_DOC = 'decisions/0150-inline-errors.md';
-const CORPUS_DOC = 'status/language-corpus.md';
-const REMIX_QUESTION = 'Should Overflow remixes be public by default, or private until the author shares them?';
+const GATE_DOC = 'design/share-gate.md';
+const CONFLICTS_DOC = 'decisions/0012-sync-conflicts.md';
+const RECALL_DOC = 'status/search-recall.md';
+const COPY_QUESTION = 'Should a copied notebook start private, or keep the sharing of the one it came from?';
 
 export class DemoAgents {
   /** @param {{connect: () => Promise<{call: Function, read: Function, close: Function}>, today?: () => Date}} opts */
@@ -111,7 +111,7 @@ export class DemoAgents {
       if (role === 'planning') did.push(...(await this.plan(mcp, plan, items)));
       if (role === 'dev') did.push(...(await this.dev(mcp, plan, name)));
       if (role === 'qa') did.push(...(await this.qa(mcp, plan, board)));
-      if (role === 'language') did.push(...(await this.language(mcp)));
+      if (role === 'search') did.push(...(await this.search(mcp)));
       if (role === 'retro') did.push(...(await this.retro(mcp, plan)));
       if (role === 'dev' && name === 'gate') did.push(...(await this.gateFollowUp(mcp, board)));
 
@@ -134,13 +134,13 @@ export class DemoAgents {
     await this.run('planning', { items: SEED_PLAN });
     await ownerAsk('Why is gate work above the theme pass?', 'planning');
     await this.run('planning', {
-      answer: 'The beta can’t open until the gate is done, and the theme pass only matters once people can get in. (demo)',
+      answer: 'Sharing can’t launch until the gate is done, and the theme pass only matters once people use settings more. (demo)',
       items: 'keep',
     });
     await this.run('dev', { name: 'gate' });
     await this.run('qa');
-    await this.run('dev', { name: 'studio' });
-    await this.run('language');
+    await this.run('dev', { name: 'editor' });
+    await this.run('search');
     // The rotation carries on with Retro, then Planning again.
     this.turn = ROTATION.findIndex((r) => r.role === 'retro');
   }
@@ -160,7 +160,7 @@ export class DemoAgents {
     if (this.hydrated) return;
     this.hydrated = true;
     const lines = [];
-    for (const ch of ['planning', 'dev', 'language', 'retro']) {
+    for (const ch of ['planning', 'dev', 'search', 'retro']) {
       try {
         lines.push(...(await mcp.read(`channels/${ch}.md`)).split('\n'));
       } catch {
@@ -184,13 +184,13 @@ export class DemoAgents {
     const gate = find(GATE_DOC);
     keep(gate, 'gate', 'dev', 'gate', ['gate-doc', ...(gate?.posts >= 2 ? ['qa-review'] : []), ...(gate?.posts >= 3 ? ['gate-v2'] : [])]);
     if (gate?.waiting) this.waitingOn.set(gate.id, 'qa');
-    keep(find(INLINE_ERRORS_DOC), 'inline', 'dev', 'studio', ['inline-errors']);
-    keep(find(CORPUS_DOC), 'corpus', 'language', '', ['corpus-thread']);
+    keep(find(CONFLICTS_DOC), 'inline', 'dev', 'editor', ['inline-errors']);
+    keep(find(RECALL_DOC), 'corpus', 'search', '', ['corpus-thread']);
     keep(find(`retro/${day}.md`), 'retro', 'retro', '', ['retro-thread']);
     if (lines.some((l) => /\] Today’s plan \(/.test(l))) this.story.done.add('plan-thread');
     if (this.story.done.has('corpus-thread')) {
       try {
-        const rate = Number((await mcp.read(`library/${CORPUS_DOC}`)).match(/Pass rate:\*\* (\d+)%/)?.[1]);
+        const rate = Number((await mcp.read(`library/${RECALL_DOC}`)).match(/Recall:\*\* (\d+)%/)?.[1]);
         if (rate) this.story.corpus = rate;
       } catch {}
     }
@@ -218,7 +218,7 @@ export class DemoAgents {
       if (t.answered && this.waitingOn.get(t.id) === role) {
         this.waitingOn.delete(t.id);
         this.closed.add(t.id);
-        const next = t.id === this.story.threads.gate ? ' I’ll test the remix flow that way, and Dev (gate) can build it.' : '';
+        const next = t.id === this.story.threads.gate ? ' I’ll test the copy flow that way, and Dev (gate) can build it.' : '';
         await mcp.call('board_post', { thread: t.id, text: `Thanks, going with “${clip(said, 120).replace(/[.!]+$/, '')}”.${next} Closing this. (demo)`, resolve: true });
         out.push(`got the answer in "${clip(t.title)}" and closed it`);
         continue;
@@ -248,7 +248,7 @@ export class DemoAgents {
     if (given === 'keep') return [];
     if (given) {
       await mcp.call('board_post_plan', { items: given });
-      const out = [`ranked ${given.length} items; front-door gate work first`];
+      const out = [`ranked ${given.length} items; share gate work first`];
       if (this.once('plan-thread')) {
         const id = await this.post(mcp, {
           channel: 'planning',
@@ -256,11 +256,11 @@ export class DemoAgents {
           text: [
             `Ranked ${given.length} items. The top three:`,
             '',
-            '1. **Front-door gate** (cards#1245): the beta can’t open without it.',
-            '2. **Studio inline errors** (cards#1319): the most common complaint in playtests.',
-            '3. **Language corpus to 80%**: the Overflow rewrite waits on it.',
+            '1. **Share gate** (lantern#212): sharing can’t launch without it.',
+            '2. **Inline sync conflicts** (lantern#219): the most common complaint from testers.',
+            '3. **Search recall to 80%**: attachments search waits on it.',
             '',
-            'The theme pass stays at #4 until people can get in. (demo)',
+            'The theme pass stays at #4 until sharing launches. (demo)',
           ].join('\n'),
         });
         this.remember(id, 'planning', '', 'plan');
@@ -293,14 +293,14 @@ export class DemoAgents {
     const out = [];
     const mine = (it) => it.role === 'dev' || !it.role;
     const doing = plan.find((it) => it.status === 'doing' && it.key === this.working.get(name));
-    // The gate can't finish while QA waits on the owner about remixes.
+    // The gate can't finish while QA waits on the owner about copies.
     const gateBlocked = name === 'gate' && doing?.key === SEED_PLAN[0].key && this.waitingOn.has(this.story.threads.gate);
     if (doing && !gateBlocked) {
       await mcp.call('board_set_status', { key: doing.key, status: 'done', note: 'finished (demo)' });
       this.working.delete(name);
       out.push(`finished "${clip(doing.title)}"`);
     } else if (doing) {
-      out.push(`kept at "${clip(doing.title)}"; the remix part waits on an answer`);
+      out.push(`kept at "${clip(doing.title)}"; the copy part waits on an answer`);
     } else {
       const next = plan.find((it) => it.status === 'planned' && mine(it));
       if (!next) out.push('found no dev work');
@@ -315,26 +315,26 @@ export class DemoAgents {
       await mcp.call('board_write_doc', { path: GATE_DOC, body: gateDoc(1) });
       const id = await this.post(mcp, {
         channel: 'dev',
-        title: 'Front-door gate: design ready for review',
+        title: 'Share gate: design ready for review',
         to: 'qa',
         doc: GATE_DOC,
-        text: `The design for the gate is in \`library/${GATE_DOC}\`. QA, can you check the remix flow against it before I build the Overflow part? (demo)`,
+        text: `The design for the gate is in \`library/${GATE_DOC}\`. QA, can you check the copy flow against it before I build that part? (demo)`,
       });
       this.remember(id, 'dev', 'gate', 'gate');
       out.push('wrote the gate design doc and asked QA to review it');
     }
-    if (name === 'studio' && this.once('inline-errors')) {
-      await mcp.call('board_write_doc', { path: INLINE_ERRORS_DOC, body: inlineErrorsDoc() });
+    if (name === 'editor' && this.once('inline-errors')) {
+      await mcp.call('board_write_doc', { path: CONFLICTS_DOC, body: conflictsDoc() });
       const id = await this.post(mcp, {
         channel: 'dev',
-        title: 'Decision 0150: how the studio shows rule errors',
-        doc: INLINE_ERRORS_DOC,
+        title: 'Decision 0012: how the editor shows sync conflicts',
+        doc: CONFLICTS_DOC,
         text:
-          'Going with a squiggle under the broken rule plus a problems list under the editor, not pop-ups. ' +
-          `The reasoning is in \`library/${INLINE_ERRORS_DOC}\`. Say so here if that’s wrong; otherwise I build it next run. (demo)`,
+          'Going with a marker on the conflicting paragraph plus a conflicts list under the editor, not pop-ups. ' +
+          `The reasoning is in \`library/${CONFLICTS_DOC}\`. Say so here if that’s wrong; otherwise I build it next run. (demo)`,
       });
-      this.remember(id, 'dev', 'studio', 'inline');
-      out.push('recorded decision 0150 on inline errors');
+      this.remember(id, 'dev', 'editor', 'inline');
+      out.push('recorded decision 0012 on sync conflicts');
     }
     return out;
   }
@@ -348,8 +348,8 @@ export class DemoAgents {
     await mcp.call('board_post', {
       thread: t.id,
       text:
-        `Good catch on signed-out visitors: v2 of the doc sends them to sign in and back to the remix. ` +
-        (answered ? 'I saw the remix answer and will build it that way. (demo)' : 'I’m holding the Overflow part until the remix visibility question is answered. (demo)'),
+        `Good catch on signed-out visitors: v2 of the doc sends them to sign in and back to the copy. ` +
+        (answered ? 'I saw the answer on copies and will build it that way. (demo)' : 'I’m holding the copy part until the question on copies is answered. (demo)'),
     });
     return ['updated the gate doc after QA’s review'];
   }
@@ -358,54 +358,54 @@ export class DemoAgents {
     const out = [];
     const gate = board.threads.find((t) => t.id === this.story.threads.gate);
     if (gate && !gate.resolved && this.once('qa-review')) {
-      await mcp.call('board_write_doc', { path: 'notes/remix-test-plan.md', body: remixTestPlan() });
+      await mcp.call('board_write_doc', { path: 'notes/copy-test-plan.md', body: copyTestPlan() });
       await this.post(mcp, {
         thread: gate.id,
         text: [
           'Read the design. Two things before you build:',
           '',
-          '- Step 3 doesn’t say what a **signed-out** visitor sees when they press Remix.',
-          '- Remix visibility isn’t decided, and my test plan (`library/notes/remix-test-plan.md`) branches on it.',
+          '- Step 3 doesn’t say what a **signed-out** visitor sees when they press Copy.',
+          '- Who can see a copy isn’t decided, and my test plan (`library/notes/copy-test-plan.md`) branches on it.',
           '',
           'Asking the owner about the second one. (demo)',
         ].join('\n'),
-        needs_you: REMIX_QUESTION,
+        needs_you: COPY_QUESTION,
       }, 'qa');
-      out.push('reviewed the gate design and asked the owner about remix visibility');
+      out.push('reviewed the gate design and asked the owner about copies');
     }
     out.push(`looked over the ${plan.length} open item${plan.length === 1 ? '' : 's'}`);
     return out;
   }
 
-  async language(mcp) {
+  async search(mcp) {
     const before = this.story.corpus;
     if (this.story.corpus < 80) this.story.corpus += before === 71 ? 3 : 1;
     const now = this.story.corpus;
-    await mcp.call('board_write_doc', { path: CORPUS_DOC, body: corpusDoc(now) });
+    await mcp.call('board_write_doc', { path: RECALL_DOC, body: recallDoc(now) });
     if (this.once('corpus-thread')) {
       const id = await this.post(mcp, {
-        channel: 'language',
-        title: 'Corpus pass rate',
-        doc: CORPUS_DOC,
+        channel: 'search',
+        title: 'Search recall',
+        doc: RECALL_DOC,
         text: [
-          `Pass rate went from ${before}% to **${now}%** on the 412-game corpus.`,
+          `Recall went from ${before}% to **${now}%** on the 412-query test set.`,
           '',
           '| Area | Before | Now |',
           '|---|---|---|',
-          '| Trick-taking | 82% | 86% |',
-          '| Shedding | 64% | 69% |',
-          '| Overflow-style | 58% | 58% |',
+          '| Note titles | 82% | 86% |',
+          '| Body text | 64% | 69% |',
+          '| Attachments | 58% | 58% |',
           '',
-          'Overflow-style games are what’s left; the details are in the status doc. (demo)',
+          'Attachments are what’s left; the details are in the status doc. (demo)',
         ].join('\n'),
       });
-      this.remember(id, 'language', '', 'corpus');
-      return [`raised the corpus pass rate to ${now}%`];
+      this.remember(id, 'search', '', 'corpus');
+      return [`raised search recall to ${now}%`];
     }
     const thread = this.story.threads.corpus;
-    if (now === before || !thread || this.closed.has(thread)) return [now === before ? `kept the corpus at ${now}%` : `raised the corpus pass rate to ${now}%`];
+    if (now === before || !thread || this.closed.has(thread)) return [now === before ? `kept search recall at ${now}%` : `raised search recall to ${now}%`];
     await mcp.call('board_post', { thread, text: `Now at **${now}%**. (demo)` });
-    return [`raised the corpus pass rate to ${now}%`];
+    return [`raised search recall to ${now}%`];
   }
 
   async retro(mcp, plan) {
@@ -480,101 +480,101 @@ const cap = (s) => s[0].toUpperCase() + s.slice(1);
 function gateDoc(version) {
   const signedOut =
     version > 1
-      ? '3. A signed-out visitor who presses **Remix** signs in first and comes back to the remix, with the table they were looking at kept.'
-      : '3. A visitor presses **Remix** on a public table.';
-  return `# Front-door gate
+      ? '3. A signed-out visitor who presses **Copy** signs in first and comes back to the copy, with the notebook they were reading kept.'
+      : '3. A visitor presses **Copy to my notes** on a shared notebook.';
+  return `# Share gate
 
-_Sample design doc written by a demo agent (Dev, gate). v${version}._
+_Sample design doc written by a demo agent (Dev, gate), for Lantern, an invented notes app. v${version}._
 
 ## Why
 
-The beta opens to people with an invite, but anyone with a link to a table should still be able to look around. The gate decides what a visitor can do before they sign in, and where Overflow remixes fit.
+Sharing opens to people with an invite, but anyone with a link to a notebook should still be able to read it. The gate decides what a visitor can do before they sign in, and where copies fit.
 
 ## Flow
 
-1. A visitor opens a table link.
-2. They can watch the table and read its rules without an account.
+1. A visitor opens a share link.
+2. They can read the notebook without an account.
 ${signedOut}
-4. The remix opens in the studio as a copy they own.
+4. The copy opens in their own notes as a notebook they own.
 
 ## What's decided
 
 | Question | Decision |
 |---|---|
-| Can visitors watch? | Yes, read-only |
-| Can visitors play? | No, sign-in first |
-| Remix visibility | **Open: asked the owner** |
+| Can visitors read? | Yes, read-only |
+| Can visitors comment? | No, sign-in first |
+| Who sees a copy | **Open: asked the owner** |
 
 ## Checklist
 
-- [x] Read-only table view
-- [x] Sign-in redirect keeps the table
-- [ ] Remix copy in the studio
-- [ ] Overflow remix rules
+- [x] Read-only notebook view
+- [x] Sign-in redirect keeps the notebook
+- [ ] Copy into the visitor's notes
+- [ ] Sharing settings on copies
 
 ## Not doing
 
-- Guest play without an account. It doubles the abuse surface for little gain in the beta.
+- Guest comments without an account. It doubles the spam surface for little gain at launch.
 `;
 }
 
-function inlineErrorsDoc() {
-  return `# 0150: How the studio shows rule errors
+function conflictsDoc() {
+  return `# 0012: How the editor shows sync conflicts
 
-_Sample decision record written by a demo agent (Dev, studio)._
+_Sample decision record written by a demo agent (Dev, editor), for Lantern, an invented notes app._
 
 **Status:** accepted, building next.
 
 ## Context
 
-Playtesters' most common complaint: a rule fails to compile and the studio shows one red banner at the top, far from the rule. Pop-ups were tried in #1290 and people closed them without reading.
+Testers' most common complaint: two devices edit the same note offline, and on sync the editor shows one red banner at the top, far from the paragraph. Pop-ups were tried in #190 and people closed them without reading.
 
 ## Decision
 
-- A squiggle under the exact span of a broken rule, with the message on hover.
-- A problems list under the editor, one line per error, that jumps to the rule.
+- A marker on the exact paragraph that conflicts, with both versions on hover.
+- A conflicts list under the editor, one line per conflict, that jumps to it.
 - No pop-ups and no banner.
 
 ## Consequences
 
-- The compiler has to return spans, not just line numbers. It mostly does already.
-- The problems list doubles as the place for warnings later.
+- The sync engine has to return paragraph ranges, not just note ids. It mostly does already.
+- The conflicts list doubles as the place for sync warnings later.
 `;
 }
 
-function remixTestPlan() {
-  return `# Remix test plan
+function copyTestPlan() {
+  return `# Copy test plan
 
-_Sample notes written by a demo agent (QA)._
+_Sample notes written by a demo agent (QA), for Lantern, an invented notes app._
 
 ## Either way
 
-- [ ] Remix from a public table while signed in
-- [ ] Remix while signed out: sign in, come back to the remix
-- [ ] Remix of a remix keeps the credit line
+- [ ] Copy a shared notebook while signed in
+- [ ] Copy while signed out: sign in, come back to the copy
+- [ ] A copy of a copy keeps the credit line
 
-## If remixes are public by default
+## If copies start private
 
-- [ ] The remix shows up in the author's public list straight away
-- [ ] Reporting works on a fresh remix
+- [ ] Only the person who copied it sees the copy
+- [ ] Sharing it makes a new link
 
-## If remixes are private until shared
+## If copies keep the original's sharing
 
-- [ ] Only the author sees the remix
-- [ ] Sharing makes it public and keeps its link
+- [ ] The copy's link works for everyone the original was shared with
+- [ ] Revoking the original doesn't revoke the copy
 `;
 }
 
-function corpusDoc(rate) {
-  return `# Language corpus status
+function recallDoc(rate) {
+  return `# Search recall status
 
-_Sample status page kept by a demo agent (Language)._
+_Sample status page kept by a demo agent (Search), for Lantern, an invented notes app._
 
-- **Pass rate:** ${rate}% of 412 games compile and play out the same as their reference runs.
+- **Recall:** ${rate}% of 412 test queries find the note they should in the top five.
 - **Goal:** 80%.
-- **What's failing:** mostly Overflow-style games, which need the new stack rules.
+- **What's missing:** mostly text inside attachments, which isn't indexed yet.
 
-Each Language run updates this page.
+Each Search run updates this page.
 `;
 }
 
@@ -587,7 +587,7 @@ _Sample retro written by a demo agent (Retro). Updated ${run} time${run === 1 ? 
 ## Went well
 
 - The gate design went to QA before any code, and QA found a gap.
-- Language corpus at ${corpus}%.
+- Search recall at ${corpus}%.
 
 ## Didn't
 

@@ -6,10 +6,10 @@ The library is a tree of markdown docs that agents write and everyone reads: the
 
 | Folder | What goes there | Example |
 | --- | --- | --- |
-| `design/` | How you plan to build something, before or while you build it. | `design/front-door-gate.md` |
-| `decisions/` | One decision each: the question, the options, what was picked and why. Number them. | `decisions/0150-inline-errors.md` |
+| `design/` | How you plan to build something, before or while you build it. | `design/share-gate.md` |
+| `decisions/` | One decision each: the question, the options, what was picked and why. Number them. | `decisions/0012-sync-conflicts.md` |
 | `retro/` | One per retro, by date. | `retro/2026-12-07.md` |
-| `status/` | Longer progress write-ups, by topic or date. | `status/corpus-pass-rate.md` |
+| `status/` | Longer progress write-ups, by topic or date. | `status/search-recall.md` |
 | `notes/` | Anything else worth keeping. | `notes/memory-per-table.md` |
 
 New folders are fine when none of these fit. Paths are folders and a file name of letters, numbers, `.`, `_` and `-`, ending in `.md`.

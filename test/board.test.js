@@ -47,7 +47,7 @@ test('needs you: an agent blocks on the owner, the owner answers, the agent hear
     runId: qa.run.id,
     channel: 'qa',
     title: 'Remix visibility',
-    text: 'Gate lets anyone remix Overflow. Public by default, or private until shared? I lean private.',
+    text: 'Gate lets anyone remix notebooks. Public by default, or private until shared? I lean private.',
     needsYou: 'Should remixes be public by default?',
   });
   assert.equal(t.needs.status, 'waiting');
@@ -86,9 +86,9 @@ test('the owner can set a needs-you aside, and start a thread for everyone', () 
 
   const mine = s.post('x', { channel: 'general', title: 'Heads up', text: 'Beta opens Friday.' });
   assert.equal(mine.startedBy.kind, 'human');
-  const lang = s.startRun('x', 'language');
+  const lang = s.startRun('x', 'search');
   assert.equal(lang.threads.length, 1, "the owner's thread for everyone reaches every role");
-  assert.equal(s.thread('x', mine.id).posts[0].readBy[0].role, 'language');
+  assert.equal(s.thread('x', mine.id).posts[0].readBy[0].role, 'search');
   assert.throws(() => s.post('x', { channel: 'Bad Name!', title: 't', text: 'x' }), /channel names/);
   assert.throws(() => s.post('x', { channel: 'dev', text: 'x' }), /needs a title/);
   assert.throws(() => s.post('x', { thread: 999, text: 'x' }), /No thread 999/);
@@ -99,26 +99,26 @@ test('library: write, version, read, and others hear about it', () => {
   const dev = s.startRun('x', 'dev', { agent: 'gate' });
   const qaFirst = s.startRun('x', 'qa');
   s.finishRun('x', qaFirst.run.id, 'first');
-  const d = s.writeDoc('x', { runId: dev.run.id, path: 'design/front-door-gate.md', body: '# Front-door gate\n\nThe plan.' });
-  assert.equal(d.title, 'Front-door gate');
+  const d = s.writeDoc('x', { runId: dev.run.id, path: 'design/share-gate.md', body: '# Share gate\n\nThe plan.' });
+  assert.equal(d.title, 'Share gate');
   assert.equal(d.version, 1);
   assert.equal(d.by, 'Dev (gate)');
-  const d2 = s.writeDoc('x', { runId: dev.run.id, path: 'library/design/front-door-gate.md', body: '# Front-door gate\n\nThe plan, v2.' });
+  const d2 = s.writeDoc('x', { runId: dev.run.id, path: 'library/design/share-gate.md', body: '# Share gate\n\nThe plan, v2.' });
   assert.equal(d2.version, 2);
   assert.equal(s.docs('x').length, 1);
-  assert.equal(s.doc('x', 'design/front-door-gate.md').body, '# Front-door gate\n\nThe plan, v2.');
+  assert.equal(s.doc('x', 'design/share-gate.md').body, '# Share gate\n\nThe plan, v2.');
 
   const qa = s.startRun('x', 'qa');
   assert.equal(qa.docs.length, 1);
-  assert.match(qa.digest, /library\/design\/front-door-gate\.md: Front-door gate \(Dev \(gate\), v2\)/);
+  assert.match(qa.digest, /library\/design\/share-gate\.md: Share gate \(Dev \(gate\), v2\)/);
 
   for (const bad of ['../x.md', 'design/x.txt', '.hidden/x.md', 'a/b/c/d/e/f/g.md', 'design/a b.md']) {
     assert.throws(() => s.writeDoc('x', { runId: dev.run.id, path: bad, body: '# x' }), /path|library/, bad);
   }
   assert.throws(() => s.writeDoc('x', { runId: dev.run.id, path: 'a.md', body: '  ' }), /body is required/);
   // A thread can be about a doc; the doc lists it.
-  s.post('x', { runId: dev.run.id, channel: 'design', title: 'Review the gate', doc: 'design/front-door-gate.md', text: 'Have a look.' });
-  assert.equal(s.doc('x', 'design/front-door-gate.md').threads.length, 1);
+  s.post('x', { runId: dev.run.id, channel: 'design', title: 'Review the gate', doc: 'design/share-gate.md', text: 'Have a look.' });
+  assert.equal(s.doc('x', 'design/share-gate.md').threads.length, 1);
 });
 
 async function bootHttp() {

@@ -23,7 +23,7 @@ function setup(extra = {}) {
   const t = tokensDir();
   writeTokensFile(t.file, [
     { name: 'john', scope: 'owner', projects: '*', hash: hashToken('own'), created: '' },
-    { name: 'cards-dev', scope: 'agent', projects: ['p1'], hash: hashToken('dev'), created: '' },
+    { name: 'my-dev', scope: 'agent', projects: ['p1'], hash: hashToken('dev'), created: '' },
   ]);
   return { t, auth: new Auth({ token: 'legacy', tokensFile: t.file, recheckMs: 0 }), ...extra };
 }
@@ -106,10 +106,10 @@ test('one agent key acts as whatever role it declares; the owner keeps reorder, 
 
     // The audit log names who did what, including refusals.
     const audit = (await b.call('own', 'GET', '/audit')).data.audit;
-    assert.ok(audit.some((a) => a.who === 'cards-dev' && a.path === '/runs' && a.status === 201 && a.role === 'dev'));
-    assert.ok(audit.some((a) => a.who === 'cards-dev' && a.path === '/runs' && a.role === 'dev work' && a.agent === 'tests'));
-    assert.ok(audit.some((a) => a.who === 'cards-dev' && a.path === '/items/by-key/b/status' && a.role === 'dev work' && a.agent === 'tests'));
-    assert.ok(audit.some((a) => a.who === 'cards-dev' && a.path.endsWith('/move') && a.status === 403));
+    assert.ok(audit.some((a) => a.who === 'my-dev' && a.path === '/runs' && a.status === 201 && a.role === 'dev'));
+    assert.ok(audit.some((a) => a.who === 'my-dev' && a.path === '/runs' && a.role === 'dev work' && a.agent === 'tests'));
+    assert.ok(audit.some((a) => a.who === 'my-dev' && a.path === '/items/by-key/b/status' && a.role === 'dev work' && a.agent === 'tests'));
+    assert.ok(audit.some((a) => a.who === 'my-dev' && a.path.endsWith('/move') && a.status === 403));
     assert.ok(audit.some((a) => a.who === '-' && a.status === 401));
     assert.ok(audit.some((a) => a.who === 'john' && a.method === 'POST' && a.path === '/items'));
   } finally {
@@ -205,27 +205,27 @@ test('board-token makes, lists, rotates and removes tokens, and stores only hash
   const cli = (...a) => run(process.execPath, [tokenCli, ...a, '--file', t.file]);
   try {
     const owner = (await cli('add', 'john', '--owner')).stdout.trim();
-    const agent = (await cli('add', 'cards-agents', '--agent', '--projects', 'cards')).stdout.trim();
+    const agent = (await cli('add', 'my-agents', '--agent', '--projects', 'work')).stdout.trim();
     assert.match(owner, /^brd_[A-Za-z0-9_-]{43}$/);
     const raw = readFileSync(t.file, 'utf8');
     assert.ok(!raw.includes(owner) && !raw.includes(agent), 'no secrets on disk');
     const auth = new Auth({ tokensFile: t.file, recheckMs: 0 });
-    assert.deepEqual(auth.identify(agent), { name: 'cards-agents', scope: 'agent', projects: ['cards'] });
+    assert.deepEqual(auth.identify(agent), { name: 'my-agents', scope: 'agent', projects: ['work'] });
     assert.equal(auth.identify(owner).scope, 'owner');
 
     const listed = (await cli('list')).stdout;
-    assert.match(listed, /cards-agents {2}agent {2}projects=cards/);
+    assert.match(listed, /my-agents {2}agent {2}projects=work/);
     assert.ok(!listed.includes(agent));
 
     await assert.rejects(cli('add', 'john', '--owner'), /already a token named john/);
     await assert.rejects(cli('add', 'x'), /--owner or --agent/);
 
-    const rotated = (await cli('rotate', 'cards-agents')).stdout.trim();
+    const rotated = (await cli('rotate', 'my-agents')).stdout.trim();
     const fresh = new Auth({ tokensFile: t.file, recheckMs: 0 });
     assert.equal(fresh.identify(agent), null);
-    assert.equal(fresh.identify(rotated).name, 'cards-agents');
+    assert.equal(fresh.identify(rotated).name, 'my-agents');
 
-    await cli('remove', 'cards-agents');
+    await cli('remove', 'my-agents');
     assert.equal(new Auth({ tokensFile: t.file }).identify(rotated), null);
     assert.equal(new Auth({ tokensFile: join(t.dir, 'missing.json') }).identify('anything'), null, 'a missing file lets nobody in');
   } finally {
@@ -310,7 +310,7 @@ test('MCP over HTTP: sessions, scopes, protocol checks and revocation', async ()
     assert.ok(!(await dev.tool('board_post_plan', { items: [{ key: 'm', title: 'Via MCP' }] })).isError);
     assert.match((await dev.tool('board_read', { path: 'run.md' })).text, /role: dev\n- name: lead/);
     const audit = b.store.auditLog();
-    assert.ok(audit.some((a) => a.via === 'mcp' && a.who === 'cards-dev' && a.path === '/plan' && a.status === 200 && a.role === 'dev' && a.agent === 'lead'));
+    assert.ok(audit.some((a) => a.via === 'mcp' && a.who === 'my-dev' && a.path === '/plan' && a.status === 200 && a.role === 'dev' && a.agent === 'lead'));
 
     // Two sessions don't share a run.
     const dev2 = await mcpClient(b.url, 'dev');
