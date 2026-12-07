@@ -3,9 +3,10 @@ import { readFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { timingSafeEqual } from 'node:crypto';
 import { Store, BoardError } from './store.js';
 import { ROTATION } from './simulate.js';
+import { Auth, AuthError, RateLimit, canProject, needOwner, needRole } from './auth.js';
+import { createMcpHttp } from './mcp-http.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(here, '..', 'public');
@@ -16,27 +17,205 @@ const STATIC = {
 };
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_BODY = 1_000_000;
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const REALM = 'Bearer realm="agent-board"';
+const FAILED_AUTH_PER_MINUTE = 30;
+const STREAMS_PER_TOKEN = 10;
 
 /**
  * Build the HTTP server. Exported so tests can run it on a random port.
- * @param {{store: Store, token?: string, simulator?: import('./simulate.js').Simulator}} opts
+ * See docs/SECURITY.md for what each option guards.
+ * @param {{
+ *   store: Store,
+ *   token?: string,            one owner token for everything (the original setup)
+ *   auth?: Auth,               per-role tokens; built from `token` when absent
+ *   simulator?: import('./simulate.js').Simulator,
+ *   mcp?: boolean,             serve MCP over HTTP at /api/p/<project>/mcp
+ *   origins?: string[],        extra browser origins allowed to call the API
+ *   allowOpen?: boolean,       no tokens and reachable beyond localhost: skip the Host check
+ *   rateLimit?: number,        requests per minute per token; 0 turns it off
+ *   trustProxy?: boolean,      take the client IP from X-Forwarded-For
+ * }} opts
  */
-export function createBoardServer({ store, token, simulator }) {
-  const tokenBuf = token ? Buffer.from(token) : null;
+export function createBoardServer({ store, token, auth, simulator, mcp = false, origins = [], allowOpen = false, rateLimit = 600, trustProxy = false }) {
+  auth ??= new Auth({ token });
+  const limiter = new RateLimit({ perMinute: rateLimit });
+  // Wrong tokens are counted per client IP, so guessing can't flood the audit log.
+  const failLimiter = new RateLimit({ perMinute: FAILED_AUTH_PER_MINUTE });
+  const streams = new Map();
+  const allowedOrigins = new Set(origins.map((o) => o.replace(/\/$/, '')));
 
-  function authorized(req, url) {
-    if (!tokenBuf) return true;
-    const header = req.headers.authorization || '';
-    // EventSource can't send headers, so the live stream alone may pass the token in the URL.
-    const fromQuery = req.method === 'GET' && url.pathname.endsWith('/stream') ? url.searchParams.get('token') : '';
-    const given = header.startsWith('Bearer ') ? header.slice(7) : fromQuery || '';
-    const buf = Buffer.from(given);
-    return buf.length === tokenBuf.length && timingSafeEqual(buf, tokenBuf);
+  /** One API call, from HTTP or from an MCP session. Never throws. */
+  async function dispatch(ctx) {
+    let status, data, headers;
+    try {
+      ({ status, data } = await route(ctx));
+    } catch (err) {
+      ({ status, data, headers } = failure(err));
+    }
+    if (ctx.method !== 'GET' || status === 401 || status === 403) {
+      safeAudit({ who: ctx.who?.name, scope: ctx.who?.scope, ip: ctx.ip, via: ctx.via, method: ctx.method, project: ctx.project, path: ctx.rest, status });
+    }
+    return { status, data, headers };
   }
 
-  return createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
+  // Which role an agent call acts as: its run's role, or the role it names.
+  function actingRole(project, b) {
+    if (b.run !== undefined && b.run !== null && b.run !== '') return store.run(project, String(b.run)).role;
+    return b.role;
+  }
+
+  async function route({ method, rest, project, who, body, query }) {
+    const r = `${method} ${rest}`;
+    let x;
+
+    if (project === null) {
+      if (r === 'GET /projects') return ok({ projects: store.projects().filter((p) => canProject(who, p)) });
+      if (r === 'GET /audit') {
+        needOwner(who);
+        return ok({ audit: store.auditLog({ projects: who.projects, limit: query?.get('limit') }) });
+      }
+      return reply(404, { error: 'Not found' });
+    }
+
+    if (!canProject(who, project)) throw new AuthError(403, `This token isn't for project ${project}`, { scope: `project:${project}` });
+
+    if (r === 'GET /state') {
+      const state = store.state(project);
+      if (simulator?.project !== project) return ok({ ...state, simulated: false });
+      // Only offer roles that actually run in try mode.
+      return ok({ ...state, simulated: true, roles: [...new Set(ROTATION)] });
+    }
+    if (r === 'POST /simulate') {
+      needOwner(who);
+      if (simulator?.project !== project) return reply(404, { error: 'No simulated agents here' });
+      const b = await body();
+      try {
+        return ok({ run: b.role ? simulator.run(b.role) : simulator.next() });
+      } catch (err) {
+        if (err instanceof BoardError) throw err;
+        return reply(400, { error: err.message });
+      }
+    }
+    if (r === 'GET /plan') return ok({ plan: store.plan(project) });
+
+    // Agent side: the owner may act as any role; an agent token only as its own.
+    if (r === 'POST /runs') {
+      const b = await body();
+      needRole(who, b.role);
+      return reply(201, store.startRun(project, b.role));
+    }
+    if ((x = rest.match(/^\/runs\/([^/]+)\/finish$/)) && method === 'POST') {
+      const id = decodeURIComponent(x[1]);
+      needRole(who, store.run(project, id).role);
+      const b = await body();
+      return ok({ run: store.finishRun(project, id, b.summary) });
+    }
+    if (r === 'PUT /plan') {
+      const b = await body();
+      needRole(who, actingRole(project, b));
+      return ok(store.pushPlan(project, { runId: b.run, role: b.role, items: b.items }));
+    }
+    if ((x = rest.match(/^\/items\/by-key\/(.+)\/status$/)) && method === 'POST') {
+      const b = await body();
+      needRole(who, actingRole(project, b));
+      const item = store.setStatus(project, decodeURIComponent(x[1]), b.status, { runId: b.run, role: b.role, note: b.note });
+      return ok({ item });
+    }
+    if ((x = rest.match(/^\/asks\/(\d+)\/answer$/)) && method === 'POST') {
+      const b = await body();
+      needRole(who, actingRole(project, b));
+      return ok({ message: store.answer(project, Number(x[1]), { runId: b.run, role: b.role, text: b.text }) });
+    }
+    if ((x = rest.match(/^\/tells\/(\d+)\/ack$/)) && method === 'POST') {
+      const b = await body();
+      needRole(who, actingRole(project, b));
+      return ok({ message: store.ack(project, Number(x[1]), { runId: b.run, role: b.role, note: b.note, handled: !!b.handled }) });
+    }
+
+    // Human side: only the owner reorders, pins, asks and tells.
+    if (r === 'POST /asks' || r === 'POST /tells') {
+      needOwner(who);
+      const b = await body();
+      const kind = rest === '/asks' ? 'ask' : 'tell';
+      return reply(201, { message: store.humanMessage(project, kind, { text: b.text, role: b.role }) });
+    }
+    if ((x = rest.match(/^\/messages\/(\d+)\/close$/)) && method === 'POST') {
+      needOwner(who);
+      return ok({ message: store.humanCloseMessage(project, Number(x[1])) });
+    }
+    if (r === 'POST /items') {
+      needOwner(who);
+      const b = await body();
+      return reply(201, { plan: store.humanAdd(project, b) });
+    }
+    if ((x = rest.match(/^\/items\/(\d+)\/move$/)) && method === 'POST') {
+      needOwner(who);
+      const b = await body();
+      return ok({ plan: store.humanMove(project, Number(x[1]), b.to) });
+    }
+    if ((x = rest.match(/^\/items\/(\d+)\/unpin$/)) && method === 'POST') {
+      needOwner(who);
+      return ok({ plan: store.humanUnpin(project, Number(x[1])) });
+    }
+    return reply(404, { error: 'Not found' });
+  }
+
+  const mcpHttp = mcp ? createMcpHttp({ dispatch, audit: (e) => safeAudit(e), maxBody: MAX_BODY }) : null;
+
+  function clientIp(req) {
+    if (trustProxy) {
+      // The proxy appends the address it saw; anything before that came from the client.
+      const fwd = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+      if (fwd) return fwd;
+    }
+    return req.socket.remoteAddress || '';
+  }
+
+  // Browsers send Origin on cross-site calls. Only the board's own page (or an
+  // origin the self-hoster lists) may call the API from a browser.
+  function originAllowed(req) {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    if (allowedOrigins.has(origin)) return true;
     try {
+      return new URL(origin).host === req.headers.host;
+    } catch {
+      return false;
+    }
+  }
+
+  // With no tokens, the board trusts whoever connects, so it must only answer
+  // to localhost names. This also stops DNS rebinding from another site.
+  function hostAllowed(req) {
+    if (allowOpen || !auth.open) return true;
+    const host = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    return LOOPBACK.has(host);
+  }
+
+  const refuse = (req, res, ip, path, status, error, headers) => {
+    safeAudit({ who: '-', ip, method: req.method, path, status });
+    return send(res, status, { error }, headers);
+  };
+
+  function safeAudit(entry) {
+    try {
+      store.audit(entry);
+    } catch (err) {
+      console.error('audit failed', err);
+    }
+  }
+
+  async function handle(req, res) {
+    const ip = clientIp(req);
+    let who = null;
+    let url = null;
+    try {
+      try {
+        url = new URL(req.url, 'http://localhost');
+      } catch {
+        return send(res, 400, { error: 'Bad URL' });
+      }
       if (req.method === 'GET' && STATIC[url.pathname]) {
         const [file, type] = STATIC[url.pathname];
         res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' });
@@ -45,105 +224,91 @@ export function createBoardServer({ store, token, simulator }) {
       }
       if (url.pathname === '/healthz') return send(res, 200, { ok: true });
       if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
-      if (!authorized(req, url)) return send(res, 401, { error: 'Missing or wrong token' });
+      if (!hostAllowed(req)) return refuse(req, res, ip, url.pathname, 403, 'This board has no tokens, so it only answers on localhost');
+      if (!originAllowed(req)) return refuse(req, res, ip, url.pathname, 403, 'Origin not allowed');
 
-      if (req.method === 'GET' && url.pathname === '/api/projects') {
-        return send(res, 200, { projects: store.projects() });
+      const header = req.headers.authorization || '';
+      // EventSource can't send headers, so the live stream alone may pass the token in the URL.
+      const fromQuery = req.method === 'GET' && url.pathname.endsWith('/stream') ? url.searchParams.get('token') : '';
+      const given = /^Bearer /i.test(header) ? header.slice(7).trim() : fromQuery || '';
+      who = auth.identify(given);
+      if (!who) {
+        failLimiter.hit(`ip:${ip}`); // over the limit: 429, and no audit row
+        return refuse(req, res, ip, url.pathname, 401, 'Missing or wrong token', { 'www-authenticate': REALM });
       }
+      if (!auth.open) limiter.hit(who.name);
 
+      let project = null;
+      let rest = url.pathname.slice(4); // after /api
       const m = url.pathname.match(/^\/api\/p\/([^/]+)(\/.*)?$/);
-      if (!m) return send(res, 404, { error: 'Not found' });
-      const project = decodeURIComponent(m[1]);
-      if (!PROJECT.test(project)) return send(res, 400, { error: 'Bad project name' });
-      const rest = m[2] || '/';
-      const route = `${req.method} ${rest}`;
-      let x;
+      if (m) {
+        project = decodeURIComponent(m[1]);
+        if (!PROJECT.test(project)) return send(res, 400, { error: 'Bad project name' });
+        rest = m[2] || '/';
+      } else if (url.pathname.startsWith('/api/p/')) {
+        return send(res, 404, { error: 'Not found' });
+      }
 
-      if (route === 'GET /state') {
-        const state = store.state(project);
-        if (simulator?.project !== project) return send(res, 200, { ...state, simulated: false });
-        // Only offer roles that actually run in try mode.
-        return send(res, 200, { ...state, simulated: true, roles: [...new Set(ROTATION)] });
+      if (project !== null && rest === '/mcp') {
+        if (!mcpHttp) return send(res, 404, { error: 'MCP over HTTP is off. Start the server with BOARD_MCP=1.' });
+        if (!canProject(who, project)) throw new AuthError(403, `This token isn't for project ${project}`, { scope: `project:${project}` });
+        return await mcpHttp.handle(req, res, { project, who, ip });
       }
-      if (route === 'POST /simulate') {
-        if (simulator?.project !== project) return send(res, 404, { error: 'No simulated agents here' });
-        const b = await body(req);
-        try {
-          return send(res, 200, { run: b.role ? simulator.run(b.role) : simulator.next() });
-        } catch (err) {
-          if (err instanceof BoardError) throw err;
-          return send(res, 400, { error: err.message });
-        }
-      }
-      if (route === 'GET /plan') return send(res, 200, { plan: store.plan(project) });
-      if (route === 'GET /stream') return stream(req, res, store, project);
-
-      // Agent side
-      if (route === 'POST /runs') {
-        const b = await body(req);
-        return send(res, 201, store.startRun(project, b.role));
-      }
-      if ((x = rest.match(/^\/runs\/([^/]+)\/finish$/)) && req.method === 'POST') {
-        const b = await body(req);
-        return send(res, 200, { run: store.finishRun(project, decodeURIComponent(x[1]), b.summary) });
-      }
-      if (route === 'PUT /plan') {
-        const b = await body(req);
-        return send(res, 200, store.pushPlan(project, { runId: b.run, role: b.role, items: b.items }));
-      }
-      if ((x = rest.match(/^\/items\/by-key\/(.+)\/status$/)) && req.method === 'POST') {
-        const b = await body(req);
-        const item = store.setStatus(project, decodeURIComponent(x[1]), b.status, {
-          runId: b.run,
-          role: b.role,
-          note: b.note,
+      if (project !== null && req.method === 'GET' && rest === '/stream') {
+        if (!canProject(who, project)) throw new AuthError(403, `This token isn't for project ${project}`, { scope: `project:${project}` });
+        const open = streams.get(who.name) || 0;
+        if (open >= STREAMS_PER_TOKEN) throw new AuthError(429, 'Too many open live streams for this token', { retryAfter: 30 });
+        streams.set(who.name, open + 1);
+        req.on('close', () => {
+          const n = (streams.get(who.name) || 1) - 1;
+          if (n) streams.set(who.name, n);
+          else streams.delete(who.name);
         });
-        return send(res, 200, { item });
+        return stream(req, res, store, project);
       }
 
-      if ((x = rest.match(/^\/asks\/(\d+)\/answer$/)) && req.method === 'POST') {
-        const b = await body(req);
-        return send(res, 200, { message: store.answer(project, Number(x[1]), { runId: b.run, role: b.role, text: b.text }) });
-      }
-      if ((x = rest.match(/^\/tells\/(\d+)\/ack$/)) && req.method === 'POST') {
-        const b = await body(req);
-        const message = store.ack(project, Number(x[1]), { runId: b.run, role: b.role, note: b.note, handled: !!b.handled });
-        return send(res, 200, { message });
-      }
-
-      // Human side
-      if (route === 'POST /asks' || route === 'POST /tells') {
-        const b = await body(req);
-        const kind = rest === '/asks' ? 'ask' : 'tell';
-        return send(res, 201, { message: store.humanMessage(project, kind, { text: b.text, role: b.role }) });
-      }
-      if ((x = rest.match(/^\/messages\/(\d+)\/close$/)) && req.method === 'POST') {
-        return send(res, 200, { message: store.humanCloseMessage(project, Number(x[1])) });
-      }
-      if (route === 'POST /items') {
-        const b = await body(req);
-        return send(res, 201, { plan: store.humanAdd(project, b) });
-      }
-      if ((x = rest.match(/^\/items\/(\d+)\/move$/)) && req.method === 'POST') {
-        const b = await body(req);
-        return send(res, 200, { plan: store.humanMove(project, Number(x[1]), b.to) });
-      }
-      if ((x = rest.match(/^\/items\/(\d+)\/unpin$/)) && req.method === 'POST') {
-        return send(res, 200, { plan: store.humanUnpin(project, Number(x[1])) });
-      }
-      return send(res, 404, { error: 'Not found' });
+      const out = await dispatch({ method: req.method, rest, project, who, ip, via: 'http', query: url.searchParams, body: () => body(req) });
+      return send(res, out.status, out.data, out.headers);
     } catch (err) {
-      if (err instanceof BoardError) return send(res, err.status, { error: err.message });
-      if (err instanceof SyntaxError) return send(res, 400, { error: 'Body must be JSON' });
-      if (err instanceof URIError) return send(res, 400, { error: 'Bad URL encoding' });
-      console.error(err);
-      return send(res, 500, { error: 'Server error' });
+      const out = failure(err);
+      if (err instanceof AuthError && err.status !== 429) {
+        safeAudit({ who: who?.name, scope: who?.scope, ip, method: req.method, path: url?.pathname || '?', status: out.status });
+      }
+      if (res.headersSent) return res.end();
+      return send(res, out.status, out.data, out.headers);
     }
+  }
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      console.error(err);
+      if (!res.headersSent) send(res, 500, { error: 'Server error' });
+      else res.end();
+    });
   });
+  server.mcpSessions = mcpHttp?.sessions;
+  return server;
 }
 
-function send(res, status, data) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+const ok = (data) => ({ status: 200, data });
+const reply = (status, data) => ({ status, data });
+
+function failure(err) {
+  if (err instanceof AuthError) {
+    const headers = {};
+    if (err.status === 403) headers['www-authenticate'] = `Bearer error="insufficient_scope", scope="${err.scope}"`;
+    if (err.status === 429) headers['retry-after'] = String(err.retryAfter);
+    return { status: err.status, data: { error: err.message }, headers };
+  }
+  if (err instanceof BoardError) return { status: err.status, data: { error: err.message } };
+  if (err instanceof SyntaxError) return { status: 400, data: { error: 'Body must be JSON' } };
+  if (err instanceof URIError) return { status: 400, data: { error: 'Bad URL encoding' } };
+  console.error(err);
+  return { status: 500, data: { error: 'Server error' } };
+}
+
+function send(res, status, data, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers });
   res.end(JSON.stringify(data));
 }
 
@@ -179,16 +344,50 @@ function stream(req, res, store, project) {
   });
 }
 
+/** Settings for `node src/server.js`, from the environment. Exported for tests. */
+export function envOptions(env = process.env) {
+  const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+  return {
+    host: env.HOST || '127.0.0.1',
+    port: Number(env.PORT || 4747),
+    token: env.BOARD_TOKEN || '',
+    tokensFile: env.BOARD_TOKENS_FILE || '',
+    mcp: env.BOARD_MCP === '1',
+    origins: list(env.BOARD_ALLOWED_ORIGINS),
+    allowOpen: env.BOARD_ALLOW_OPEN === '1',
+    rateLimit: env.BOARD_RATE_LIMIT === undefined ? 600 : Number(env.BOARD_RATE_LIMIT),
+    trustProxy: env.BOARD_TRUST_PROXY === '1',
+  };
+}
+
+/** Refuse to start an open board that the network can reach. Returns an error message or ''. */
+export function startupProblem(opts) {
+  const open = !opts.token && !opts.tokensFile;
+  if (open && !LOOPBACK.has(opts.host) && !opts.allowOpen) {
+    return `HOST=${opts.host} would let anyone on the network use this board, and no tokens are set. ` +
+      'Set BOARD_TOKENS_FILE (see docs/SECURITY.md) or BOARD_TOKEN, or BOARD_ALLOW_OPEN=1 if you really mean it.';
+  }
+  return '';
+}
+
 // Run directly: `node src/server.js`
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', err));
+  const opts = envOptions();
+  const problem = startupProblem(opts);
+  if (problem) {
+    console.error(problem);
+    process.exit(1);
+  }
   const dbPath = process.env.BOARD_DB || join(here, '..', 'data', 'board.db');
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
   const store = new Store(dbPath, { owner: process.env.BOARD_OWNER || 'Owner' });
-  const port = Number(process.env.PORT || 4747);
-  const host = process.env.HOST || '127.0.0.1';
-  const server = createBoardServer({ store, token: process.env.BOARD_TOKEN || '' });
-  server.listen(port, host, () => {
-    console.log(`agent-board on http://${host}:${port}  (db: ${dbPath})`);
-    if (!process.env.BOARD_TOKEN) console.log('No BOARD_TOKEN set: anyone who can reach this port can use it.');
+  const auth = new Auth({ token: opts.token, tokensFile: opts.tokensFile });
+  const server = createBoardServer({ store, auth, ...opts });
+  server.listen(opts.port, opts.host, () => {
+    console.log(`agent-board on http://${opts.host}:${opts.port}  (db: ${dbPath})`);
+    if (auth.open) console.log('No tokens set: anyone who can reach this port can use it.');
+    else console.log(`Tokens: ${[opts.token && 'BOARD_TOKEN', opts.tokensFile].filter(Boolean).join(' + ')}`);
+    if (opts.mcp) console.log(`MCP over HTTP at /api/p/<project>/mcp`);
   });
 }

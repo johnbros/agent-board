@@ -109,7 +109,7 @@ One page, no build step: the plan on the left; "Talk to the agents" (ask or tell
 - **Node 26 (the current LTS) with its built-in SQLite.** Zero dependencies: nothing to install, nothing to audit, and one command to run. SQLite is plenty for one owner and a handful of runs. (`node:sqlite` loads without a warning on 26; the scripts still pass `--disable-warning=ExperimentalWarning` in case a later feature is flagged. If it changes under us, `better-sqlite3` is a near drop-in.)
 - **Plain JavaScript page.** The page is small. A framework would add a build step before it adds value. If the page grows (Ask threads, a timeline view), moving it to a framework is a contained change.
 - **Server-sent events** for live updates: one-way, works through proxies, no extra library.
-- **One shared token** for now. See open questions.
+- **Tokens per role.** An owner token for the human, agent tokens that act only as their roles; the old single token still works. See [SECURITY.md](SECURITY.md).
 
 ## Self-hosting
 
@@ -119,12 +119,12 @@ The intended home is John's Ubuntu server (16 GB RAM, also his CI runner). The s
 # /etc/systemd/system/agent-board.service
 [Service]
 WorkingDirectory=/opt/agent-board
-Environment=BOARD_OWNER=John BOARD_TOKEN=change-me BOARD_DB=/var/lib/agent-board/board.db HOST=127.0.0.1 PORT=4747
+Environment=BOARD_OWNER=John BOARD_TOKENS_FILE=/var/lib/agent-board/tokens.json BOARD_MCP=1 BOARD_TRUST_PROXY=1 BOARD_DB=/var/lib/agent-board/board.db HOST=127.0.0.1 PORT=4747
 ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/server.js
 Restart=on-failure
 ```
 
-Put HTTPS in front (Caddy or nginx, or a Cloudflare Tunnel) and keep the token on. Backups are copying one SQLite file. Nothing here is deployed yet; that's John's call and his box.
+Put HTTPS in front (Caddy or nginx, or a Cloudflare Tunnel) and keep tokens on; the full checklist is in [SECURITY.md](SECURITY.md). Backups are copying one SQLite file. Nothing here is deployed yet; that's John's call and his box.
 
 ## Cards integration sketch
 
@@ -158,7 +158,7 @@ Owner-added items have keys like `owner-1a2b3c4d`. Planning keeps them in its pl
 2. **Ask and Tell** (built): questions routed to a role with answers on the board; notes that stay in every relevant digest until handled; try mode with simulated runs.
 3. **Cards on the board:** host it where the runs can reach it, add the board steps above to the Cards prompts, retire the `next` and `from-john` labels.
 4. **Better receipts:** each run's finish says what it did about your changes ("moved 2 items, started on your memory item"), not only that it read them. A run that never finishes gets flagged. Agents can ask you questions too.
-5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. Per-run tokens and MCP over HTTP for cloud runs come in around here (the stdio MCP server is built; see MCP.md).
+5. **Step back from GitHub issues:** once Cards runs work off the board, issues only cover the code side. Per-role tokens and MCP over HTTP for cloud runs are built (see MCP.md and SECURITY.md); hosting is the remaining step.
 
 ## Open questions
 
@@ -167,6 +167,6 @@ The first three are the ones that block hooking up Cards.
 1. **Where do the Cards runs execute?** If they're Claude Code cloud runs, the board needs a public HTTPS address (say on johnbros.dev) that the cloud environment's network allows. If they run on John's machine, a LAN or Tailscale address is enough.
 2. **How long should a pin last?** Today it lasts until you unpin. The other option: a pin holds for the next planning run, then the agents may re-rank it. Permanent is more predictable; one-run is less upkeep.
 3. **How long is the list?** Proposed and built as a soft limit: the next 10-15 items, with GitHub holding the full backlog. Past 15 the agent gets a note and the page shows a warning.
-4. One token for everything, or separate owner and agent tokens so an agent can't make "owner" moves? Separate tokens are cheap and arrive with phase 3 hosting.
+4. ~~One token for everything, or separate owner and agent tokens?~~ Separate: built, see SECURITY.md.
 5. License. John wants it open source; MIT or Apache-2.0 are the usual picks. Not added yet.
 6. Prior art check: Vercel Board, Beads with MCP Agent Mail, and Claude Code agent teams cover agent-to-agent coordination. None found so far centers a human steering async scheduled runs on a self-hosted box. Worth one more look before going public.

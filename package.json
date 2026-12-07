@@ -6,7 +6,8 @@
   "type": "module",
   "bin": {
     "board": "bin/board.js",
-    "board-mcp": "bin/board-mcp.js"
+    "board-mcp": "bin/board-mcp.js",
+    "board-token": "bin/board-token.js"
   },
   "engines": {
     "node": ">=26"

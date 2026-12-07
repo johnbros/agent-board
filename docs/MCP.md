@@ -96,18 +96,23 @@ Add `-s user` (before the `--`) to have it in every project. Or commit a `.mcp.j
 
 **Runs on John's machine or server.** The stdio server runs next to Claude Code and talks to the board at a LAN or Tailscale address. Nothing to host publicly. This works today.
 
-**Cloud runs.** A cloud run can only start a stdio server that exists inside its environment, so it would need this repo checked out there, plus a public HTTPS address for the board. The cleaner path is the next step below: serve MCP over HTTP from the board itself, so a cloud run connects with a URL and a token (`claude mcp add --transport http board https://board.example.com/mcp --header "Authorization: Bearer ..."`) and runs nothing extra. Not built yet, because it only matters once the board is hosted.
+**Cloud runs.** Start the board with `BOARD_MCP=1` and a run connects with a URL and its own token, running nothing extra:
+
+```sh
+claude mcp add --transport http board https://board.example.com/api/p/cards/mcp --header "Authorization: Bearer $BOARD_TOKEN"
+```
+
+How that's secured (per-role tokens, sessions, audit) and what a self-hoster sets up is in [SECURITY.md](SECURITY.md). In try mode it's on already, with no token: `claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp`.
 
 **Shell-only agents** can mount the server with mcpfs on Linux and use `cat resources/board/README.md` and `tools/board_start_run --role dev`. That should work because the server is standard MCP, but it's untested here.
 
 ## Next steps
 
-1. Streamable HTTP at `/mcp` on the board server, sharing the same handlers, for cloud runs.
-2. Per-run or per-role tokens, so an agent's token can only act as its role.
-3. Serve `README.md` as a Skill once Claude Code supports the extension.
+1. ~~Streamable HTTP for cloud runs~~ and ~~per-role tokens~~: built; see [SECURITY.md](SECURITY.md).
+2. Serve `README.md` as a Skill once Claude Code supports the extension.
 
 ## Open questions for John
 
-1. **Where do the Cards runs execute?** On your machine, the stdio server is enough and nothing needs public hosting. Cloud runs need the board on a public HTTPS address and the `/mcp` endpoint above. This is the same question as in DESIGN.md, and it decides what gets built next.
+1. **Where do the Cards runs execute?** On your machine, the stdio server is enough and nothing needs public hosting. Cloud runs need the board on a public HTTPS address with MCP over HTTP turned on. This is the same question as in DESIGN.md, and it decides what gets built next.
 2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That needs a separate owner token so an agent can't make your moves. Built today: agent tools only.
-3. **One token per role?** Today any token holder can act as any role. Per-role tokens are cheap and stop a dev run from posting the plan. I'd do it when the board is hosted.
+3. ~~**One token per role?**~~ Built: agent tokens act only as their roles. See [SECURITY.md](SECURITY.md).

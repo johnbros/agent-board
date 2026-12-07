@@ -8,6 +8,7 @@ export { digestText };
 export const OPEN = ['planned', 'doing'];
 export const STATUSES = ['planned', 'doing', 'done', 'dropped'];
 export const PLAN_SOFT_LIMIT = 15;
+export const AUDIT_KEEP = 50_000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS items (
@@ -77,6 +78,19 @@ CREATE TABLE IF NOT EXISTS acks (
 CREATE INDEX IF NOT EXISTS events_project ON events(project, id);
 CREATE INDEX IF NOT EXISTS messages_project ON messages(project, status);
 CREATE INDEX IF NOT EXISTS runs_project_role ON runs(project, role, started_at);
+-- Who called the API, append-only: every write, and every refused call.
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  who TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  via TEXT NOT NULL DEFAULT 'http',
+  method TEXT NOT NULL,
+  project TEXT,
+  path TEXT NOT NULL,
+  status INTEGER NOT NULL
+);
 `;
 
 export class BoardError extends Error {
@@ -190,6 +204,24 @@ export class Store {
 
   plan(project) {
     return this.openItems(project).map(publicItem);
+  }
+
+  /** Append one line to the audit log. Keeps the newest AUDIT_KEEP lines. */
+  audit({ who, scope = '', ip = '', via = 'http', method, project = null, path, status }) {
+    const r = this.db
+      .prepare('INSERT INTO audit (at, who, scope, ip, via, method, project, path, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(this.stamp(), who || '-', scope, ip, via, method, project, String(path).slice(0, 300), status);
+    if (Number(r.lastInsertRowid) % 1000 === 0) {
+      this.db.prepare('DELETE FROM audit WHERE id <= ?').run(Number(r.lastInsertRowid) - AUDIT_KEEP);
+    }
+  }
+
+  /** Newest first. projects: "*" for all, including refused calls with no project; else a list. */
+  auditLog({ projects = '*', limit = 100 } = {}) {
+    limit = Math.max(1, Math.min(1000, Number(limit) || 100));
+    if (projects === '*') return this.db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit);
+    const marks = projects.map(() => '?').join(', ');
+    return this.db.prepare(`SELECT * FROM audit WHERE project IN (${marks}) ORDER BY id DESC LIMIT ?`).all(...projects, limit);
   }
 
   projects() {
@@ -388,7 +420,9 @@ export class Store {
       for (const s of specs) {
         const existing = byKey.get(project, s.key);
         if (existing) {
-          update.run(s.title, s.detail, s.role, s.link, at, existing.id);
+          // The owner's own items keep the owner's words; agents may set role and link.
+          const mine = existing.key.startsWith('owner-');
+          update.run(mine ? existing.title : s.title, mine ? existing.detail : s.detail, s.role, s.link, at, existing.id);
           if (existing.status === 'done') {
             notes.push(`Left out "${existing.title}": it is already done. Set it to planned if it needs more work.`);
             continue;
