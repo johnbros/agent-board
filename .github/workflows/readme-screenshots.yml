@@ -2,44 +2,73 @@ name: readme-screenshots
 # Renders the README's screenshots in headless Chromium and commits them to
 # docs/screenshots on the branch you name, so a pull request that changes the
 # page carries real images of it. Run it from the Actions tab (or the API)
-# with a branch name. It never commits to main. A push made by this workflow
-# does not start CI, so the next ordinary push to the branch runs the checks.
+# with a branch name. It never commits to the default branch.
+#
+# The branch's own code runs in the first job, which can only read. The second
+# job, which can write, runs none of it: it checks the branch out, drops the
+# images in and pushes. A push made by this workflow does not start CI, so the
+# next ordinary push to the branch runs the checks.
 on:
   workflow_dispatch:
     inputs:
       branch:
-        description: Branch to commit docs/screenshots to (not main)
+        description: Branch to commit docs/screenshots to (not the default branch)
         required: true
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: readme-screenshots-${{ inputs.branch }}
+env:
+  BRANCH: ${{ inputs.branch }}
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 jobs:
-  screenshots:
+  render:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      BRANCH: ${{ inputs.branch }}
     steps:
-      - name: Refuse main
+      - name: Refuse the default branch and anything that isn't a plain branch name
         run: |
-          if [ "$BRANCH" = main ]; then echo 'Name a branch other than main.'; exit 1; fi
+          git check-ref-format --branch "$BRANCH" >/dev/null || exit 1
+          case "$BRANCH" in refs/*|"$DEFAULT_BRANCH") echo "Name a branch other than $DEFAULT_BRANCH."; exit 1;; esac
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.branch }}
+          ref: refs/heads/${{ inputs.branch }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 26
       - run: npm i --no-save playwright@1
       - run: npx playwright install --with-deps chromium
-      # The views and looks the README shows. Everything else stays in the PR artifact.
-      - run: node scripts/screenshots.mjs docs/screenshots
+      # The views and looks the README shows. The PR artifact has the rest.
+      - run: node scripts/screenshots.mjs readme-shots
         env:
           SHOTS: board,website,thread,ticket,docs,keys
           LOOKS: light,dark,phone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: readme-screenshots
+          path: readme-shots/
+          retention-days: 3
+  commit:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/${{ inputs.branch }}
+      - run: rm -rf docs/screenshots && mkdir -p docs/screenshots
+      - uses: actions/download-artifact@v4
+        with:
+          name: readme-screenshots
+          path: docs/screenshots
       - name: Commit the screenshots
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add docs/screenshots
+          git add -A docs/screenshots
           if git diff --cached --quiet; then echo 'No changes.'; exit 0; fi
           git commit -m 'Update README screenshots'
           git push origin "HEAD:refs/heads/$BRANCH"
