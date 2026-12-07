@@ -7,7 +7,7 @@ export function workContextText(ctx, { owner = 'the owner', via = 'mcp' } = {}) 
   const note = (n) => `- [${n.id}] (${n.category}${n.on && n.on !== w.path ? `, on ${n.on}` : ''}; ${n.by}, ${n.updatedAt.slice(0, 10)}) ${n.title ? `**${oneLine(n.title)}**: ` : ''}${oneLine(n.text)}`;
   const lines = [`# Working on ${w.path}${w.title !== w.name ? `: ${oneLine(w.title)}` : ''}`, ''];
   if (ctx.chain.length) lines.push(`Under: ${ctx.chain.map((c) => (c.title !== c.name ? `${c.name} (${oneLine(c.title)})` : c.name)).join(' > ')}`);
-  const facts = [w.kind && `type: ${w.kind}`, `status: ${w.status}${w.closed ? ' (closed)' : ''}`, w.recordOnly && 'record only: someone else is working on this'].filter(Boolean);
+  const facts = [w.kind && `type: ${w.kind}`, `status: ${w.status}${w.closed ? ' (closed)' : ''}`, w.card && `on the board in ${w.card.title}`, w.recordOnly && 'record only: someone else is working on this'].filter(Boolean);
   lines.push(facts.join(', '));
   lines.push(...fieldLines(w));
   if (w.summary) lines.push('', w.summary);
@@ -79,6 +79,7 @@ export function nodeText(n) {
   const lines = [`# ${n.path}${n.title !== n.name ? `: ${oneLine(n.title)}` : ''}`, ''];
   if (n.chain.length) lines.push(`- under: ${n.chain.map((c) => c.path).join(' > ')}`);
   lines.push(`- status: ${n.status}`);
+  lines.push(n.card ? `- on the board: ${n.card.title}${n.card.since ? ` since ${n.card.since.slice(0, 16).replace('T', ' ')}` : ''}` : '- not on the board');
   if (n.kind) lines.push(`- type: ${n.kind}${n.spec ? ` (statuses: ${[...n.spec.statuses, 'archived'].join(', ')})` : ''}`);
   for (const f of fieldLines(n)) lines.push(f);
   if (n.recordOnly) lines.push('- record only: someone else is working on this; kept so the tree is complete');
@@ -90,6 +91,7 @@ export function nodeText(n) {
   const working = n.notes.filter((x) => x.lifespan === 'working');
   if (lasting.length) lines.push('## Lasting notes', ...lasting.flatMap((x) => noteLines(x, { where: false })), '');
   if (working.length) lines.push('## Working notes', ...working.flatMap((x) => noteLines(x, { where: false })), '');
+  if (n.moves?.length) lines.push('## Moves on the board', ...n.moves.slice(-10).map((m) => `- ${m.at.slice(0, 16).replace('T', ' ')} ${oneLine(m.text)}`), '');
   if (n.sessions.length) lines.push('## Sessions on it', ...n.sessions.map((s) => `- ${s.startedAt.slice(0, 16).replace('T', ' ')} ${s.by}: ${s.summary ? oneLine(s.summary) : s.finishedAt ? '(no summary)' : '(still open)'}`), '');
   if (!n.notes.length && !n.sessions.length) lines.push('Nothing noted here yet.', '');
   lines.push('To work on it, call board_start_work with this path. It gives the notes from the tiers above too.');

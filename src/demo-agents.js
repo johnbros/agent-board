@@ -3,34 +3,46 @@
 // door a real agent uses, and does what a run would do. The board itself never
 // starts or runs anything. Everything a demo agent writes says "(demo)".
 //
-// They play a day of work on Lantern, an invented notes app: Planning posts the
-// plan, Dev (gate) writes a design doc and asks QA to check it, QA blocks on a
+// They play a day of work on Lantern, an invented notes app: Planning fills the
+// board, Dev (gate) writes a design doc and asks QA to check it, QA blocks on a
 // question for the owner, Dev (editor) records a decision, Search reports its numbers, and
-// Retro writes up the day. After that they keep going: re-ranking, picking up
-// and finishing work, and answering whatever the owner says to them.
+// Retro writes up the day. After that they keep going: moving cards across the
+// board, picking up and finishing work, and answering whatever the owner says to them.
 //
 // Along the way they use the work memory the way a real session would: Dev
 // starts work on its ticket in the work tree (lantern > rc-4.2 > LAN-212) and
 // notes what a later session should know, QA records a ticket someone else
 // owns and proposes a note category, and Search notes the tool it measures with.
 
-const SEED_PLAN = [
-  { key: 'lantern#212', title: 'Finish the share gate: copy-to-my-notes flow', role: 'dev' },
-  { key: 'lantern#219', title: 'Editor: show sync conflicts inline', role: 'dev' },
-  { key: 'search-recall', title: 'Raise search recall toward 80%', role: 'search' },
-  { key: 'lantern#241', title: 'Theme pass on settings', role: 'dev' },
-  { key: 'lantern#237', title: 'Unstick the offline mode PR, part 3', role: 'dev' },
-  { key: 'search-pdfs', title: 'Index text inside PDF attachments', role: 'search' },
-  { key: 'qa-phones', title: 'Real-phone check of offline sync', role: 'qa' },
-  { key: 'mem-notebooks', title: 'Cut memory per open notebook', role: 'dev' },
+// The cards Planning puts on the board first. The first three go to To do, the rest to the backlog.
+const SEED_CARDS = [
+  { path: 'lantern/rc-4.2/LAN-212', title: 'Finish the share gate: copy-to-my-notes flow', role: 'dev' },
+  { path: 'lantern/rc-4.2/LAN-219', title: 'Editor: show sync conflicts inline', role: 'dev' },
+  { path: 'lantern/search-recall', title: 'Raise search recall toward 80%', role: 'search' },
+  { path: 'lantern/rc-4.2/LAN-241', title: 'Theme pass on settings', role: 'dev' },
+  { path: 'lantern/rc-4.2/LAN-237', title: 'Unstick the offline mode PR, part 3', role: 'dev' },
+  { path: 'lantern/search-pdfs', title: 'Index text inside PDF attachments', role: 'search' },
+  { path: 'lantern/qa-phones', title: 'Real-phone check of offline sync', role: 'qa' },
+  { path: 'lantern/mem-notebooks', title: 'Cut memory per open notebook', role: 'dev' },
 ];
 
 const NEW_IDEAS = [
-  { key: 'editor-undo', title: 'Undo history that survives a reload', role: 'dev' },
-  { key: 'cold-start', title: 'Faster cold start on old phones', role: 'dev' },
-  { key: 'search-typos', title: 'Typo-tolerant search', role: 'search' },
-  { key: 'invites', title: 'Invite links for teams', role: 'dev' },
-  { key: 'qa-sizes', title: 'Screen-size pass on the editor', role: 'qa' },
+  { path: 'lantern/editor-undo', title: 'Undo history that survives a reload', role: 'dev' },
+  { path: 'lantern/cold-start', title: 'Faster cold start on old phones', role: 'dev' },
+  { path: 'lantern/search-typos', title: 'Typo-tolerant search', role: 'search' },
+  { path: 'lantern/invites', title: 'Invite links for teams', role: 'dev' },
+  { path: 'lantern/qa-sizes', title: 'Screen-size pass on the editor', role: 'qa' },
+];
+
+/** Whose kind of work a card is, as the demo sees it. Cards the owner adds count as anyone's. */
+const ROLE_OF = new Map([...SEED_CARDS, ...NEW_IDEAS].map((c) => [c.path, c.role]));
+
+/** One workflow, as an example: the owner declares it, and the ticket statuses line up with it. */
+export const EXAMPLE_COLUMNS = [
+  { name: 'todo', title: 'To do' },
+  { name: 'doing', title: 'Doing', wip: 2 },
+  { name: 'in-review', title: 'In review' },
+  { name: 'done', title: 'Done', done: true },
 ];
 
 /** Who runs next, round and round. Two dev agents show how one role's subagents look. */
@@ -46,14 +58,6 @@ export const ROTATION = [
 const GATE_DOC = 'design/share-gate.md';
 const CONFLICTS_DOC = 'decisions/0012-sync-conflicts.md';
 const RECALL_DOC = 'status/search-recall.md';
-/** Where a plan item lives in the work tree: tickets under the release, the rest under the app. */
-export function workPath(it) {
-  const m = it.key.match(/^lantern#(\d+)$/);
-  if (m) return `lantern/rc-4.2/LAN-${m[1]}`;
-  // Keys typed on the page can hold anything; keep only what a work path allows.
-  const seg = String(it.key).replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\.\.+/g, '.').slice(0, 64);
-  return `lantern/${seg || 'item'}`;
-}
 // One way to organize, as an example: the board itself assumes none of it.
 const EXAMPLE_TYPES = [
   {
@@ -81,7 +85,6 @@ export class DemoAgents {
     this.today = today;
     this.turn = 0;
     this.ideas = 0;
-    this.shuffles = 0;
     // What each dev agent picked up, by name. Agents of one role keep track of their own work.
     this.working = new Map();
     // The day's story so far: which beats happened and the threads they started.
@@ -106,7 +109,7 @@ export class DemoAgents {
    * One run, start to finish, over its own MCP session.
    * @returns {Promise<string>} the summary it finished with
    */
-  async run(role, { name = '', answer, items } = {}) {
+  async run(role, { name = '', answer, cards } = {}) {
     const mcp = await this.connect();
     let started = false;
     this.pending = [];
@@ -123,11 +126,11 @@ export class DemoAgents {
       // A question the owner set aside isn't holding anyone up any more.
       for (const id of board.setAside) this.waitingOn.delete(id);
       const inbox = await mcp.read(`inbox/${encodeURIComponent(role)}.json`);
-      const plan = await mcp.read('plan.json');
+      const kanban = await mcp.read('kanban.json');
       const did = [];
 
       for (const a of inbox.filter((m) => m.kind === 'ask')) {
-        await mcp.call('board_answer', { id: a.id, text: answer || fakeAnswer(role, a.text, plan) });
+        await mcp.call('board_answer', { id: a.id, text: answer || fakeAnswer(role, a.text, kanban) });
         did.push(`answered "${clip(a.text)}"`);
       }
       for (const t of inbox.filter((m) => m.kind === 'tell')) {
@@ -141,11 +144,11 @@ export class DemoAgents {
       }
 
       did.push(...(await this.replyToOwner(mcp, role, name, board)));
-      if (role === 'planning') did.push(...(await this.plan(mcp, plan, items)));
-      if (role === 'dev') did.push(...(await this.dev(mcp, plan, name)));
-      if (role === 'qa') did.push(...(await this.qa(mcp, plan, board)));
+      if (role === 'planning') did.push(...(await this.plan(mcp, kanban, cards)));
+      if (role === 'dev') did.push(...(await this.dev(mcp, kanban, name)));
+      if (role === 'qa') did.push(...(await this.qa(mcp, kanban, board)));
       if (role === 'search') did.push(...(await this.search(mcp)));
-      if (role === 'retro') did.push(...(await this.retro(mcp, plan)));
+      if (role === 'retro') did.push(...(await this.retro(mcp, kanban)));
       if (role === 'dev' && name === 'gate') did.push(...(await this.gateFollowUp(mcp, board)));
 
       const summary = `${did.length ? cap(did.join('; ')) : 'Nothing new to do'}. (demo)`;
@@ -163,7 +166,7 @@ export class DemoAgents {
   }
 
   /** The morning try mode opens with. ownerAsk is the human's part. */
-  async seed(ownerAsk, { ownerNote, ownerDeclare, ownerItem } = {}) {
+  async seed(ownerAsk, { ownerNote, ownerDeclare, ownerItem, ownerColumns } = {}) {
     if (ownerNote) {
       await ownerNote('Keep pull requests to one concern each, and say in the description what you did not test.', 'how-i-work');
     }
@@ -175,11 +178,12 @@ export class DemoAgents {
       const ships = new Date(this.today().getTime() + 11 * 864e5).toLocaleDateString('en-CA');
       await ownerItem({ path: 'lantern/rc-4.2', title: 'Release 4.2', kind: 'release', status: 'cutting', fields: { ships } });
     }
-    await this.run('planning', { items: SEED_PLAN });
-    await ownerAsk('Why is gate work above the theme pass?', 'planning');
+    if (ownerColumns) await ownerColumns(EXAMPLE_COLUMNS);
+    await this.run('planning', { cards: SEED_CARDS });
+    await ownerAsk('Why is the share gate ahead of the theme pass?', 'planning');
     await this.run('planning', {
       answer: 'Sharing can’t launch until the gate is done, and the theme pass only matters once people use settings more. (demo)',
-      items: 'keep',
+      cards: 'keep',
     });
     await this.run('dev', { name: 'gate' });
     await this.run('qa');
@@ -238,7 +242,7 @@ export class DemoAgents {
     keep(find(CONFLICTS_DOC), 'inline', 'dev', 'editor', ['inline-errors']);
     keep(find(RECALL_DOC), 'corpus', 'search', '', ['corpus-thread']);
     keep(find(`retro/${day}.md`), 'retro', 'retro', '', ['retro-thread']);
-    if (lines.some((l) => /\] Today’s plan \(/.test(l))) this.story.done.add('plan-thread');
+    if (lines.some((l) => /\] Today’s board \(/.test(l))) this.story.done.add('plan-thread');
     if (this.story.done.has('corpus-thread')) {
       try {
         const rate = Number((await mcp.read(`library/${RECALL_DOC}`)).match(/Recall:\*\* (\d+)%/)?.[1]);
@@ -295,66 +299,69 @@ export class DemoAgents {
     (this.story.started ??= {})[id] = runKey(role, name);
   }
 
-  async plan(mcp, plan, given) {
+  async plan(mcp, kanban, given) {
     if (given === 'keep') return [];
     if (given) {
-      await mcp.call('board_post_plan', { items: given });
-      const out = [`ranked ${given.length} items; share gate work first`];
+      const first = kanban.columns.find((c) => !c.done)?.name || 'backlog';
+      for (const [i, c] of given.entries()) {
+        // Tickets get the example type first, so the board keeps their status in step with the column.
+        if (this.kindFor(c.path)) await mcp.call('board_work_item', { path: c.path, title: c.title, kind: 'ticket' });
+        await mcp.call('board_move', { path: c.path, title: c.title, to: i < 3 ? first : 'backlog' });
+      }
+      const out = [`put ${given.length} cards on the board; share gate work first`];
       if (this.once('plan-thread')) {
         const id = await this.post(mcp, {
           channel: 'planning',
-          title: 'Today’s plan',
+          title: 'Today’s board',
           text: [
-            `Ranked ${given.length} items. The top three:`,
+            `Put ${given.length} cards on the board. Three are in To do:`,
             '',
-            '1. **Share gate** (lantern#212): sharing can’t launch without it.',
-            '2. **Inline sync conflicts** (lantern#219): the most common complaint from testers.',
+            '1. **Share gate** (LAN-212): sharing can’t launch without it.',
+            '2. **Inline sync conflicts** (LAN-219): the most common complaint from testers.',
             '3. **Search recall to 80%**: attachments search waits on it.',
             '',
-            'The theme pass stays at #4 until sharing launches. (demo)',
+            'The theme pass waits in the backlog until sharing launches. (demo)',
           ].join('\n'),
         });
         this.remember(id, 'planning', '', 'plan');
-        out.push('posted the plan in #planning');
+        out.push('posted the board in #planning');
       }
       return out;
     }
     const out = [];
-    const items = plan.map(({ key, title, role, link, detail }) => ({ key, title, role, link, detail }));
-    // Re-rank a little: swap one pair of unpinned neighbours, a different pair each time.
-    const free = plan.map((it, i) => (it.pinned || it.status === 'doing' ? -1 : i)).filter((i) => i >= 0);
-    if (free.length >= 2) {
-      const k = this.shuffles++ % (free.length - 1);
-      const [i, j] = [free[k], free[k + 1]];
-      [items[i], items[j]] = [items[j], items[i]];
-      out.push(`moved "${clip(items[i].title)}" up one`);
+    const todo = kanban.columns.find((c) => !c.done);
+    // Keep a few cards ready to pick up: pull the top of the backlog when To do runs low.
+    if (todo && todo.cards.length < 3 && kanban.backlog.cards.length) {
+      const top = kanban.backlog.cards[0];
+      await mcp.call('board_move', { path: top.path, to: todo.name, note: `${todo.title} was running low. (demo)` });
+      out.push(`moved "${clip(top.title)}" from the backlog to ${todo.title}`);
     }
-    if (items.length < 12 && this.ideas < NEW_IDEAS.length) {
+    if (this.ideas < NEW_IDEAS.length && kanban.backlog.cards.length < 8) {
       const idea = NEW_IDEAS[this.ideas++];
-      items.push(idea);
-      out.push(`added "${clip(idea.title)}"`);
+      await mcp.call('board_move', { path: idea.path, title: idea.title, to: 'backlog' });
+      out.push(`added "${clip(idea.title)}" to the backlog`);
     }
-    const pinned = plan.filter((it) => it.pinned).length;
-    if (pinned) out.push(`kept your ${pinned} pinned item${pinned === 1 ? '' : 's'} in place`);
-    await mcp.call('board_post_plan', { items });
+    const yours = [...kanban.backlog.cards, ...kanban.columns.flatMap((c) => c.cards)].filter((c) => c.lastMove?.byOwner).length;
+    if (yours) out.push(`left the ${yours} card${yours === 1 ? '' : 's'} you moved where you put ${yours === 1 ? 'it' : 'them'}`);
     return out;
   }
 
-  async dev(mcp, plan, name) {
+  async dev(mcp, kanban, name) {
     const out = [];
-    const mine = (it) => it.role === 'dev' || !it.role;
-    const doing = plan.find((it) => it.status === 'doing' && it.key === this.working.get(name));
+    const open = kanban.columns.filter((c) => !c.done);
+    const todo = open[0];
+    const doingCol = open[1] || open[0];
+    const review = kanban.columns.find((c) => c.name === 'in-review');
+    const mine = (c) => (ROLE_OF.get(c.path) ?? 'dev') === 'dev';
+    const doing = doingCol?.cards.find((c) => c.path === this.working.get(name));
     // The gate can't finish while QA waits on the owner about copies.
-    const gateBlocked = name === 'gate' && doing?.key === SEED_PLAN[0].key && this.waitingOn.has(this.story.threads.gate);
-    if (doing) {
-      await mcp.call('board_start_work', { on: workPath(doing), title: doing.title, kind: this.kindFor(workPath(doing)) });
-      if (this.kindFor(workPath(doing))) await mcp.call('board_work_item', { path: workPath(doing), status: 'doing' });
-    }
+    const gateBlocked = name === 'gate' && doing?.path === SEED_CARDS[0].path && this.waitingOn.has(this.story.threads.gate);
+    if (doing) await mcp.call('board_start_work', { on: doing.path, title: doing.title, kind: this.kindFor(doing.path) });
     if (doing && !gateBlocked) {
-      await mcp.call('board_set_status', { key: doing.key, status: 'done', note: 'finished (demo)' });
-      await mcp.call('board_work_item', { path: workPath(doing), status: 'done', summary: `Finished and merged by Dev (${name}). (demo)` });
+      await mcp.call('board_move', { path: doing.path, to: review?.name || 'done', note: `Built; ready for QA. (demo)` });
+      await mcp.call('board_remember', { category: 'progress', text: `Built and in review. Next: QA checks it, then it moves to Done. (demo)` });
       this.working.delete(name);
-      out.push(`finished "${clip(doing.title)}"`);
+      out.push(`moved "${clip(doing.title)}" to ${review?.title || 'Done'}`);
     } else if (doing) {
       await mcp.call('board_remember', {
         category: 'progress',
@@ -362,14 +369,14 @@ export class DemoAgents {
       });
       out.push(`kept at "${clip(doing.title)}"; the copy part waits on an answer`);
     } else {
-      const next = plan.find((it) => it.status === 'planned' && mine(it));
-      if (!next) out.push('found no dev work');
+      const next = todo?.cards.find((c) => mine(c) && !c.blockedBy.length);
+      if (!next || !doingCol) out.push(`found no dev work in ${todo?.title || 'the first column'}`);
       else {
-        await mcp.call('board_start_work', { on: workPath(next), title: next.title, kind: this.kindFor(workPath(next)) });
-        if (this.kindFor(workPath(next))) await mcp.call('board_work_item', { path: workPath(next), status: 'doing' });
-        await mcp.call('board_set_status', { key: next.key, status: 'doing' });
-        this.working.set(name, next.key);
-        out.push(`picked up "${clip(next.title)}" (#${plan.indexOf(next) + 1})`);
+        await mcp.call('board_start_work', { on: next.path, title: next.title, kind: this.kindFor(next.path) });
+        const moved = await mcp.call('board_move', { path: next.path, to: doingCol.name });
+        this.working.set(name, next.path);
+        out.push(`picked up "${clip(next.title)}" and moved it to ${doingCol.title}`);
+        if (/limit/.test(moved)) out.push(`${doingCol.title} is over its limit`);
       }
     }
 
@@ -432,8 +439,16 @@ export class DemoAgents {
     return ['updated the gate doc after QA’s review'];
   }
 
-  async qa(mcp, plan, board) {
+  async qa(mcp, kanban, board) {
     const out = [];
+    // QA checks what's in review and moves it on. A real QA run would test it first.
+    const review = kanban.columns.find((c) => c.name === 'in-review');
+    const done = kanban.columns.find((c) => c.done);
+    const checked = review?.cards.find((c) => !c.blockedBy.length);
+    if (checked && done) {
+      await mcp.call('board_move', { path: checked.path, to: done.name, note: 'Checked on a phone and a laptop. (demo)' });
+      out.push(`checked "${clip(checked.title)}" and moved it to ${done.title}`);
+    }
     const gate = board.threads.find((t) => t.id === this.story.threads.gate);
     if (gate && !gate.resolved && this.once('qa-review')) {
       await mcp.call('board_write_doc', { path: 'notes/copy-test-plan.md', body: copyTestPlan() });
@@ -462,7 +477,7 @@ export class DemoAgents {
       });
       out.push('reviewed the gate design and asked the owner about copies');
     }
-    out.push(`looked over the ${plan.length} open item${plan.length === 1 ? '' : 's'}`);
+    if (!out.length) out.push(`found nothing in ${review?.title || 'review'}`);
     return out;
   }
 
@@ -502,10 +517,10 @@ export class DemoAgents {
     return [`raised search recall to ${now}%`];
   }
 
-  async retro(mcp, plan) {
+  async retro(mcp, kanban) {
     const day = this.today().toLocaleDateString('en-CA');
     const run = ++this.story.retroRuns;
-    await mcp.call('board_write_doc', { path: `retro/${day}.md`, body: retroDoc(day, plan, this.story.corpus, run) });
+    await mcp.call('board_write_doc', { path: `retro/${day}.md`, body: retroDoc(day, kanban, this.story.corpus, run) });
     if (this.once('retro-thread')) {
       const id = await this.post(mcp, {
         channel: 'retro',
@@ -529,7 +544,7 @@ const runKey = (role, name) => `${role}/${name || ''}`;
  * with new posts for it. A real agent would just read the digest.
  */
 export function readDigest(text) {
-  const owner = text.match(/Items pinned by (.+?) are their call/)?.[1] || 'the owner';
+  const owner = text.match(/^## (.+?)'s changes since/m)?.[1] || text.match(/^No board changes from (.+?) since/m)?.[1] || 'the owner';
   const threads = [];
   const sections = text.split(/^## /m);
   const section = sections.find((s) => s.startsWith('On the message board for you'));
@@ -557,11 +572,12 @@ export function readDigest(text) {
   return { owner, threads, setAside };
 }
 
-function fakeAnswer(role, question, plan) {
-  const top = plan[0];
+function fakeAnswer(role, question, kanban) {
+  const first = kanban.columns.find((c) => !c.done && c.cards.length);
+  const top = first?.cards[0];
   return (
     `I read "${clip(question, 60)}". A real ${role} run would answer from its own context here.` +
-    (top ? ` For now: "${clip(top.title, 50)}" is #1 on the plan.` : '') +
+    (top ? ` For now: "${clip(top.title, 50)}" is at the top of ${first.title}.` : '') +
     ' (demo)'
   );
 }
@@ -672,8 +688,10 @@ Each Search run updates this page.
 `;
 }
 
-function retroDoc(day, plan, corpus, run) {
-  const doing = plan.filter((it) => it.status === 'doing').map((it) => `- ${it.title}`);
+function retroDoc(day, kanban, corpus, run) {
+  const open = kanban.columns.filter((c) => !c.done && c !== kanban.columns[0]);
+  const doing = open.flatMap((c) => c.cards.map((it) => `- ${it.title} (${c.title})`));
+  const done = kanban.columns.filter((c) => c.done).reduce((n, c) => n + c.cards.length, 0);
   return `# Retro for ${day}
 
 _Sample retro written by a demo agent (Retro). Updated ${run} time${run === 1 ? '' : 's'} today._
@@ -682,6 +700,7 @@ _Sample retro written by a demo agent (Retro). Updated ${run} time${run === 1 ? 
 
 - The gate design went to QA before any code, and QA found a gap.
 - Search recall at ${corpus}%.
+- ${done} card${done === 1 ? '' : 's'} in Done.
 
 ## Didn't
 

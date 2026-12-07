@@ -1,36 +1,17 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
-import { mergeOrder, moveTo } from './order.js';
 import { digestText } from './digest.js';
 import { THREAD_SCHEMA, threadMethods } from './threads.js';
 import { MEMORY_SCHEMA, memoryMethods } from './memory.js';
 import { DECLARED_SCHEMA, declaredMethods } from './declared.js';
 import { CALLBACK_SCHEMA, callbackMethods } from './callbacks.js';
+import { KANBAN_SCHEMA, kanbanMethods } from './kanban.js';
 
 export { digestText };
 
-export const OPEN = ['planned', 'doing'];
-export const STATUSES = ['planned', 'doing', 'done', 'dropped'];
-export const PLAN_SOFT_LIMIT = 15;
 export const AUDIT_KEEP = 50_000;
 
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS items (
-  id INTEGER PRIMARY KEY,
-  project TEXT NOT NULL,
-  key TEXT NOT NULL,
-  title TEXT NOT NULL,
-  detail TEXT NOT NULL DEFAULT '',
-  role TEXT NOT NULL DEFAULT '',
-  link TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'planned',
-  position INTEGER NOT NULL DEFAULT 0,
-  pinned INTEGER NOT NULL DEFAULT 0,
-  added_by TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  UNIQUE(project, key)
-);
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -100,8 +81,9 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 `;
 
-// Owner events that aren't plan changes: each reaches only the runs it's for.
-// The owner's work-memory edits aren't plan changes either; notes reach runs through start_work and recall.
+// Owner events that aren't board changes: each reaches only the runs it's for.
+// The owner's work-memory edits aren't either; notes reach runs through start_work and recall.
+// What's left (card moves, the board's columns) is in every run's digest, with a receipt.
 const NOT_PLAN_CHANGES = [
   'ask.created', 'tell.created', 'post.created', 'thread.resolved', 'needs.cleared', 'doc.written',
   'note.added', 'note.edited', 'category.added', 'category.decided', 'work.created', 'work.updated',
@@ -149,7 +131,14 @@ export class Store {
     this.db.exec(MEMORY_SCHEMA);
     this.db.exec(DECLARED_SCHEMA);
     this.db.exec(CALLBACK_SCHEMA);
+    this.db.exec(KANBAN_SCHEMA);
     this.addColumn('work_nodes', 'fields', "TEXT NOT NULL DEFAULT '{}'");
+    // Where a spot sits on the board: a column, "backlog", or NULL for off the board.
+    this.addColumn('work_nodes', 'col', 'TEXT');
+    this.addColumn('work_nodes', 'rank', 'REAL NOT NULL DEFAULT 0');
+    this.addColumn('work_nodes', 'col_at', 'TEXT');
+    this.db.exec(`CREATE INDEX IF NOT EXISTS nodes_board ON work_nodes(project, col, rank);
+      CREATE INDEX IF NOT EXISTS events_card ON events(project, json_extract(data, '$.node'));`);
     // Columns added after a database may already exist.
     this.addColumn('runs', 'agent', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('runs', 'seen_post_id', 'INTEGER NOT NULL DEFAULT 0');
@@ -190,6 +179,7 @@ export class Store {
     this.db.exec('BEGIN IMMEDIATE');
     let out;
     try {
+      this.ensureBoard(project);
       out = fn();
       this.db.exec('COMMIT');
     } catch (err) {
@@ -198,20 +188,6 @@ export class Store {
     }
     for (const l of this.listeners) l(project);
     return out;
-  }
-
-  openItems(project) {
-    return this.db
-      .prepare(
-        `SELECT * FROM items WHERE project = ? AND status IN ('planned','doing')
-         ORDER BY position, id`,
-      )
-      .all(project);
-  }
-
-  reindex(ids) {
-    const stmt = this.db.prepare('UPDATE items SET position = ? WHERE id = ?');
-    ids.forEach((id, i) => stmt.run(i, id));
   }
 
   addEvent(project, e) {
@@ -234,12 +210,6 @@ export class Store {
     return Number(r.lastInsertRowid);
   }
 
-  item(project, id) {
-    const it = this.db.prepare('SELECT * FROM items WHERE project = ? AND id = ?').get(project, id);
-    if (!it) throw new BoardError(404, `No item ${id}`);
-    return it;
-  }
-
   run(project, runId) {
     const r = this.db.prepare('SELECT * FROM runs WHERE project = ? AND id = ?').get(project, runId);
     if (!r) throw new BoardError(404, `No run ${runId}`);
@@ -253,10 +223,6 @@ export class Store {
   }
 
   // ---- reads -------------------------------------------------------------
-
-  plan(project) {
-    return this.openItems(project).map(publicItem);
-  }
 
   /** Append one line to the audit log. Keeps the newest AUDIT_KEEP lines. */
   audit({ who, scope = '', ip = '', via = 'http', method, project = null, path, status, role = '', agent = '' }) {
@@ -279,7 +245,7 @@ export class Store {
   projects() {
     return this.db
       .prepare(
-        `SELECT project FROM items UNION SELECT project FROM runs UNION SELECT project FROM events
+        `SELECT project FROM boards UNION SELECT project FROM runs UNION SELECT project FROM events
          UNION SELECT project FROM threads UNION SELECT project FROM docs
          UNION SELECT project FROM notes UNION SELECT project FROM work_nodes ORDER BY project`,
       )
@@ -307,15 +273,14 @@ export class Store {
       .all(project);
     const roles = this.db
       .prepare(
-        `SELECT role FROM runs WHERE project = ? UNION SELECT role FROM items WHERE project = ? AND role != ''
-         ORDER BY role`,
+        `SELECT DISTINCT role FROM runs WHERE project = ? ORDER BY role`,
       )
-      .all(project, project)
+      .all(project)
       .map((r) => r.role);
     return {
       project,
       owner: this.owner,
-      plan: this.plan(project),
+      kanban: this.kanban(project),
       roles,
       messages: this.messages(project),
       channels: this.channels(project),
@@ -342,8 +307,8 @@ export class Store {
   // ---- agent side --------------------------------------------------------
 
   /**
-   * Start a run for a role. Returns the digest: the current plan plus every
-   * change the human made since this role's last run. Those changes are
+   * Start a run for a role. Returns the digest: the board as it stands plus
+   * every change the human made since this role's last run. Those changes are
    * marked as read by this run, which is what the human sees as a receipt.
    */
   /** @param {{agent?: string}} [opts] agent: an optional name, so several agents of one role can tell themselves apart */
@@ -369,7 +334,7 @@ export class Store {
       this.db
         .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id, agent, seen_post_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(id, project, role, at, seen, agent, maxPostId);
-      // Plan changes since this role's last run. Asks, tells and the owner's
+      // Board changes since this role's last run. Asks, tells and the owner's
       // posts are delivered separately, only to the roles they are for.
       const since = this.db
         .prepare(
@@ -405,7 +370,7 @@ export class Store {
         text: `${runLabel({ role, agent })} started and read ${n} update${n === 1 ? '' : 's'} from ${this.owner}`,
         data: { read: since.map((e) => e.id) },
       });
-      const plan = this.plan(project);
+      const kanban = this.kanban(project);
       const run = publicRun(this.run(project, id));
       const changes = since.map((e) => ({ id: e.id, at: e.at, kind: e.kind, text: e.text }));
       const { threads, docs, setAside, moreThreads } = board;
@@ -418,9 +383,9 @@ export class Store {
         threads,
         setAside,
         docs,
-        plan,
+        kanban,
         owner: this.owner,
-        digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, plan, asks, tells, threads, docs, setAside, moreThreads }),
+        digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, kanban, asks, tells, threads, docs, setAside, moreThreads }),
       };
     });
   }
@@ -444,151 +409,6 @@ export class Store {
         data: { counts: Object.fromEntries(counts.map((c) => [c.kind, c.n])) },
       });
       return publicRun(this.run(project, runId));
-    });
-  }
-
-  /**
-   * Post the agent's ranked plan. Items are matched by `key`.
-   * - Items the human pinned keep their place; the agent's order fills the rest.
-   * - Open items missing from the plan are dropped, unless pinned or in progress.
-   */
-  pushPlan(project, { runId, role, items }) {
-    if (!Array.isArray(items)) throw new BoardError(400, 'items must be an array');
-    const specs = items.map((s, i) => {
-      const key = clean(s?.key, 200);
-      const title = clean(s?.title, 300);
-      if (!key || !title) throw new BoardError(400, `item ${i + 1} needs a key and a title`);
-      return {
-        key,
-        title,
-        detail: clean(s.detail, 4000),
-        role: roleOf(s.role, `item ${i + 1}'s role`),
-        link: clean(s.link, 500),
-      };
-    });
-    const keys = new Set();
-    for (const s of specs) {
-      if (keys.has(s.key)) throw new BoardError(400, `duplicate key ${s.key}`);
-      keys.add(s.key);
-    }
-    return this.tx(project, () => {
-      const run = runId ? this.openRun(project, runId) : null;
-      const actor = run ? run.role : roleOf(role) || 'agent';
-      const at = this.stamp();
-      const before = this.openItems(project);
-      const beforeIndex = new Map(before.map((it, i) => [it.id, i]));
-      const byKey = this.db.prepare('SELECT * FROM items WHERE project = ? AND key = ?');
-      const insert = this.db.prepare(
-        `INSERT INTO items (project, key, title, detail, role, link, status, position, pinned, added_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'planned', 0, 0, ?, ?, ?)`,
-      );
-      const update = this.db.prepare(
-        `UPDATE items SET title = ?, detail = ?, role = ?, link = ?,
-           status = CASE WHEN status = 'dropped' THEN 'planned' ELSE status END,
-           updated_at = ? WHERE id = ?`,
-      );
-      const ordered = [];
-      const notes = [];
-      let added = 0;
-      for (const s of specs) {
-        const existing = byKey.get(project, s.key);
-        if (existing) {
-          // The owner's own items keep the owner's words; agents may set role and link.
-          const mine = existing.key.startsWith('owner-');
-          update.run(mine ? existing.title : s.title, mine ? existing.detail : s.detail, s.role, s.link, at, existing.id);
-          if (existing.status === 'done') {
-            notes.push(`Left out "${existing.title}": it is already done. Set it to planned if it needs more work.`);
-            continue;
-          }
-          ordered.push(existing.id);
-        } else {
-          const r = insert.run(project, s.key, s.title, s.detail, s.role, s.link, actor, at, at);
-          ordered.push(Number(r.lastInsertRowid));
-          added++;
-        }
-      }
-      const inPlan = new Set(ordered);
-      const dropped = [];
-      const keptDoing = [];
-      const keptPinned = [];
-      for (const it of before) {
-        if (inPlan.has(it.id)) continue;
-        if (it.pinned) keptPinned.push(it);
-        else if (it.status === 'doing') {
-          keptDoing.push(it.id);
-          notes.push(`Kept "${it.title}": it is in progress.`);
-        } else dropped.push(it);
-      }
-      const drop = this.db.prepare(`UPDATE items SET status = 'dropped', updated_at = ? WHERE id = ?`);
-      for (const it of dropped) drop.run(at, it.id);
-
-      const pinnedRows = this.openItems(project).filter((it) => it.pinned);
-      const pinnedIds = new Set(pinnedRows.map((it) => it.id));
-      const pinned = pinnedRows.map((it) => ({ id: it.id, index: beforeIndex.get(it.id) ?? 0 }));
-      const others = [...ordered.filter((id) => !pinnedIds.has(id)), ...keptDoing];
-      const final = mergeOrder(pinned, others);
-      this.reindex(final);
-
-      if (final.length > PLAN_SOFT_LIMIT) {
-        notes.push(`The board now holds ${final.length} open items. It works best with the next 10-15; leave the rest in your backlog.`);
-      }
-      // Notes use where pinned items actually ended up.
-      for (const it of keptPinned) {
-        notes.push(`Kept "${it.title}" at #${final.indexOf(it.id) + 1}: ${this.owner} placed it there.`);
-      }
-      for (const it of pinnedRows) {
-        const agentIndex = ordered.indexOf(it.id);
-        const finalIndex = final.indexOf(it.id);
-        if (agentIndex !== -1 && agentIndex !== finalIndex) {
-          notes.push(`"${it.title}" stays at #${finalIndex + 1} (you ranked it #${agentIndex + 1}): ${this.owner} placed it.`);
-        }
-      }
-
-      const n = specs.length;
-      this.addEvent(project, {
-        actor,
-        actorKind: 'agent',
-        runId: run?.id,
-        kind: 'plan.updated',
-        text:
-          `${run ? runLabel(run) : label(actor)} posted a plan of ${n} item${n === 1 ? '' : 's'}` +
-          (added ? `, ${added} new` : '') +
-          (dropped.length ? `, dropped ${dropped.length}` : ''),
-        data: { added, dropped: dropped.map((d) => d.title), notes },
-      });
-      return { plan: this.plan(project), notes };
-    });
-  }
-
-  setStatus(project, key, status, { runId, role, note } = {}) {
-    if (!STATUSES.includes(status)) throw new BoardError(400, `status must be one of ${STATUSES.join(', ')}`);
-    return this.tx(project, () => {
-      const it = this.db.prepare('SELECT * FROM items WHERE project = ? AND key = ?').get(project, key);
-      if (!it) throw new BoardError(404, `No item with key ${key}`);
-      const run = runId ? this.openRun(project, runId) : null;
-      const actor = run ? run.role : roleOf(role) || 'agent';
-      // A closed item loses its pin, so reopening it later doesn't jump it to the top.
-      this.db
-        .prepare('UPDATE items SET status = ?, pinned = CASE WHEN ? THEN pinned ELSE 0 END, updated_at = ? WHERE id = ?')
-        .run(status, OPEN.includes(status) ? 1 : 0, this.stamp(), it.id);
-      if (OPEN.includes(status) && !OPEN.includes(it.status)) {
-        // Reopened: put it at the bottom of the open list.
-        const ids = this.openItems(project).map((x) => x.id).filter((id) => id !== it.id);
-        this.reindex([...ids, it.id]);
-      } else if (OPEN.includes(status)) {
-        this.reindex(this.openItems(project).map((x) => x.id));
-      }
-      note = clean(note, 1000);
-      this.addEvent(project, {
-        actor,
-        actorKind: 'agent',
-        runId: run?.id,
-        kind: 'item.status',
-        itemId: it.id,
-        text: `${run ? runLabel(run) : label(actor)} marked "${it.title}" ${status}${note ? `: ${note}` : ''}`,
-        data: { from: it.status, to: status },
-      });
-      return publicItem(this.db.prepare('SELECT * FROM items WHERE id = ?').get(it.id));
     });
   }
 
@@ -744,89 +564,6 @@ export class Store {
     });
   }
 
-  humanMove(project, itemId, to) {
-    to = Number(to);
-    if (!Number.isInteger(to) || to < 0) throw new BoardError(400, 'to must be a position from 0');
-    return this.tx(project, () => {
-      const it = this.item(project, itemId);
-      if (!OPEN.includes(it.status)) throw new BoardError(409, 'Only open items can be moved');
-      const ids = this.openItems(project).map((x) => x.id);
-      const from = ids.indexOf(it.id);
-      const next = moveTo(ids, it.id, to);
-      this.reindex(next);
-      this.db.prepare('UPDATE items SET pinned = 1, updated_at = ? WHERE id = ?').run(this.stamp(), it.id);
-      const at = next.indexOf(it.id);
-      this.addEvent(project, {
-        actor: this.owner,
-        actorKind: 'human',
-        kind: 'item.moved',
-        itemId: it.id,
-        text: `${this.owner} moved "${it.title}" from #${from + 1} to #${at + 1}`,
-        data: { from, to: at, key: it.key },
-      });
-      return this.plan(project);
-    });
-  }
-
-  humanUnpin(project, itemId) {
-    return this.tx(project, () => {
-      const it = this.item(project, itemId);
-      this.db.prepare('UPDATE items SET pinned = 0, updated_at = ? WHERE id = ?').run(this.stamp(), it.id);
-      this.addEvent(project, {
-        actor: this.owner,
-        actorKind: 'human',
-        kind: 'item.unpinned',
-        itemId: it.id,
-        text: `${this.owner} let the agents rank "${it.title}" again`,
-        data: { key: it.key },
-      });
-      return this.plan(project);
-    });
-  }
-
-  humanAdd(project, { title, detail, to = 0 }) {
-    title = clean(title, 300);
-    if (!title) throw new BoardError(400, 'title is required');
-    return this.tx(project, () => {
-      const at = this.stamp();
-      const key = 'owner-' + randomBytes(4).toString('hex');
-      const r = this.db
-        .prepare(
-          `INSERT INTO items (project, key, title, detail, role, link, status, position, pinned, added_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, '', '', 'planned', 0, 1, ?, ?, ?)`,
-        )
-        .run(project, key, title, clean(detail, 4000), this.owner, at, at);
-      const id = Number(r.lastInsertRowid);
-      const ids = this.openItems(project).map((x) => x.id);
-      const next = moveTo(ids, id, Number(to) || 0);
-      this.reindex(next);
-      this.addEvent(project, {
-        actor: this.owner,
-        actorKind: 'human',
-        kind: 'item.added',
-        itemId: id,
-        text: `${this.owner} added "${title}" at #${next.indexOf(id) + 1}`,
-        data: { key },
-      });
-      return this.plan(project);
-    });
-  }
-}
-
-function publicItem(it) {
-  return {
-    id: it.id,
-    key: it.key,
-    title: it.title,
-    detail: it.detail,
-    role: it.role,
-    link: it.link,
-    status: it.status,
-    position: it.position,
-    pinned: !!it.pinned,
-    addedBy: it.added_by,
-    updatedAt: it.updated_at,
-  };
 }
 
 function short(s, n = 80) {
@@ -849,4 +586,4 @@ function publicRun(r) {
   };
 }
 
-Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods, callbackMethods);
+Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods, callbackMethods, kanbanMethods);

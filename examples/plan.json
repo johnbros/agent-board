@@ -1,5 +1,0 @@
-[
-  { "key": "lantern#212", "title": "Finish the share gate: copy-to-my-notes flow", "role": "dev", "link": "https://github.com/example/lantern/issues/212" },
-  { "key": "lantern#219", "title": "Editor: show sync conflicts inline", "role": "dev" },
-  { "key": "search-recall", "title": "Raise search recall toward 80%", "role": "search" }
-]

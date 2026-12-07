@@ -63,20 +63,13 @@ test('the owner can close an ask or tell, and kinds are not mixed up', () => {
   assert.throws(() => s.humanMessage('x', 'ask', { text: '  ' }), /text is required/);
 });
 
-test('ask and tell events are read, but not listed as plan changes', () => {
+test('ask and tell events are read, but not listed as board changes', () => {
   const s = new Store(':memory:', { owner: 'John', now: clock() });
   s.humanMessage('x', 'tell', { text: 'T' });
   const r = s.startRun('x', 'dev');
   assert.equal(r.changes.length, 0);
   const e = s.state('x').events.find((ev) => ev.kind === 'tell.created');
   assert.equal(e.readBy.length, 1);
-});
-
-test('plans past 15 items get a note', () => {
-  const s = new Store(':memory:', { now: clock() });
-  const items = Array.from({ length: 16 }, (_, i) => ({ key: `k${i}`, title: `T${i}` }));
-  const out = s.pushPlan('x', { role: 'planning', items });
-  assert.ok(out.notes.some((n) => n.includes('10-15')));
 });
 
 test('only the target role can answer or handle a message', () => {

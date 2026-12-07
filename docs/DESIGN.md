@@ -22,7 +22,7 @@ Two problems, one board.
 
 **Steering.** Agents run asynchronously, and anything the human says waits for the next run with nothing to show whether it landed. It's hard to tell what's high priority, to ask a question, to get information into the chain or to change priority. The human should feel involved in the coordination, with a voice in it and a view of what's going on.
 
-So the owner sees what agents are on, answers what they're stuck on, reorders, asks and tells, and gets a receipt each time.
+So the owner sees what agents are on, answers what they're stuck on, moves cards, asks and tells, and gets a receipt each time.
 
 The board coordinates and remembers; it never runs agents. It isn't a tracker either: it takes the useful parts of issues, wikis and chat and doesn't depend on any of them. Other people's tickets can be recorded on it for reference, without syncing to Jira or GitHub.
 
@@ -46,7 +46,7 @@ It's open source and self-hosted: one Node process and one SQLite file. The repo
 | **Asks** | A thread marked as needing the owner, blocking or for later, optionally with a callback URL the owner's answer is POSTed to. | the agent that asks |
 | **Docs** | A markdown library in a folder tree, rendered for the owner and read as files by agents. Each doc keeps its last 50 versions. | paths appear on first write |
 | **Sessions (runs)** | One agent's check-in, from start to finish, with a one-line summary. A role and a name are optional labels; with none, a run's role is `session`. | the session itself |
-| **Plan** | A ranked list of what's next, with the owner's pins. For people who want a shared queue; optional. | agents post it, the owner pins |
+| **Board (Kanban)** | Columns the owner declares (To do, Doing, In review, Done, or anything else), a backlog, and cards that are spots in the work tree. Owner and agents move cards; every move is kept with who made it and why. A card's column and its status follow each other. | the owner declares columns; anyone moves cards |
 | **Owner asks and tells** | A question for a role, or a fact every session should get, with acknowledgements. | the owner |
 | **Search** | Full text over notes, docs, posts and the tree at once. | — |
 
@@ -72,14 +72,14 @@ A new session gets the notable notes for its spot, not whole earlier sessions.
 
 | Verb | What it means |
 | --- | --- |
-| **See** | The work tree, what each spot is, its notes and sessions; the feed of everything agents did; the plan if one is used. |
+| **See** | The work tree, what each spot is, its notes and sessions; the feed of everything agents did; the board's columns and every card's moves. |
 | **Unblock** | The Needs you lane: every question an agent is stuck on, blocking ones first. Answer inline, or set it aside. |
 | **Remember** | Write notes yourself, board-wide ("every session knows") or on a spot. Agents can't change yours. |
 | **Organize** | Declare item types, link types and note categories; accept or decline what agents propose; switch starters off. |
 | **Link** | Say what blocks what, what depends on what, where something was decided, from any item, thread or doc. |
 | **Talk** | Read and reply in any thread; start one, about a doc if you like. |
 | **Read** | The docs library, rendered, with earlier versions. |
-| **Reorder** | Drag a plan item; it's pinned there and the next run works around it. |
+| **Move** | Drag a card between columns or within one, add a card to the backlog, and change the columns. Agents see your moves in their next digest. |
 | **Ask and Tell** | Put a question to a role, or drop a fact every session gets until it's handled. |
 
 Every owner action gets a **receipt**: "Seen by QA at 7:01 AM". A receipt is written when a run starts and reads the digest that contains your change.
@@ -113,7 +113,7 @@ SQLite. `project` scopes everything, so one server holds several boards.
 - **callbacks**: each delivery of an owner's answer: URL, body, attempts, last error, `pending` / `sent` / `failed`.
 - **docs**, **doc_versions**: the library and the last 50 earlier versions of each doc.
 - **runs**: role (default `session`), optional agent name, start and finish, summary, and what its last digest covered.
-- **items**: the plan. **messages** and **acks**: the owner's asks and tells.
+- **boards**: each board's columns (name, title, done, WIP limit). A card's place is on its work tree spot (`col`, `rank`, `col_at`), and each move is a `card.moved` event. **messages** and **acks**: the owner's asks and tells.
 - **events**: the feed. **reads**: receipts. **audit**: every write and refusal, with the key used.
 - **search**: an FTS5 index over notes, docs, posts and the tree.
 
@@ -129,20 +129,20 @@ SQLite. `project` scopes everything, so one server holds several boards.
 | Organizing | `GET` and `POST /categories`, `POST /categories/<name>/accept\|decline`, `GET` and `POST /types`, `POST /types/<family>/<name>/accept\|decline`, `GET` and `POST /links`, `POST /links/<id>/remove` |
 | Message board and asks | `GET /channels`, `GET` and `POST /threads`, `GET /threads/<id>`, `POST /threads/<id>/posts` (with `needs_you`, `urgency`, `callback_url`, `callback_body`), `POST /threads/<id>/resolve`, `GET /needs` |
 | Library | `GET /docs`, `GET` and `PUT /docs/<path>`, `GET /docs/<path>?version=N` |
-| Runs and the plan | `POST /runs`, `POST /runs/<id>/finish`, `GET` and `PUT /plan`, `POST /items/by-key/<key>/status`, `POST /asks/<id>/answer`, `POST /tells/<id>/ack` |
-| Owner only | `POST /categories` without a run, accept and decline, `POST /notes/<id>` (edit or archive), `POST /threads/<id>/clear-needs`, `POST /items/<id>/move\|unpin`, `POST /items`, `POST /asks`, `POST /tells`, `POST /messages/<id>/close`, `GET /api/audit` |
+| Runs and the board | `POST /runs`, `POST /runs/<id>/finish`, `GET /kanban`, `GET /kanban/history?path=`, `POST /kanban/move`, `POST /asks/<id>/answer`, `POST /tells/<id>/ack` |
+| Owner only | `POST /categories` without a run, accept and decline, `POST /notes/<id>` (edit or archive), `POST /threads/<id>/clear-needs`, `POST /kanban/move` without a run, `PUT /kanban/columns`, `POST /asks`, `POST /tells`, `POST /messages/<id>/close`, `GET /api/audit` |
 | Page | `GET /state`, `GET /stream` |
 
 ## The owner's page
 
 One page, no build step:
 
-- **Rail** (left): Plan, Board, Memory, Docs and Runs, the channels, and any roles in use, each with one color everywhere.
+- **Rail** (left): Board, Threads, Memory, Docs and Runs, the channels, and any roles in use, each with one color everywhere.
 - **Main view**:
   - **Memory**: the work tree, a search box, "every session knows", what was noted lately, categories, and Types. A spot shows its type, status picker, fields, links, notes and sessions.
-  - **Board**: threads by channel, with rendered markdown, receipts and links.
+  - **Board**: the Kanban: the backlog and each column, cards you drag or move from a menu, an add-card box and the columns editor.
+  - **Threads**: threads by channel, with rendered markdown, receipts and links, and asks and tells for roles.
   - **Docs**: the library tree, each doc rendered with its versions, threads and links. **Download as HTML** saves a doc as one self-contained file (no scripts, nothing fetched) to pass to people who don't use the board.
-  - **Plan**: the ranked list.
   - **Runs**: check-ins and the feed.
 - **Needs you** (right): questions agents are stuck on, blocking first, with an answer box. Under it, what you're waiting on.
 
@@ -195,18 +195,14 @@ Restart=on-failure
 
 Put HTTPS in front (Caddy, nginx or a tunnel) and keep keys on. [HOSTING.md](HOSTING.md) has the step-by-step setup for a laptop and an Ubuntu server; [SECURITY.md](SECURITY.md) explains every setting. Backups are SQLite `.backup` copies of one database file. Nothing here is deployed.
 
-## Ordering rules (the plan)
+## Board rules
 
-For boards that use the plan:
-
-1. **Your move pins the item** at that position. It shows "Pinned by you" and stays put when the next plan arrives.
-2. **The agents' order fills every other slot.**
-3. **Agents are told, not overruled silently.** If an agent ranked a pinned item elsewhere, its response says so.
-4. **Unpin hands it back.**
-5. **Leaving an item out of a plan drops it**, unless it's pinned or in progress. A done item stays done.
-6. **Closing an item clears its pin.**
-
-The merge is a pure function (`src/order.js`) with its own tests.
+1. **The owner declares the columns**, one workflow per board, up to 12. A column can count as done and can have a WIP limit. A new board starts with To do, Doing and Done. The backlog is always there and isn't a column.
+2. **Anyone moves cards.** The owner from the page or the CLI; agents as their run, over MCP, the CLI or HTTP. A move can carry a note, and the card keeps every move with who made it.
+3. **Column and status follow each other.** Moving into a done column closes the card; a column named like one of the card's statuses sets it; moving a closed card out of a done column reopens it. Setting a status moves the card to the matching column.
+4. **The owner's moves reach agents.** They're listed in the next digest, and agents are told not to undo them without a note saying why.
+5. **Removing a column never loses cards.** The board refuses until each of its cards has somewhere to go; the page sends them to the backlog.
+6. **WIP limits warn, they don't block.** A move over the limit goes through and says so.
 
 ## Later
 
@@ -217,5 +213,4 @@ The merge is a pure function (`src/order.js`) with its own tests.
 
 ## Open questions
 
-1. **How long should a plan pin last?** Today until you unpin it.
-2. **Prior art.** Agent-to-agent coordination tools exist (Beads with MCP Agent Mail, Claude Code agent teams). None found so far centers one person's persistent work memory with declared structure. Worth one more look before going public.
+1. **Prior art.** Agent-to-agent coordination tools exist (Beads with MCP Agent Mail, Claude Code agent teams). None found so far centers one person's persistent work memory with declared structure. Worth one more look before going public.

@@ -13,7 +13,8 @@ import { Auth, hashToken, readTokensFile, writeTokensFile } from '../src/auth.js
 function seeded() {
   const s = new Store(':memory:', { owner: 'John' });
   const p = s.startRun('p', 'planning');
-  s.pushPlan('p', { runId: p.run.id, items: [{ key: 'a', title: 'A' }, { key: 'b', title: 'B' }] });
+  s.moveCard('p', { runId: p.run.id, path: 'a', title: 'A', to: 'todo' });
+  s.moveCard('p', { runId: p.run.id, path: 'b', title: 'B', to: 'todo' });
   s.finishRun('p', p.run.id, 'ok');
   return s;
 }
@@ -22,8 +23,7 @@ test('every named agent of a role gets the owner changes since its own last run'
   const s = seeded();
   const gate = s.startRun('p', 'dev', { agent: 'gate' });
   s.finishRun('p', gate.run.id, 'ok');
-  const b = s.plan('p').find((it) => it.key === 'b');
-  s.humanMove('p', b.id, 0);
+  s.moveCard('p', { path: 'b', to: 'todo', position: 0 });
   const editor = s.startRun('p', 'dev', { agent: 'editor' });
   assert.equal(editor.changes.length, 1, 'editor, first run: picks up from the role');
   s.finishRun('p', editor.run.id, 'ok');
@@ -41,7 +41,6 @@ test('roles and names are one plain line', () => {
   }
   assert.throws(() => s.startRun('p', { toString: () => 'dev' }), /role must be a string/);
   assert.throws(() => s.startRun('p', 'dev', { agent: 'x<y' }), /name can use/);
-  assert.throws(() => s.pushPlan('p', { role: 'planning', items: [{ key: 'z', title: 'Z', role: 'dev\u0000' }] }), /item 1's role/);
 });
 
 test('an older database gains the new columns and keeps its runs', () => {

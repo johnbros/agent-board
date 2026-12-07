@@ -103,7 +103,8 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     if (!canProject(who, project)) throw new AuthError(403, `This token isn't for project ${project}`, { scope: `project:${project}` });
 
     if (r === 'GET /state') return ok(store.state(project));
-    if (r === 'GET /plan') return ok({ plan: store.plan(project) });
+    if (r === 'GET /kanban') return ok(store.kanban(project));
+    if (r === 'GET /kanban/history') return ok({ moves: store.cardHistory(project, query?.get('path') || '') });
 
     // Agent side: any agent key (or the owner) acts as the role it declares.
     if (r === 'POST /runs') {
@@ -118,16 +119,17 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
       const b = await body();
       return ok({ run: store.finishRun(project, id, b.summary) });
     }
-    if (r === 'PUT /plan') {
+    // The Kanban board. Agents move cards as their open run; with no run it's the owner.
+    // Only the owner sets the columns.
+    if (r === 'POST /kanban/move') {
       const b = await body();
-      acting(ctx, project, b);
-      return ok(store.pushPlan(project, { runId: b.run, role: b.role, items: b.items }));
+      author(ctx, project, b, who);
+      return ok(store.moveCard(project, { runId: b.run || undefined, path: b.path, to: b.to, before: b.before, after: b.after, position: b.position, title: b.title, note: b.note }));
     }
-    if ((x = rest.match(/^\/items\/by-key\/(.+)\/status$/)) && method === 'POST') {
+    if (r === 'PUT /kanban/columns') {
+      needOwner(who);
       const b = await body();
-      acting(ctx, project, b);
-      const item = store.setStatus(project, decodeURIComponent(x[1]), b.status, { runId: b.run, role: b.role, note: b.note });
-      return ok({ item });
+      return ok(store.declareColumns(project, { columns: b.columns, moves: b.moves }));
     }
     if ((x = rest.match(/^\/asks\/(\d+)\/answer$/)) && method === 'POST') {
       const b = await body();
@@ -267,7 +269,7 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
       return ok(store.search(project, query?.get('q') || '', { kinds, limit: query?.get('limit') }));
     }
 
-    // Human side: only the owner reorders, pins, asks and tells.
+    // Human side: only the owner asks and tells.
     if (r === 'POST /asks' || r === 'POST /tells') {
       needOwner(who);
       const b = await body();
@@ -277,20 +279,6 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     if ((x = rest.match(/^\/messages\/(\d+)\/close$/)) && method === 'POST') {
       needOwner(who);
       return ok({ message: store.humanCloseMessage(project, Number(x[1])) });
-    }
-    if (r === 'POST /items') {
-      needOwner(who);
-      const b = await body();
-      return reply(201, { plan: store.humanAdd(project, b) });
-    }
-    if ((x = rest.match(/^\/items\/(\d+)\/move$/)) && method === 'POST') {
-      needOwner(who);
-      const b = await body();
-      return ok({ plan: store.humanMove(project, Number(x[1]), b.to) });
-    }
-    if ((x = rest.match(/^\/items\/(\d+)\/unpin$/)) && method === 'POST') {
-      needOwner(who);
-      return ok({ plan: store.humanUnpin(project, Number(x[1])) });
     }
     return reply(404, { error: 'Not found' });
   }
