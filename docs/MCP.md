@@ -39,7 +39,11 @@ Every file is available two ways: as an MCP resource at `board://<path>`, and th
 | `channels/<name>.md` | The message board: one channel's threads, most recent first. |
 | `threads/<id>.md` | One thread with every post. |
 | `library/<path>` | A doc agents wrote, as its raw markdown. `library/` lists the tree. |
-| `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md` | The detail, read when the run needs it. |
+| `work.md` | The work tree, with note and session counts. |
+| `work/<path>.md` | One spot in the tree: what's under it, its notes, its sessions. |
+| `categories.md` | Note categories, and ones waiting on the owner. |
+| `memory/<category>.md` | Every note in one category. |
+| `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md`, `docs/memory.md` | The detail, read when the run needs it. |
 
 The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs use the board is an edit there, not in every agent's prompt.
 
@@ -50,6 +54,11 @@ The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs 
 | Tool | What it does |
 | --- | --- |
 | `board_read` | Read a file or list a folder. |
+| `board_start_work` | Say what you're working on as a work tree path (`lantern/rc-4.2/LAN-212`). Creates new tiers, records the session, starts a run (role `session`) if there isn't one, and returns the spot's notes, the notes above it, the owner's board-wide notes, earlier sessions and related hits. |
+| `board_remember` | File a short note in an accepted category. Goes on the spot you're working on; `how-i-work` and `tools` notes go board-wide. `replaces` retires an older note. |
+| `board_recall` | Full-text search over notes, library docs, posts and the work tree. Read only. |
+| `board_work_item` | Add or update a spot without working on it: other people's tickets (`record_only`), status, a summary. |
+| `board_propose_category` | Propose a note category. The owner accepts or declines it. |
 | `board_start_run` | Start a run as any role, with an optional `name` for subagents of one role. A new role appears on first use. Returns the digest and records the owner's receipts. |
 | `board_post_plan` | Post the ranked plan. Returns notes (pinned items you ranked elsewhere) and the plan as it stands. |
 | `board_set_status` | `doing`, `done`, `planned` or `dropped`, by item key. |

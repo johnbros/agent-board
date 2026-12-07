@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { mergeOrder, moveTo } from './order.js';
 import { digestText } from './digest.js';
 import { THREAD_SCHEMA, threadMethods } from './threads.js';
+import { MEMORY_SCHEMA, memoryMethods } from './memory.js';
 
 export { digestText };
 
@@ -98,7 +99,11 @@ CREATE TABLE IF NOT EXISTS audit (
 `;
 
 // Owner events that aren't plan changes: each reaches only the runs it's for.
-const NOT_PLAN_CHANGES = ['ask.created', 'tell.created', 'post.created', 'thread.resolved', 'needs.cleared', 'doc.written']
+// The owner's work-memory edits aren't plan changes either; notes reach runs through start_work and recall.
+const NOT_PLAN_CHANGES = [
+  'ask.created', 'tell.created', 'post.created', 'thread.resolved', 'needs.cleared', 'doc.written',
+  'note.added', 'note.edited', 'category.added', 'category.decided', 'work.created', 'work.updated',
+]
   .map((k) => `'${k}'`)
   .join(', ');
 
@@ -142,6 +147,7 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
     this.db.exec(THREAD_SCHEMA);
+    this.db.exec(MEMORY_SCHEMA);
     // Columns added after a database may already exist.
     this.addColumn('runs', 'agent', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('runs', 'seen_post_id', 'INTEGER NOT NULL DEFAULT 0');
@@ -150,6 +156,7 @@ export class Store {
     this.owner = opts.owner || 'Owner';
     this.now = opts.now || (() => new Date());
     this.listeners = new Set();
+    this.rebuildSearch();
   }
 
   addColumn(table, column, def) {
@@ -266,7 +273,8 @@ export class Store {
     return this.db
       .prepare(
         `SELECT project FROM items UNION SELECT project FROM runs UNION SELECT project FROM events
-         UNION SELECT project FROM threads UNION SELECT project FROM docs ORDER BY project`,
+         UNION SELECT project FROM threads UNION SELECT project FROM docs
+         UNION SELECT project FROM notes UNION SELECT project FROM work_nodes ORDER BY project`,
       )
       .all()
       .map((r) => r.project);
@@ -307,6 +315,7 @@ export class Store {
       threads: this.threads(project, { limit: 100 }),
       needs: this.needs(project),
       docs: this.docs(project),
+      memory: this.memory(project),
       runs: runs.map(publicRun),
       events: events.map((e) => ({
         id: e.id,
@@ -833,4 +842,4 @@ function publicRun(r) {
   };
 }
 
-Object.assign(Store.prototype, threadMethods);
+Object.assign(Store.prototype, threadMethods, memoryMethods);

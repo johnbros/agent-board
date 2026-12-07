@@ -484,3 +484,49 @@ a.doclink code { color: var(--accent); }
 @media (max-width: 520px) {
   .view-name { display: none; }
 }
+
+/* Memory: the work tree on the left, a spot's notes and sessions on the right. */
+.mem-search { margin-bottom: 12px; }
+.mem-search input { width: 100%; }
+.work-tree li.node > a { display: block; padding: 5px 8px; border-radius: 8px; color: var(--text); }
+.work-tree li.node > a:hover { background: color-mix(in srgb, var(--text) 5%, transparent); text-decoration: none; }
+.work-tree li.node.active > a { background: var(--panel); box-shadow: var(--shadow); }
+.work-tree .node-name { font-weight: 600; }
+.work-tree .node-title { display: block; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-tree .file-meta { display: block; font-size: 11.5px; color: var(--faint); }
+.work-tree li.closed > a .node-name, .children li.closed a { text-decoration: line-through; color: var(--muted); }
+.work-tree li.record > a { opacity: 0.6; }
+.notes { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 10px; }
+.note-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; box-shadow: var(--shadow); }
+.note-card.working { border-left: 3px solid var(--ok); }
+.note-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.note-top .note-by { margin-left: auto; }
+.note-on { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.chip.cat { font-weight: 600; }
+.chip.working { background: var(--ok-bg); color: var(--ok); }
+.note-title { font-weight: 650; margin-top: 6px; }
+.note-text { margin-top: 4px; }
+.note-text > :first-child { margin-top: 0; }
+.note-text > :last-child { margin-bottom: 0; }
+.note-acts { display: flex; gap: 6px; justify-content: flex-end; opacity: 0; transition: opacity 0.15s; }
+.note-card:hover .note-acts, .note-card:focus-within .note-acts { opacity: 1; }
+@media (hover: none) { .note-acts { opacity: 1; } }
+.note-form { margin: 6px 0 18px; display: grid; gap: 8px; }
+.note-form .row { display: flex; gap: 8px; justify-content: flex-end; }
+.proposals, .cats, .children { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 8px; }
+.proposals li { display: flex; justify-content: space-between; gap: 12px; align-items: center; background: var(--need-bg); border: 1px solid var(--need-line); border-radius: var(--radius); padding: 10px 14px; }
+.proposals .row { display: flex; gap: 6px; }
+.cats li { display: grid; grid-template-columns: 160px 1fr; gap: 10px; align-items: baseline; }
+.cats .count { margin-left: 6px; color: var(--faint); font-size: 12px; }
+.children li { display: flex; gap: 8px; align-items: baseline; }
+.children a { font-weight: 600; }
+.node-summary { background: var(--sunk); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px; }
+.hits .hit { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; }
+.hit a { display: flex; flex-direction: column; color: inherit; }
+.hit a:hover { text-decoration: none; }
+.hit-kind { font-size: 12px; color: var(--faint); }
+.hit-title { font-weight: 650; }
+.hit-snip { color: var(--muted); margin-top: 4px; }
+.hit-snip mark, .note-card mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+.count .pending { color: var(--need); font-weight: 700; }
+@media (max-width: 760px) { .cats li { grid-template-columns: 1fr; gap: 2px; } }

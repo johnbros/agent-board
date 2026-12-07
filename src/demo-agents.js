@@ -8,6 +8,11 @@
 // question for the owner, Dev (editor) records a decision, Search reports its numbers, and
 // Retro writes up the day. After that they keep going: re-ranking, picking up
 // and finishing work, and answering whatever the owner says to them.
+//
+// Along the way they use the work memory the way a real session would: Dev
+// starts work on its ticket in the work tree (lantern > rc-4.2 > LAN-212) and
+// notes what a later session should know, QA records a ticket someone else
+// owns and proposes a note category, and Search notes the tool it measures with.
 
 const SEED_PLAN = [
   { key: 'lantern#212', title: 'Finish the share gate: copy-to-my-notes flow', role: 'dev' },
@@ -41,6 +46,14 @@ export const ROTATION = [
 const GATE_DOC = 'design/share-gate.md';
 const CONFLICTS_DOC = 'decisions/0012-sync-conflicts.md';
 const RECALL_DOC = 'status/search-recall.md';
+/** Where a plan item lives in the work tree: tickets under the release, the rest under the app. */
+export function workPath(it) {
+  const m = it.key.match(/^lantern#(\d+)$/);
+  if (m) return `lantern/rc-4.2/LAN-${m[1]}`;
+  // Keys typed on the page can hold anything; keep only what a work path allows.
+  const seg = String(it.key).replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\.\.+/g, '.').slice(0, 64);
+  return `lantern/${seg || 'item'}`;
+}
 const COPY_QUESTION = 'Should a copied notebook start private, or keep the sharing of the one it came from?';
 
 export class DemoAgents {
@@ -130,7 +143,10 @@ export class DemoAgents {
   }
 
   /** The morning try mode opens with. ownerAsk is the human's part. */
-  async seed(ownerAsk) {
+  async seed(ownerAsk, { ownerNote } = {}) {
+    if (ownerNote) {
+      await ownerNote('Keep pull requests to one concern each, and say in the description what you did not test.', 'how-i-work');
+    }
     await this.run('planning', { items: SEED_PLAN });
     await ownerAsk('Why is gate work above the theme pass?', 'planning');
     await this.run('planning', {
@@ -295,16 +311,23 @@ export class DemoAgents {
     const doing = plan.find((it) => it.status === 'doing' && it.key === this.working.get(name));
     // The gate can't finish while QA waits on the owner about copies.
     const gateBlocked = name === 'gate' && doing?.key === SEED_PLAN[0].key && this.waitingOn.has(this.story.threads.gate);
+    if (doing) await mcp.call('board_start_work', { on: workPath(doing), title: doing.title });
     if (doing && !gateBlocked) {
       await mcp.call('board_set_status', { key: doing.key, status: 'done', note: 'finished (demo)' });
+      await mcp.call('board_work_item', { path: workPath(doing), status: 'done', summary: `Finished and merged by Dev (${name}). (demo)` });
       this.working.delete(name);
       out.push(`finished "${clip(doing.title)}"`);
     } else if (doing) {
+      await mcp.call('board_remember', {
+        category: 'progress',
+        text: 'Gate is built except the copy step, which waits on the question about who can see a copy. Next: build copy once it is answered. (demo)',
+      });
       out.push(`kept at "${clip(doing.title)}"; the copy part waits on an answer`);
     } else {
       const next = plan.find((it) => it.status === 'planned' && mine(it));
       if (!next) out.push('found no dev work');
       else {
+        await mcp.call('board_start_work', { on: workPath(next), title: next.title, kind: workPath(next).includes('/LAN-') ? 'ticket' : 'task' });
         await mcp.call('board_set_status', { key: next.key, status: 'doing' });
         this.working.set(name, next.key);
         out.push(`picked up "${clip(next.title)}" (#${plan.indexOf(next) + 1})`);
@@ -321,6 +344,16 @@ export class DemoAgents {
         text: `The design for the gate is in \`library/${GATE_DOC}\`. QA, can you check the copy flow against it before I build that part? (demo)`,
       });
       this.remember(id, 'dev', 'gate', 'gate');
+      await mcp.call('board_remember', {
+        category: 'context',
+        text: `The design is in \`library/${GATE_DOC}\`. QA reviews the copy flow before it gets built. (demo)`,
+      });
+      await mcp.call('board_remember', {
+        category: 'gotcha',
+        on: 'lantern',
+        title: 'Revoked share links keep working for a few minutes',
+        text: 'The CDN caches share pages for 5 minutes, so a revoked link still opens until it expires. Test revoking with `?nocache=1`. (demo)',
+      });
       out.push('wrote the gate design doc and asked QA to review it');
     }
     if (name === 'editor' && this.once('inline-errors')) {
@@ -334,6 +367,10 @@ export class DemoAgents {
           `The reasoning is in \`library/${CONFLICTS_DOC}\`. Say so here if that’s wrong; otherwise I build it next run. (demo)`,
       });
       this.remember(id, 'dev', 'editor', 'inline');
+      await mcp.call('board_remember', {
+        category: 'decision',
+        text: `Sync conflicts show as a marker on the paragraph plus a list under the editor, not pop-ups: pop-ups interrupt typing. See \`library/${CONFLICTS_DOC}\`. (demo)`,
+      });
       out.push('recorded decision 0012 on sync conflicts');
     }
     return out;
@@ -371,6 +408,12 @@ export class DemoAgents {
         ].join('\n'),
         needs_you: COPY_QUESTION,
       }, 'qa');
+      await mcp.call('board_work_item', { path: 'lantern/rc-4.2/LAN-230', title: 'Export a notebook to PDF', kind: 'ticket', record_only: true, summary: 'Dana’s ticket. In the same release, so it’s here for the record. (demo)' });
+      await mcp.call('board_propose_category', {
+        name: 'test-data',
+        description: 'Test accounts, sample notebooks and fixtures, and where to find them.',
+        reason: 'Every QA run starts by hunting for a shared notebook with two members. (demo)',
+      });
       out.push('reviewed the gate design and asked the owner about copies');
     }
     out.push(`looked over the ${plan.length} open item${plan.length === 1 ? '' : 's'}`);
@@ -400,6 +443,11 @@ export class DemoAgents {
         ].join('\n'),
       });
       this.remember(id, 'search', '', 'corpus');
+      await mcp.call('board_start_work', { on: 'lantern/search-recall', title: 'Raise search recall toward 80%' });
+      await mcp.call('board_remember', {
+        category: 'tools',
+        text: 'Search recall is measured with `npm run eval:recall`, against the 412 queries in `eval/queries.json`. (demo)',
+      });
       return [`raised search recall to ${now}%`];
     }
     const thread = this.story.threads.corpus;

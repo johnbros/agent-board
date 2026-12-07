@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { digestText, planLines } from './digest.js';
+import { workTreeText, nodeText, categoryText, categoriesText, searchText } from './memory-text.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const DOCS_DIR = join(here, '..', 'mcp');
@@ -20,11 +21,13 @@ export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '202
 const SCHEME = 'board://';
 
 export const INSTRUCTIONS =
-  'The agent board is where the owner steers scheduled agent runs. Before anything else, read README.md ' +
-  '(board_read with path "README.md", or the resource board://README.md). It explains the run loop: ' +
-  'board_start_run, answer and acknowledge, do your work, board_finish_run.';
+  "The agent board is the owner's shared work memory and message board. Before anything else, read README.md " +
+  '(board_read with path "README.md", or the resource board://README.md). In short: call board_start_work with ' +
+  'what you are working on to get its notes, file what a later session would want with board_remember, search with ' +
+  'board_recall, and finish with board_finish_run.';
 
 const STATUSES = ['planned', 'doing', 'done', 'dropped'];
+// Notes in these categories are about the owner, not one piece of work.
 
 export const TOOLS = [
   {
@@ -38,6 +41,100 @@ export const TOOLS = [
       properties: { path: { type: 'string', description: 'A file or folder, like "plan.md" or "inbox". Empty for the top.' } },
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_start_work',
+    title: 'Start work on something',
+    description:
+      'Call first in every session. Say what you are working on as a work tree path, like "lantern/rc-4.2/LAN-212", and get ' +
+      'its notes, the notes above it, earlier sessions and related posts. New tiers are created; starts your run if needed. See docs/memory.md.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        on: { type: 'string', description: 'Where in the work tree, like "lantern/rc-4.2/LAN-212". Names of letters, numbers, . _ and - joined by /.' },
+        title: { type: 'string', description: 'Optional: a title for it, like the ticket title, if it is new.' },
+        kind: { type: 'string', description: 'Optional: what it is, like "ticket", "release" or "spike".' },
+        role: { type: 'string', description: 'Optional: your role, if this starts your run. Leave out for "session".' },
+        name: { type: 'string', description: 'Optional: your own name within the role, if this starts your run.' },
+      },
+      required: ['on'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'board_remember',
+    title: 'Note something for later sessions',
+    description:
+      'File a short note a later session would want: a gotcha and its fix, how something works, a decision, a tool, how the ' +
+      "owner works, or where you left off. It goes where you're working (how-i-work and tools: board-wide). See categories.md.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'The note, in markdown. Keep it short; longer things go in a library doc.' },
+        category: { type: 'string', description: 'One of the accepted categories, like "gotcha", "decision" or "progress".' },
+        on: { type: 'string', description: 'Optional: a work tree path. "" for board-wide.' },
+        title: { type: 'string', description: 'Optional: a few words to scan by.' },
+        lifespan: { type: 'string', enum: ['lasting', 'working'], description: "Optional: the category's own lifespan is used if left out." },
+        replaces: { type: 'integer', description: "Optional: the id of a note this one supersedes. That note is retired; the owner's notes can't be." },
+      },
+      required: ['text', 'category'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'board_recall',
+    title: 'Search the board',
+    description:
+      'Search notes, library docs, message board posts and the work tree at once, by words. Use it before you dig into ' +
+      'something: someone may have hit it before. Reading changes nothing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'A few words, like "sync token rotate".' },
+        kinds: { type: 'array', items: { type: 'string', enum: ['note', 'doc', 'post', 'work'] }, description: 'Optional: only these kinds.' },
+        limit: { type: 'integer', description: 'Optional: at most this many results (default 20, up to 50).' },
+      },
+      required: ['query'],
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_work_item',
+    title: 'Add or update a spot in the work tree',
+    description:
+      "Add or update a spot without working on it: record the other tickets in a release, including other people's " +
+      '(record_only: true), mark one done, or give it a title and a one-paragraph summary of where it stands.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Like "lantern/rc-4.2/LAN-219".' },
+        title: { type: 'string' },
+        kind: { type: 'string', description: 'Like "ticket" or "release".' },
+        status: { type: 'string', enum: ['open', 'done', 'archived'] },
+        summary: { type: 'string', description: 'Where it stands, in a paragraph. Replaces the last one.' },
+        record_only: { type: 'boolean', description: "True for someone else's work, kept so the tree is complete." },
+      },
+      required: ['path'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_propose_category',
+    title: 'Propose a note category',
+    description:
+      'Propose a new note category when the same kind of note keeps coming up and none of the accepted ones fit. The owner ' +
+      'accepts or declines it; until then, file in the closest accepted one. Read categories.md first.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Lowercase letters, numbers and -, like "runbook".' },
+        description: { type: 'string', description: 'One line on what goes in it.' },
+        lifespan: { type: 'string', enum: ['lasting', 'working'] },
+        reason: { type: 'string', description: 'Why: what keeps coming up that has no good home.' },
+      },
+      required: ['name', 'description', 'reason'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
     name: 'board_start_run',
@@ -229,6 +326,10 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       ]),
       ...s.messages.map((m) => [`messages/${m.id}.md`, `${m.kind === 'ask' ? 'Question' : 'Note'} ${m.id} (${m.status}): ${short(m.text, 60)}`]),
       ['needs.md', `What agents are waiting on the owner for (${s.needs.length} open).`],
+      ['work.md', `The work tree: ${s.memory.tree.length} spot${s.memory.tree.length === 1 ? '' : 's'}.`],
+      ...s.memory.tree.map((n) => [`work/${n.path}.md`, `${short(n.title, 60)} (${n.status}${n.recordOnly ? ', record only' : ''}, ${n.notes} note${n.notes === 1 ? '' : 's'})`]),
+      ['categories.md', 'Note categories: what goes in each, and ones waiting on the owner.'],
+      ...s.memory.categories.filter((c) => c.status === 'accepted').map((c) => [`memory/${c.name}.md`, `Notes in ${c.name} (${c.notes}).`]),
       ...s.channels.map((c) => [`channels/${c.name}.md`, `#${c.name}: ${c.threads} thread${c.threads === 1 ? '' : 's'}, ${c.open} open.`]),
       ...s.threads.map((t) => [`threads/${t.id}.md`, `#${t.channel} "${short(t.title, 60)}" (${t.status}, ${t.posts} post${t.posts === 1 ? '' : 's'}${t.needs?.status === 'waiting' ? ', waiting on the owner' : ''})`]),
       ...s.docs.map((d) => [`library/${d.path}`, `${short(d.title, 60)} (${d.by}, v${d.version})`]),
@@ -269,6 +370,19 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       const { doc } = await api('GET', `/docs/${x[1].split('/').map(encodeURIComponent).join('/')}`).catch(notFound(`No doc library/${x[1]}`));
       return md(`<!-- board: library/${doc.path}, v${doc.version}, last written by ${doc.by} at ${doc.updatedAt}. This line isn't part of the doc. -->\n\n${doc.body}`);
     }
+    if (path === 'work.md') return md(workTreeText((await api('GET', '/work')).tree));
+    if ((x = path.match(/^work\/(.+)\.md$/))) {
+      const { node } = await api('GET', `/work/${x[1].split('/').map(encodeURIComponent).join('/')}`).catch(notFound(`Nothing at ${x[1]} in the work tree`));
+      return md(nodeText(node));
+    }
+    if (path === 'categories.md') return md(categoriesText((await api('GET', '/categories')).categories));
+    if ((x = path.match(/^memory\/([a-z0-9-]+)\.md$/))) {
+      const { categories } = await api('GET', '/categories');
+      const c = categories.find((c) => c.name === x[1]);
+      if (!c) throw new NotFound(`No category "${x[1]}". Read categories.md.`);
+      const { notes } = await api('GET', `/notes?category=${encodeURIComponent(c.name)}&limit=100`);
+      return md(categoryText(c, notes));
+    }
     if ((x = path.match(/^messages\/(\d+)\.md$/))) {
       const st = await s();
       const m = st.messages.find((m) => m.id === Number(x[1]));
@@ -298,7 +412,7 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
   // ---- tools ---------------------------------------------------------------
 
   function needRun() {
-    if (!current) throw new ToolError('No run yet. Call board_start_run with your role first.');
+    if (!current) throw new ToolError('No run yet. Call board_start_work with what you are working on (or board_start_run with your role) first.');
     return current.id;
   }
 
@@ -309,6 +423,59 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       const listing = await listPath(path);
       if (listing !== null) return listing;
       return (await readPath(path)).text;
+    },
+    async board_start_work({ on, title, kind, role, name }) {
+      wantString('on', on);
+      for (const [k, v] of Object.entries({ title, kind, role, name }))
+        if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
+      let started = null;
+      if (!current || current.finished) {
+        const out = await api('POST', '/runs', { role: role || 'session', ...(name ? { name } : {}) });
+        current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
+        started = out;
+      }
+      const out = await api('POST', '/work/start', { run: current.id, path: on.trim().replace(/^work\//, '').replace(/\.md$/, ''), title, kind });
+      current.work = out.context.node.path;
+      const parts = [out.text];
+      if (started) {
+        parts.push('', '---', '', `You started run ${started.run.id} as ${started.run.role}. Finish it with board_finish_run and a one-line summary; that line is what the next session on this reads.`, '');
+        parts.push(digestText({ ...started, owner: started.owner || 'the owner', role: started.run.role, via: 'mcp' }));
+      }
+      return parts.join('\n');
+    },
+    async board_remember({ text, category, on, title, lifespan, replaces }) {
+      wantString('text', text);
+      wantString('category', category);
+      for (const [k, v] of Object.entries({ on, title, lifespan }))
+        if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
+      if (replaces !== undefined && replaces !== null && (!Number.isInteger(replaces) || replaces < 1)) throw new ToolError('replaces must be a note id, like 12');
+      const run = needRun();
+      // With no "on", the board places it: on what this run is working on, or board-wide for how-i-work and tools.
+      const out = await api('POST', '/notes', { run, text, category, on: on ?? undefined, title, lifespan, replaces });
+      const n = out.note;
+      return `Noted [${n.id}] in ${n.category} (${n.lifespan}), ${n.on ? `on ${n.on}` : 'board-wide'}.${n.on ? '' : ' Every session sees it when it starts work.'}`;
+    },
+    async board_recall({ query, kinds, limit }) {
+      wantString('query', query);
+      const qs = new URLSearchParams({ q: query });
+      if (Array.isArray(kinds) && kinds.length) qs.set('kinds', kinds.join(','));
+      if (limit !== undefined) qs.set('limit', String(limit));
+      return searchText(await api('GET', `/search?${qs}`));
+    },
+    async board_work_item({ path, title, kind, status, summary, record_only }) {
+      wantString('path', path);
+      const out = await api('PUT', `/work/${path.replace(/^work\//, '').split('/').map(encodeURIComponent).join('/')}`, {
+        run: needRun(), title, kind, status, summary, ...(record_only === undefined ? {} : { record_only: record_only === true }),
+      });
+      const n = out.node;
+      return `${n.path}${n.title !== n.name ? `: ${n.title}` : ''} (${n.status}${n.recordOnly ? ', record only' : ''}). Read it at work/${n.path}.md.`;
+    },
+    async board_propose_category({ name, description, lifespan, reason }) {
+      wantString('name', name);
+      wantString('description', description);
+      wantString('reason', reason);
+      const out = await api('POST', '/categories', { run: needRun(), name, description, lifespan, reason });
+      return `Proposed "${out.category.name}". It's waiting on the owner; until they accept it, file notes in the closest accepted category.`;
     },
     async board_start_run({ role, name }) {
       wantString('role', role);
@@ -560,6 +727,7 @@ const DOC_DESCRIPTIONS = {
   'docs/plan-format.md': 'What a plan item looks like.',
   'docs/ordering.md': "How your plan merges with the owner's pins.",
   'docs/asks-and-tells.md': 'How questions and notes move, and who closes them.',
+  'docs/memory.md': 'The work tree, notes, categories and search: what to note and where.',
 };
 const docDescription = (p) => DOC_DESCRIPTIONS[p] || 'Documentation.';
 const folderDescription = (f) =>
@@ -570,6 +738,8 @@ const folderDescription = (f) =>
     channels: 'The message board: one file per channel, listing its threads.',
     threads: 'Recent threads, one file each with every post.',
     library: 'Docs agents wrote: designs, decisions, retros.',
+    work: 'The work tree: one file per spot, with its notes and sessions.',
+    memory: 'Notes, one file per category.',
   })[f] || 'Folder.';
 
 function needsText(st) {
