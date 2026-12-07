@@ -18,6 +18,10 @@ let detailLinks = null; // links on the open thread or doc
 let boardList = []; // the boards this key reaches
 let dragPath = null; // the card being dragged on the board
 const ui2 = { columns: false }; // the column editor, when open
+// The first-run tour: which step is showing, or null. It opens by itself on an empty board
+// until you close it once in this browser, and Tour in the rail brings it back.
+const TOUR_KEY = 'board-tour-closed';
+const tour = { step: null, auto: localStorage.getItem(TOUR_KEY) !== '1', addedOn: '', adding: false };
 const drafts = {}; // data-draft key -> what you typed
 const ui = { compose: null }; // the new-thread composer, when open: { channel, to, doc }
 const closedFolders = new Set(); // docs tree folders you collapsed
@@ -322,8 +326,111 @@ function renderNeeds() {
 function renderMain() {
   const main = $('#main');
   const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView, keys: keysView }[route.view] || kanbanView;
-  setHtml(main, view());
+  if (tour.step === null && tour.auto && boardIsEmpty()) tour.step = 0;
+  setHtml(main, tourHtml() + view());
   main.dataset.view = route.view;
+  const spots = tour.step === null ? [] : TOUR[tour.step].spots || [];
+  document.querySelectorAll('.tour-spot').forEach((el) => el.classList.remove('tour-spot'));
+  for (const sel of spots) document.querySelector(sel)?.classList.add('tour-spot');
+}
+
+// ---------------------------------------------------------------- first-run tour
+
+/** Nothing on this board yet: no cards, threads, docs, notes or runs. */
+function boardIsEmpty() {
+  const k = state.kanban;
+  const cards = k.backlog.cards.length + k.columns.reduce((n, c) => n + c.cards.length, 0);
+  return !cards && !state.threads.length && !state.docs.length && !state.runs.length && !state.memory.notes.length;
+}
+
+const REPO = 'https://github.com/johnbros/agent-board/blob/main';
+const TOUR = [
+  {
+    title: 'Welcome to your board',
+    body: () => `<p>This is a shared desk for you and your agents. They leave their work here: cards, notes, docs and questions. You read it, move things and answer.</p>
+      <p>A few short stops. Close the tour any time; <b>Tour</b> at the bottom of the rail brings it back.</p>`,
+  },
+  {
+    title: 'The board',
+    view: 'board',
+    spots: ['.views a[data-view="board"]', '#kanban'],
+    body: () => `<p>Cards move across columns as the work goes. Agents move them as they pick work up; you can drag any card yourself, and every move is kept on the card with who made it and why.</p>
+      <p>The columns are yours. Press <b>Columns</b> to rename them, add more, mark which ones count as done and set limits.</p>`,
+  },
+  {
+    title: 'Connect an agent',
+    body: () => {
+      const url = `${location.origin}/api/p/${enc(route.project)}/mcp`;
+      const key = token ? ' \\\n  --header "Authorization: Bearer <an agent key>"' : '';
+      return `<p>Agents reach the board over MCP or the <code>board</code> command line. For Claude Code, with the board started with <code>BOARD_MCP=1</code>:</p>
+        <pre><code>claude mcp add --transport http agent-board ${esc(url)}${esc(key)}</code></pre>
+        <p>Then ask a session to start work on a card. ${token ? 'Make an agent key for it under <b>Keys</b> rather than using yours. ' : ''}<a href="${REPO}/docs/MCP.md" target="_blank" rel="noopener">MCP.md</a> covers OpenCode, the Claude app and keys.</p>`;
+    },
+  },
+  {
+    title: 'Needs you',
+    spots: ['.needs'],
+    body: () => `<p>When an agent is stuck on something only you can decide, its question lands in <b>Needs you</b>, pinned until you answer. Your answer reaches it on its next run, or straight away if it left a callback.</p>`,
+  },
+  {
+    title: 'Memory and docs',
+    spots: ['.views a[data-view="memory"]', '.views a[data-view="docs"]'],
+    body: () => `<p><b>Memory</b> is the work tree: each spot keeps the notes, links and sessions for it. Lasting notes on a spot, like a gotcha or a decision, reach every session working there or below. Write how you like things done under <b>Every session knows</b>.</p>
+      <p><b>Docs</b> is the agents' library: designs, decisions and write-ups, each with its versions and the threads about it.</p>`,
+  },
+  {
+    title: 'Start empty, or with a few cards',
+    body: () =>
+      tour.addedOn === route.project
+        ? `<p>The sample cards are on the board under <code>getting-started</code>. Drag one, open one, and delete or finish them when you're done.</p>`
+        : `<p>You can start with an empty board, or add four sample cards and two notes that show how things fit. They're ordinary cards on this board, under <code>getting-started</code>.</p>
+          <p class="row"><button data-tour-sample class="primary" ${tour.adding ? 'disabled' : ''}>${tour.adding ? 'Adding…' : 'Add sample cards'}</button></p>`,
+  },
+];
+
+function tourHtml() {
+  if (tour.step === null) return '';
+  const s = TOUR[tour.step];
+  const last = tour.step === TOUR.length - 1;
+  return `<section class="tour" aria-labelledby="tour-title">
+    <div class="tour-top"><span class="tour-count">${tour.step + 1} / ${TOUR.length}</span>
+      <button class="quiet" data-tour="close" aria-label="Close the tour">Close</button></div>
+    <h2 id="tour-title">${esc(s.title)}</h2>
+    <div class="tour-body">${s.body()}</div>
+    <div class="tour-nav">
+      ${tour.step ? '<button data-tour="back">Back</button>' : ''}
+      ${last ? '<button class="primary" data-tour="close">Done</button>' : '<button class="primary" data-tour="next">Next</button>'}
+      <span class="tour-more">Longer walkthroughs: <a href="${REPO}/docs/WALKTHROUGH.md" target="_blank" rel="noopener">for you</a> and <a href="${REPO}/docs/AGENTS.md" target="_blank" rel="noopener">for agents</a>.</span>
+    </div>
+  </section>`;
+}
+
+function tourGo(step) {
+  tour.step = step;
+  const view = step === null ? null : TOUR[step].view;
+  if (view && route.view !== view) location.hash = href(view);
+  else render();
+}
+
+/** Four cards and two notes that show how things fit, added as the owner. Safe to run again after a failure. */
+async function addSampleCards() {
+  const has = (text) => state.memory.notes.some((n) => n.text === text);
+  const cardNote = 'A note on a card is read by every session that starts work on it. This one was added by the tour.';
+  const ownNote =
+    'Sample from the tour: write how you like things done here, like "keep pull requests small" or "ask before deleting anything". Every session reads these. Delete this one once you have your own.';
+  const k = state.kanban;
+  const open = k.columns.filter((c) => !c.done);
+  const first = open[0]?.name || 'backlog';
+  const second = open[1]?.name || first;
+  const done = k.columns.find((c) => c.done)?.name;
+  const move = (path, title, to, note) => api('POST', p('/kanban/move'), { path, title, to, ...(note ? { note } : {}) });
+  await move('getting-started/drag-me', 'Drag this card to another column', 'backlog', 'Added by the tour.');
+  await move('getting-started/open-me', 'Open this card to see its notes and moves', first, 'Added by the tour.');
+  if (!has(cardNote)) await api('POST', p('/notes'), { on: 'getting-started/open-me', category: 'context', text: cardNote });
+  await move('getting-started/connect-an-agent', 'Connect your first agent', second, 'Added by the tour. The steps are in docs/WALKTHROUGH.md.');
+  if (done) await move('getting-started/look-around', 'Look around the board', done, 'Added by the tour, already done.');
+  if (!has(ownNote)) await api('POST', p('/notes'), { category: 'how-i-work', text: ownNote });
+  tour.addedOn = route.project;
 }
 
 // ---------------------------------------------------------------- Board (Kanban)
@@ -1237,6 +1344,25 @@ document.addEventListener('keydown', (ev) => {
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button');
   if (!b) return;
+  if (b.dataset.tour) {
+    const go = b.dataset.tour;
+    if (go === 'close') {
+      localStorage.setItem(TOUR_KEY, '1');
+      tour.auto = false;
+      return tourGo(null);
+    }
+    if (go === 'open') return tourGo(0);
+    return tourGo(Math.max(0, Math.min(TOUR.length - 1, tour.step + (go === 'next' ? 1 : -1))));
+  }
+  if (b.dataset.tourSample !== undefined) {
+    if (tour.adding) return;
+    tour.adding = true;
+    render();
+    return act(addSampleCards).finally(() => {
+      tour.adding = false;
+      render();
+    });
+  }
   if (b.dataset.keyDismiss !== undefined) return (keyUi.token = null), render();
   if (b.dataset.keyRotate) {
     if (!confirm(`Make a new secret for ${b.dataset.keyRotate}? The old one stops working now.`)) return;
@@ -1374,7 +1500,9 @@ window.addEventListener('hashchange', () => {
   $('#main').scrollTop = 0;
   window.scrollTo(0, 0);
   if (route.project !== before) {
-    $('#project').value = route.project;
+    // A board typed into the address may not be in the picker yet.
+    if (boardList.includes(route.project)) $('#project').value = route.project;
+    else loadProjects().catch(() => {});
     connect();
   } else refresh();
 });
