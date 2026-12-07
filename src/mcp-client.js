@@ -33,8 +33,9 @@ export async function connectMcp({ url, token = '', project = 'default', timeout
   }
 
   async function rpc(method, params) {
-    const { data } = await post({ jsonrpc: '2.0', id: ++id, method, params });
-    if (data?.error) throw new Error(`MCP ${method}: ${data.error.message}`);
+    const { res, data } = await post({ jsonrpc: '2.0', id: ++id, method, params });
+    if (!data) throw new Error(`MCP ${method}: the board answered ${res.status} with no JSON`);
+    if (data.error) throw new Error(`MCP ${method}: ${data.error.message}`);
     return data.result;
   }
 
@@ -44,7 +45,8 @@ export async function connectMcp({ url, token = '', project = 'default', timeout
     method: 'initialize',
     params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'agent-board-demo', version: '1' } },
   });
-  if (data?.error) throw new Error(`MCP initialize: ${data.error.message}`);
+  if (!data) throw new Error(`MCP initialize: the board answered ${res.status} with no JSON`);
+  if (data.error) throw new Error(`MCP initialize: ${data.error.message}`);
   session = res.headers.get('mcp-session-id') || '';
   version = data.result.protocolVersion;
   await post({ jsonrpc: '2.0', method: 'notifications/initialized' });

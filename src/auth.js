@@ -43,6 +43,14 @@ export function checkEntry(e) {
   if (RESERVED.has(e.name)) throw new Error(`${e.name} is a reserved token name`);
   if (!SCOPES.includes(e.scope)) throw new Error(`Token ${e.name}: scope must be owner or agent`);
   if (!HASH.test(e.hash || '')) throw new Error(`Token ${e.name}: hash must be 64 hex characters`);
+  // Keys used to be limited to roles. Agent keys now act as any role, so an old
+  // role-limited entry would quietly get wider. Refuse it rather than widen it.
+  const r = e.roles;
+  if (r !== undefined && r !== '*' && !(Array.isArray(r) && r.length === 1 && r[0] === '*'))
+    throw new Error(
+      `Token ${e.name} is limited to roles ${JSON.stringify(r)}, from an older version. ` +
+        'Agent keys now act as any role the agent declares. Delete its "roles" field to accept that, or remove the token.',
+    );
   const p = e.projects;
   let projects = '*';
   if (p !== undefined && p !== '*') {

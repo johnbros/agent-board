@@ -28,7 +28,7 @@ const STREAMS_PER_TOKEN = 10;
  *   store: Store,
  *   token?: string,            one owner token for everything (the original setup)
  *   auth?: Auth,               owner and agent keys; built from `token` when absent
- *   mcp?: boolean,             serve MCP over HTTP at /api/p/<project>/mcp
+ *   mcp?: boolean | object,    serve MCP over HTTP at /api/p/<project>/mcp (an object passes options to it)
  *   origins?: string[],        extra browser origins allowed to call the API
  *   allowOpen?: boolean,       no tokens and reachable beyond localhost: skip the Host check
  *   rateLimit?: number,        requests per minute per token; 0 turns it off
@@ -151,7 +151,7 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
     return reply(404, { error: 'Not found' });
   }
 
-  const mcpHttp = mcp ? createMcpHttp({ dispatch, audit: (e) => safeAudit(e), maxBody: MAX_BODY }) : null;
+  const mcpHttp = mcp ? createMcpHttp({ dispatch, audit: (e) => safeAudit(e), maxBody: MAX_BODY, ...(typeof mcp === 'object' ? mcp : {}) }) : null;
 
   function clientIp(req) {
     if (trustProxy) {

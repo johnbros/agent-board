@@ -9,7 +9,7 @@ Everything on this page is built and tested except where it says otherwise. Noth
 | Risk | What stops it |
 | --- | --- |
 | A stranger finds the URL | Every API call needs a token (401 without one). A board with no tokens refuses to start on a non-localhost address. |
-| An agent key leaks, or an agent is talked into misbehaving by something it read | Agent keys act only in their projects. They can't reorder, pin, add items, ask, tell, close messages or read the audit log. A per-key rate limit caps runaway loops. The audit log shows what it did and which role it claimed. |
+| An agent key leaks, or an agent is talked into misbehaving by something it read | Agent keys act only in their projects. They can't reorder, pin, add items, ask, tell, close messages or read the audit log. A per-key rate limit caps runaway loops (shared by every agent using the key). The audit log shows what it did and which role it claimed. |
 | A website you visit calls the board from your browser | Browser calls are refused unless their Origin is the board itself or one you list. With no tokens set, the board also refuses any Host header that isn't localhost, which stops DNS rebinding. |
 | An old token keeps working | Tokens are revoked or rotated by editing the tokens file; the server notices within a few seconds, including mid-MCP-session. |
 | Secrets sitting on disk | The tokens file keeps only SHA-256 hashes. A token is printed once, when it's made. |
@@ -27,7 +27,7 @@ With `BOARD_MCP=1`, each project has an MCP endpoint at `/api/p/<project>/mcp`. 
 What it speaks, checked against the MCP spec's 2025-11-25 Streamable HTTP transport:
 
 - **POST** one JSON-RPC message, get one JSON response. Notifications get `202`.
-- **initialize** returns an `Mcp-Session-Id` header; later calls must send it. A missing id is `400`, an unknown or expired one is `404` (the client re-initializes). Sessions expire after 30 idle minutes, and a token has at most 20.
+- **initialize** returns an `Mcp-Session-Id` header; later calls must send it. A missing id is `400`, an unknown or expired one is `404` (the client re-initializes). Sessions expire after 30 idle minutes. A key has at most 50 at once, shared by the agents using it; past that, sessions idle for 2 minutes are ended to make room, and if none are, a new one gets `429` rather than cutting off an agent mid-run.
 - **DELETE** with the session id ends the session. **GET** is `405`: the board never pushes messages to agents.
 - An unsupported `MCP-Protocol-Version` header gets `400` with a generic JSON-RPC error. That's deliberate: clients on the newer, session-less draft protocol read it as "fall back to initialize".
 - A session belongs to the key and project that opened it. Another key presenting the same session id gets `404`.
@@ -39,9 +39,11 @@ The tools inside a session call the board in-process, as whoever made the curren
 | Scope | Can | Can't |
 | --- | --- | --- |
 | `owner` (you) | Everything: read, check in as any role, reorder, pin, add, ask, tell, close, read the audit log | |
-| `agent` | Read the board; start a run as any role, with an optional name; post the plan, set status, answer asks and acknowledge tells **from a run**, as that run's role | Anything human-only; read the audit log |
+| `agent` | Read the board; start a run as any role, with an optional name; post the plan, set status, answer asks and acknowledge tells, as its run's role (or, without a run, a role it names; acknowledging always needs a run) | Anything human-only; read the audit log |
 
-One agent key is meant to be shared by every agent in a project: the planning run, the dev run and its subagents, QA. Each says who it is when it starts a run, for example role `Dev Work` and name `tests`. A role is created the first time it's used, so adding a role is just using a new name. Roles are matched without case (`Dev Work` and `dev work` are one role). The name tells agents of one role apart on the page ("Dev work (tests)") and in the audit log; it's optional and not checked.
+One agent key is meant to be shared by every agent in a project: the planning run, the dev run and its subagents, QA. Each says who it is when it starts a run, for example role `Dev Work` and name `tests`. A role is created the first time it's used, so adding a role is just using a new name. Roles are matched without case (`Dev Work` and `dev work` are one role). The name tells agents of one role apart on the page ("Dev work (tests)") and in the audit log; it's optional and not checked. Each named agent gets the owner's changes since its own last run, so every subagent of a role sees them. Roles and names are limited to letters, numbers, spaces, `_ . -` and 40 characters, because other agents read them in their digests.
+
+**Upgrading from role-limited tokens:** a tokens file entry that still has a `roles` list is refused at startup, so it can't quietly become an any-role key. Delete the entry's `roles` field to accept the new behaviour, or remove the token.
 
 Either kind of key can be limited to some projects (`--projects cards`). The old single `BOARD_TOKEN` still works and is an owner key for every project, so existing setups keep running.
 
@@ -70,7 +72,7 @@ Reorder, pin and unpin, adding items, asks, tells and closing messages all requi
 
 ## Rate limits and the audit log
 
-- Each token gets 600 requests a minute by default (`BOARD_RATE_LIMIT`, `0` turns it off). Over that is `429` with `Retry-After`. It's there to stop a runaway agent, not to absorb an attack; put a CDN or proxy limit in front for that.
+- Each key gets 600 requests a minute by default (`BOARD_RATE_LIMIT`, `0` turns it off). A project's agents share their key, so they share this budget too: if one agent loops, the others in that project get `429` as well. Raise the limit, or give a noisy agent a key of its own. Over that is `429` with `Retry-After`. It's there to stop a runaway agent, not to absorb an attack; put a CDN or proxy limit in front for that.
 - Wrong or missing tokens are limited to 30 a minute per client IP, so guessing can't push real entries out of the audit log. A token can hold at most 10 live update streams open.
 - The audit log records every call that writes (REST or MCP tool), every MCP session start and end, and every refused call (`401`, `403`, including Origin and Host refusals): when, which key, its scope, the role and name the agent gave, client IP, `http` or `mcp`, method, project, path and status. Calls over a rate limit (`429`) aren't logged, so a flood can't fill it. The owner reads it at `GET /api/audit` (newest first, `?limit=` up to 1000). It keeps the newest 50,000 lines in the board's SQLite file.
 - The feed on the page still shows the human view ("Dev (tests) started and read 3 updates"); the audit log adds which key did it.

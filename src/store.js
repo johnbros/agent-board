@@ -110,6 +110,22 @@ export const label = (role) =>
 export const runLabel = (run) => (run?.agent ? `${label(run.role)} (${run.agent})` : label(run?.role));
 const clean = (s, max = 500) => String(s ?? '').trim().slice(0, max);
 
+/**
+ * A role or an agent name: what an agent declares about itself. These land in
+ * files and digests other agents read, so keep them to one plain line:
+ * letters, numbers, spaces, _ . and -, at most 40 characters. Runs of
+ * whitespace (newlines included) collapse to one space.
+ */
+export function checkName(v, what = 'role') {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string') throw new BoardError(400, `${what} must be a string`);
+  const s = v.replace(/\s+/g, ' ').trim();
+  if (s.length > 40) throw new BoardError(400, `${what} is limited to 40 characters`);
+  if (!/^[\p{L}\p{N} _.\-]*$/u.test(s)) throw new BoardError(400, `${what} can use letters, numbers, spaces, _ . and - only`);
+  return s;
+}
+const roleOf = (v, what = 'role') => checkName(v, what).toLowerCase();
+
 export class Store {
   /**
    * @param {string} path  SQLite file path, or ':memory:'
@@ -304,13 +320,17 @@ export class Store {
    */
   /** @param {{agent?: string}} [opts] agent: an optional name, so several agents of one role can tell themselves apart */
   startRun(project, role, { agent = '' } = {}) {
-    role = clean(role, 40).toLowerCase();
-    agent = clean(agent, 40);
+    role = roleOf(role);
+    agent = checkName(agent, 'name');
     if (!role) throw new BoardError(400, 'role is required');
     return this.tx(project, () => {
-      const prev = this.db
-        .prepare('SELECT * FROM runs WHERE project = ? AND role = ? ORDER BY started_at DESC, rowid DESC LIMIT 1')
-        .get(project, role);
+      // Where this agent's digest picks up: its own last run, so every named
+      // agent of a role gets the owner's changes; an unnamed run, or a named
+      // agent's first, picks up from the role's last run.
+      const last = (sql, ...args) => this.db.prepare(`SELECT * FROM runs WHERE ${sql} ORDER BY started_at DESC, rowid DESC LIMIT 1`).get(...args);
+      const prev =
+        (agent && last('project = ? AND role = ? AND agent = ?', project, role, agent)) ||
+        last('project = ? AND role = ?', project, role);
       const prevSeen = prev ? prev.seen_event_id : 0;
       const maxRow = this.db.prepare('SELECT MAX(id) AS m FROM events WHERE project = ?').get(project);
       const seen = maxRow.m ?? 0;
@@ -405,7 +425,7 @@ export class Store {
         key,
         title,
         detail: clean(s.detail, 4000),
-        role: clean(s.role, 40).toLowerCase(),
+        role: roleOf(s.role, `item ${i + 1}'s role`),
         link: clean(s.link, 500),
       };
     });
@@ -416,7 +436,7 @@ export class Store {
     }
     return this.tx(project, () => {
       const run = runId ? this.openRun(project, runId) : null;
-      const actor = run ? run.role : clean(role, 40).toLowerCase() || 'agent';
+      const actor = run ? run.role : roleOf(role) || 'agent';
       const at = this.stamp();
       const before = this.openItems(project);
       const beforeIndex = new Map(before.map((it, i) => [it.id, i]));
@@ -509,7 +529,7 @@ export class Store {
       const it = this.db.prepare('SELECT * FROM items WHERE project = ? AND key = ?').get(project, key);
       if (!it) throw new BoardError(404, `No item with key ${key}`);
       const run = runId ? this.openRun(project, runId) : null;
-      const actor = run ? run.role : clean(role, 40).toLowerCase() || 'agent';
+      const actor = run ? run.role : roleOf(role) || 'agent';
       // A closed item loses its pin, so reopening it later doesn't jump it to the top.
       this.db
         .prepare('UPDATE items SET status = ?, pinned = CASE WHEN ? THEN pinned ELSE 0 END, updated_at = ? WHERE id = ?')
@@ -598,7 +618,7 @@ export class Store {
       if (m.kind !== 'ask') throw new BoardError(400, `${id} is a tell; use ack`);
       if (m.status !== 'open') throw new BoardError(409, `Ask ${id} is already ${m.status}`);
       const run = runId ? this.openRun(project, runId) : null;
-      const actor = run ? run.role : clean(role, 40).toLowerCase() || 'agent';
+      const actor = run ? run.role : roleOf(role) || 'agent';
       if (m.role && actor !== m.role) throw new BoardError(403, `Ask ${id} is for ${m.role}, not ${actor}`);
       const at = this.stamp();
       this.db
@@ -650,7 +670,7 @@ export class Store {
   humanMessage(project, kind, { text, role = '' }) {
     if (kind !== 'ask' && kind !== 'tell') throw new BoardError(400, 'kind must be ask or tell');
     text = clean(text, 2000);
-    role = clean(role, 40).toLowerCase();
+    role = roleOf(role);
     if (!text) throw new BoardError(400, 'text is required');
     return this.tx(project, () => {
       const at = this.stamp();

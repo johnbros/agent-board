@@ -54,8 +54,9 @@ const project = opts.project || process.env.BOARD_PROJECT || 'default';
 // One file per open run, so overlapping runs on one machine don't share an id.
 const runPrefix = `agent-board-${project}-`;
 // Roles can be any name now ("dev work"), so keep them filename-safe.
-const roleSlug = (role) => encodeURIComponent(String(role).trim().toLowerCase());
-const runFile = (role, id) => join(tmpdir(), `${runPrefix}${roleSlug(role)}-${id}.run`);
+// The server takes letters, numbers, spaces, _ . - only; `~` never appears, so it separates role and run id.
+const roleSlug = (role) => encodeURIComponent(String(role).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 40));
+const runFile = (role, id) => join(tmpdir(), `${runPrefix}${roleSlug(role)}~${id}.run`);
 
 const api = boardApi({ url, token, project });
 
@@ -68,8 +69,8 @@ async function openRunFiles() {
 async function currentRun({ required = false } = {}) {
   if (opts.run || process.env.BOARD_RUN) return opts.run || process.env.BOARD_RUN;
   let files = await openRunFiles();
-  if (opts.role) files = files.filter((n) => n.startsWith(`${runPrefix}${roleSlug(opts.role)}-`));
-  if (files.length === 1) return files[0].slice(0, -4).split('-').pop();
+  if (opts.role) files = files.filter((n) => n.startsWith(`${runPrefix}${roleSlug(opts.role)}~`));
+  if (files.length === 1) return files[0].slice(0, -4).split('~').pop();
   if (files.length > 1) throw new Error('More than one run is open on this machine. Pass --run or set BOARD_RUN.');
   if (required) throw new Error('No open run. Pass --run or start one first.');
   return undefined;
