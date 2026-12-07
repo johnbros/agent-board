@@ -57,6 +57,9 @@ export class DemoAgents {
     this.story = { done: new Set(), threads: {}, corpus: 71, retroRuns: 0 };
     // Threads where some role is waiting on the owner: id -> role.
     this.waitingOn = new Map();
+    // Threads this side knows are resolved; agents don't post there (it would reopen them).
+    this.closed = new Set();
+    this.pending = [];
   }
 
   /** The next run in the rotation. */
@@ -72,9 +75,18 @@ export class DemoAgents {
    */
   async run(role, { name = '', answer, items } = {}) {
     const mcp = await this.connect();
+    let started = false;
+    this.pending = [];
     try {
       const digest = await mcp.call('board_start_run', { role, ...(name ? { name } : {}) });
+      started = true;
       const board = readDigest(digest);
+      await this.hydrate(mcp);
+      for (const t of board.threads) {
+        if (t.resolved) this.closed.add(t.id);
+        else this.closed.delete(t.id);
+      }
+      for (const id of board.setAside) this.closed.add(id);
       // A question the owner set aside isn't holding anyone up any more.
       for (const id of board.setAside) this.waitingOn.delete(id);
       const inbox = await mcp.read(`inbox/${encodeURIComponent(role)}.json`);
@@ -106,7 +118,13 @@ export class DemoAgents {
       const summary = `${did.length ? cap(did.join('; ')) : 'Nothing new to do'}. (demo)`;
       await mcp.call('board_finish_run', { summary });
       return summary;
+    } catch (err) {
+      // A beat that didn't get all the way through runs again next time.
+      for (const b of this.pending) this.story.done.delete(b);
+      if (started) await mcp.call('board_finish_run', { summary: `Stopped: ${clip(err.message, 200)} (demo)` }).catch(() => {});
+      throw err;
     } finally {
+      this.pending = [];
       await mcp.close();
     }
   }
@@ -130,7 +148,52 @@ export class DemoAgents {
   once(beat) {
     if (this.story.done.has(beat)) return false;
     this.story.done.add(beat);
+    this.pending.push(beat);
     return true;
+  }
+
+  /**
+   * On the first run, pick the story up from the board, so restarting the
+   * agents against a board that already has the morning doesn't replay it.
+   */
+  async hydrate(mcp) {
+    if (this.hydrated) return;
+    this.hydrated = true;
+    const lines = [];
+    for (const ch of ['planning', 'dev', 'language', 'retro']) {
+      try {
+        lines.push(...(await mcp.read(`channels/${ch}.md`)).split('\n'));
+      } catch {
+        // No such channel yet.
+      }
+    }
+    const day = this.today().toLocaleDateString('en-CA');
+    const find = (path) => {
+      for (const l of lines) {
+        const m = l.match(/^- \[(\d+)\] .* \((open|resolved), (\d+) posts?(.*)\)/);
+        if (m && m[4].includes(`about library/${path}`)) return { id: Number(m[1]), resolved: m[2] === 'resolved', posts: Number(m[3]), waiting: m[4].includes('waiting on the owner') };
+      }
+      return null;
+    };
+    const keep = (t, key, role, name, beats) => {
+      if (!t) return;
+      this.remember(t.id, role, name, key);
+      if (t.resolved) this.closed.add(t.id);
+      for (const b of beats) this.story.done.add(b);
+    };
+    const gate = find(GATE_DOC);
+    keep(gate, 'gate', 'dev', 'gate', ['gate-doc', ...(gate?.posts >= 2 ? ['qa-review'] : []), ...(gate?.posts >= 3 ? ['gate-v2'] : [])]);
+    if (gate?.waiting) this.waitingOn.set(gate.id, 'qa');
+    keep(find(INLINE_ERRORS_DOC), 'inline', 'dev', 'studio', ['inline-errors']);
+    keep(find(CORPUS_DOC), 'corpus', 'language', '', ['corpus-thread']);
+    keep(find(`retro/${day}.md`), 'retro', 'retro', '', ['retro-thread']);
+    if (lines.some((l) => /\] Today’s plan \(/.test(l))) this.story.done.add('plan-thread');
+    if (this.story.done.has('corpus-thread')) {
+      try {
+        const rate = Number((await mcp.read(`library/${CORPUS_DOC}`)).match(/Pass rate:\*\* (\d+)%/)?.[1]);
+        if (rate) this.story.corpus = rate;
+      } catch {}
+    }
   }
 
   /** Post, and return the thread's id. */
@@ -152,8 +215,9 @@ export class DemoAgents {
       const fromOwner = t.posts.filter((p) => p.author === board.owner);
       if (!fromOwner.length) continue;
       const said = fromOwner.at(-1).text;
-      if (t.answered) {
+      if (t.answered && this.waitingOn.get(t.id) === role) {
         this.waitingOn.delete(t.id);
+        this.closed.add(t.id);
         const next = t.id === this.story.threads.gate ? ' I’ll test the remix flow that way, and Dev (gate) can build it.' : '';
         await mcp.call('board_post', { thread: t.id, text: `Thanks, going with “${clip(said, 120).replace(/[.!]+$/, '')}”.${next} Closing this. (demo)`, resolve: true });
         out.push(`got the answer in "${clip(t.title)}" and closed it`);
@@ -163,7 +227,8 @@ export class DemoAgents {
       if (this.waitingOn.has(t.id) && this.waitingOn.get(t.id) !== role) continue;
       // Threads for this role, ones this agent started, and the owner's own threads for no one in particular (Planning takes those).
       const started = this.story.started?.[t.id];
-      const mine = t.to === role || started === runKey(role, name) || (!t.to && !started && role === 'planning');
+      const lead = ROTATION.find((r) => r.role === role)?.name || '';
+      const mine = (t.to === role && (name || '') === lead) || started === runKey(role, name) || (!t.to && !started && role === 'planning');
       if (!mine) continue;
       await mcp.call('board_post', {
         thread: t.id,
@@ -229,7 +294,7 @@ export class DemoAgents {
     const mine = (it) => it.role === 'dev' || !it.role;
     const doing = plan.find((it) => it.status === 'doing' && it.key === this.working.get(name));
     // The gate can't finish while QA waits on the owner about remixes.
-    const gateBlocked = name === 'gate' && [...this.waitingOn.keys()].includes(this.story.threads.gate);
+    const gateBlocked = name === 'gate' && doing?.key === SEED_PLAN[0].key && this.waitingOn.has(this.story.threads.gate);
     if (doing && !gateBlocked) {
       await mcp.call('board_set_status', { key: doing.key, status: 'done', note: 'finished (demo)' });
       this.working.delete(name);
@@ -277,13 +342,14 @@ export class DemoAgents {
   /** Dev (gate) answers QA's review once it shows up in its digest. */
   async gateFollowUp(mcp, board) {
     const t = board.threads.find((x) => x.id === this.story.threads.gate);
-    if (!t || t.resolved || !t.posts.some((p) => p.author === 'QA') || !this.once('gate-v2')) return [];
+    if (!t || t.resolved || this.closed.has(t.id) || !t.posts.some((p) => p.author === 'QA') || !this.once('gate-v2')) return [];
     await mcp.call('board_write_doc', { path: GATE_DOC, body: gateDoc(2) });
+    const answered = t.posts.some((p) => p.author === board.owner) || !this.waitingOn.has(t.id);
     await mcp.call('board_post', {
       thread: t.id,
       text:
         `Good catch on signed-out visitors: v2 of the doc sends them to sign in and back to the remix. ` +
-        `I’m holding the Overflow part until the remix visibility question is answered. (demo)`,
+        (answered ? 'I saw the remix answer and will build it that way. (demo)' : 'I’m holding the Overflow part until the remix visibility question is answered. (demo)'),
     });
     return ['updated the gate doc after QA’s review'];
   }
@@ -336,8 +402,9 @@ export class DemoAgents {
       this.remember(id, 'language', '', 'corpus');
       return [`raised the corpus pass rate to ${now}%`];
     }
-    if (now === before) return [`kept the corpus at ${now}%`];
-    await mcp.call('board_post', { thread: this.story.threads.corpus, text: `Now at **${now}%**. (demo)` });
+    const thread = this.story.threads.corpus;
+    if (now === before || !thread || this.closed.has(thread)) return [now === before ? `kept the corpus at ${now}%` : `raised the corpus pass rate to ${now}%`];
+    await mcp.call('board_post', { thread, text: `Now at **${now}%**. (demo)` });
     return [`raised the corpus pass rate to ${now}%`];
   }
 

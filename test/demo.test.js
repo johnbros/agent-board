@@ -136,3 +136,36 @@ test('readDigest finds threads, the owner and set-aside questions', () => {
   assert.equal(d.threads[1].resolved, true);
   assert.deepEqual(d.threads[1].posts, [{ author: 'Dev (gate)', text: 'hello: there' }]);
 });
+
+test('demo agents: restarting them picks the story up instead of replaying it, and resolved threads stay closed', async () => {
+  const b = await boot();
+  const s = b.store;
+  try {
+    await b.agents.seed(async (text, role) => s.humanMessage('demo', 'ask', { text, role }));
+    const before = s.state('demo');
+    const corpus = before.threads.find((t) => t.channel === 'language');
+    s.resolveThread('demo', corpus.id, {});
+
+    // A fresh set of agents, as after a restart.
+    const again = new DemoAgents({ connect: b.agents.connect });
+    for (let i = 0; i < 12; i++) await again.next();
+    const after = s.state('demo');
+    assert.equal(after.threads.filter((t) => t.channel !== 'retro').length, before.threads.length, 'no story thread twice');
+    assert.equal(after.needs.length, 1, 'one question for the owner, not two');
+    assert.equal(s.thread('demo', corpus.id).status, 'resolved', 'Language left the resolved thread alone');
+    assert.equal(s.doc('demo', 'design/front-door-gate.md').version, 2);
+
+    // A second owner post in the answered thread is a new post, not a new answer.
+    const gate = after.needs[0];
+    s.post('demo', { thread: gate.id, text: 'Private until shared.' });
+    for (let i = 0; i < 6; i++) await again.next();
+    assert.equal(s.thread('demo', gate.id).status, 'resolved');
+    s.post('demo', { thread: gate.id, text: 'Also: remixes of remixes stay private.' });
+    for (let i = 0; i < 6; i++) await again.next();
+    const posts = s.thread('demo', gate.id).posts;
+    assert.doesNotMatch(posts.at(-1).text, /going with “Also/);
+    assert.ok(s.state('demo').runs.every((r) => r.finishedAt), 'every run finished');
+  } finally {
+    b.close();
+  }
+});

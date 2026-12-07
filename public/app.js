@@ -266,13 +266,17 @@ function renderNeeds() {
     : `<li class="need-empty"><span class="check" aria-hidden="true"></span>Nothing is waiting on you.</li>`);
 
   // The other direction: what you're waiting on.
-  // An answered question stays listed until a run has read your latest post there.
+  // An answered question stays listed until a run of the role that asked has read your latest post there.
   const lastOwnerPost = new Map();
   for (const e of state.events) {
     if (e.actorKind === 'human' && e.kind === 'post.created' && e.data?.threadId && !lastOwnerPost.has(e.data.threadId)) lastOwnerPost.set(e.data.threadId, e);
   }
   const answered = state.threads.filter(
-    (t) => t.status === 'open' && t.needs?.status === 'answered' && lastOwnerPost.has(t.id) && !lastOwnerPost.get(t.id).readBy.length,
+    (t) =>
+      t.status === 'open' &&
+      t.needs?.status === 'answered' &&
+      lastOwnerPost.has(t.id) &&
+      !lastOwnerPost.get(t.id).readBy.some((r) => r.role === t.needs.role),
   );
   const asks = state.messages.filter((m) => m.kind === 'ask' && m.status === 'open');
   const rows = [
