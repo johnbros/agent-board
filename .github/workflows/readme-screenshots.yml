@@ -1,0 +1,45 @@
+name: readme-screenshots
+# Renders the README's screenshots in headless Chromium and commits them to
+# docs/screenshots on the branch you name, so a pull request that changes the
+# page carries real images of it. Run it from the Actions tab (or the API)
+# with a branch name. It never commits to main. A push made by this workflow
+# does not start CI, so the next ordinary push to the branch runs the checks.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to commit docs/screenshots to (not main)
+        required: true
+permissions:
+  contents: write
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BRANCH: ${{ inputs.branch }}
+    steps:
+      - name: Refuse main
+        run: |
+          if [ "$BRANCH" = main ]; then echo 'Name a branch other than main.'; exit 1; fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: npm i --no-save playwright@1
+      - run: npx playwright install --with-deps chromium
+      # The views and looks the README shows. Everything else stays in the PR artifact.
+      - run: node scripts/screenshots.mjs docs/screenshots
+        env:
+          SHOTS: board,website,thread,ticket,docs,keys
+          LOOKS: light,dark,phone
+      - name: Commit the screenshots
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/screenshots
+          if git diff --cached --quiet; then echo 'No changes.'; exit 0; fi
+          git commit -m 'Update README screenshots'
+          git push origin "HEAD:refs/heads/$BRANCH"
