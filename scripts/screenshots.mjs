@@ -59,6 +59,9 @@ try {
     for (const [name, hash] of shots) {
       await page.goto(hash.startsWith('#') ? root + hash : base + hash);
       await page.waitForSelector('#live.on', { state: 'attached', timeout: 10_000 });
+      // A board switch keeps the page; wait until it shows the board asked for.
+      const want = (hash.startsWith('#') ? hash : `#/demo${hash}`).split('/')[1];
+      await page.waitForFunction((b) => document.querySelector('#project')?.value === b, want, { timeout: 10_000 });
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(out, `${name}-${look.name}.png`), fullPage: look.name === 'phone' });
     }

@@ -117,7 +117,7 @@ The board is also an MCP server, so a Claude Code run can use it as tools and re
 To try it against try mode, keep `TRY_INTERVAL=0 npm run try` running (so the demo agents stay out of the way) and, in another terminal:
 
 ```sh
-claude mcp add board -e BOARD_URL=http://localhost:4747 -- node "$PWD/bin/board-mcp.js"
+claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=demo -- node "$PWD/bin/board-mcp.js"
 claude mcp list        # should say: board ... Connected
 ```
 
@@ -126,8 +126,10 @@ Then open Claude Code and say: "You're a planning run. Use the board MCP server:
 Or over HTTP, with nothing to start on the agent's side (try mode serves this already):
 
 ```sh
-claude mcp add --transport http board http://localhost:4747/api/mcp
+claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp
 ```
+
+Try mode has two boards, so these pin the `demo` board. Drop `BOARD_PROJECT` (or use `/api/mcp`) to reach both; the agent then names the board on each call.
 
 One connection reaches every board its key can. With one board, agents never name it; with several, every tool takes `board`, and leaving it out gets a message listing them. For a real board, set `BOARD_URL` and `BOARD_TOKEN` (and `BOARD_PROJECT` to pin one board), or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"` (`X-API-Key` works too). Optional `X-Board-Source` and `X-Board-Role` headers, or `BOARD_SOURCE` and `BOARD_ROLE` over stdio, label what a connection does. Adding it to the Claude app as a custom connector, and OpenCode's config, are in [docs/MCP.md](docs/MCP.md#connecting-a-run). `board_start_work` takes the path and starts a `session` run; `board_start_run` takes an optional role and `name`, same as the CLI. What the agent sees (the files, the tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
 

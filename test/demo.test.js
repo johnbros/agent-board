@@ -204,14 +204,17 @@ test('the launch agent works on two boards over one connection', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'board-launch-'));
   const file = join(dir, 'tokens.json');
   // A key for exactly the two boards, as you'd give an agent that works across them.
-  writeTokensFile(file, [{ name: 'launch', scope: 'agent', projects: ['demo', SITE_BOARD], hash: hashToken('both'), created: '' }]);
+  writeTokensFile(file, [
+    { name: 'launch', scope: 'agent', projects: ['demo', SITE_BOARD], hash: hashToken('both'), created: '' },
+    { name: 'site', scope: 'agent', projects: [SITE_BOARD], hash: hashToken('site'), created: '' },
+  ]);
   const s = new Store(':memory:', { owner: 'You' });
   const server = createBoardServer({ store: s, auth: new Auth({ tokensFile: file }), mcp: true });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${server.address().port}`;
   try {
     s.declareColumns(SITE_BOARD, { columns: SITE_COLUMNS });
-    const agents = new DemoAgents({ connect: () => connectMcp({ url, token: 'both', project: 'demo' }), connectAll: () => connectMcp({ url, token: 'both' }) });
+    const agents = new DemoAgents({ connect: () => connectMcp({ url, token: 'both', project: 'demo' }), connectAll: () => connectMcp({ url, token: 'both' }), appBoard: 'demo' });
     await agents.seed(async (text, role) => s.humanMessage('demo', 'ask', { text, role }), {
       ownerColumns: async (columns) => s.declareColumns('demo', { columns }),
     });
@@ -233,6 +236,21 @@ test('the launch agent works on two boards over one connection', async () => {
     assert.deepEqual(at(s.kanban(SITE_BOARD), 'review'), ['site/launch-4.2']);
     assert.match(s.doc(SITE_BOARD, 'launch/lantern-4.2.md').body, /## Done\n\n- Finish the share gate/);
     assert.match(await agents.launch(), /ready for review/);
+
+    // Restarted against the same boards, it picks its thread up instead of posting another.
+    const restarted = new DemoAgents({ connect: agents.connect, connectAll: agents.connectAll, appBoard: 'demo' });
+    await restarted.launch();
+    assert.equal(s.threads('demo', { channel: 'release' }).length, 1);
+    assert.equal(s.threads('demo', { channel: 'release' })[0].posts, 2);
+
+    // A card you moved stays where you put it.
+    s.moveCard(SITE_BOARD, { path: 'site/launch-4.2', to: 'backlog' });
+    assert.match(await restarted.launch(), /where you put it/);
+    assert.ok(s.kanban(SITE_BOARD).backlog.cards.some((c) => c.path === 'site/launch-4.2'));
+
+    // A key for the website board alone: it works there and reads nothing else.
+    const alone = new DemoAgents({ connect: agents.connect, connectAll: () => connectMcp({ url, token: 'site' }), appBoard: 'demo' });
+    assert.match(await alone.launch(), /Nothing new/);
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });

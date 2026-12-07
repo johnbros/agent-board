@@ -63,6 +63,7 @@ const SITE_CARDS = [
 ];
 const LAUNCH = { path: 'site/launch-4.2', title: 'Launch post for Lantern 4.2' };
 const LAUNCH_DOC = 'launch/lantern-4.2.md';
+const LAUNCH_THREAD = 'The 4.2 launch post waits on the share gate';
 // The app card the launch post can't go out without.
 const LAUNCH_NEEDS = 'lantern/rc-4.2/LAN-212';
 
@@ -100,11 +101,12 @@ const COPY_QUESTION = 'Should a copied notebook start private, or keep the shari
 
 export class DemoAgents {
   /** @param {{connect: () => Promise<{call: Function, read: Function, close: Function}>, today?: () => Date}} opts */
-  constructor({ connect, connectAll, today = () => new Date(), callbackUrl = '' }) {
+  constructor({ connect, connectAll, appBoard = '', today = () => new Date(), callbackUrl = '' }) {
     this.connect = connect;
-    // One connection to every board the key reaches, for the agent that works across boards.
+    // One connection to every board the key reaches, for the agent that works across boards,
+    // and the board the other agents work on, which it reads.
     this.connectAll = connectAll;
-    this.launchNotes = '';
+    this.appBoard = appBoard;
     // Where QA asks the board to send the owner's answer, if anywhere (try mode listens on one).
     this.callbackUrl = callbackUrl;
     this.today = today;
@@ -127,7 +129,7 @@ export class DemoAgents {
   next() {
     let who = ROTATION[this.turn % ROTATION.length];
     this.turn++;
-    if (who.across && !this.connectAll) who = ROTATION[this.turn++ % ROTATION.length];
+    if (who.across && (!this.connectAll || this.noSite)) who = ROTATION[this.turn++ % ROTATION.length];
     if (who.across) return this.launch();
     return this.run(who.role, { name: who.name });
   }
@@ -202,75 +204,114 @@ export class DemoAgents {
     const site = SITE_BOARD;
     const did = [];
     const runs = [];
+    // Every read names its board, so this works whether the key reaches one board or several.
+    const json = async (board, path) => JSON.parse(await mcp.call('board_read', { board, path }));
     try {
       const boards = await mcp.read('boards.md');
-      if (!boards.includes(`**${site}**`)) return 'No website board on this connection; skipped. (demo)';
-      const app = (boards.match(/^- \*\*([^*]+)\*\*/gm) || []).map((l) => l.slice(4, -2)).find((b) => b !== site);
+      const has = (b) => boards.includes(`**${b}**`);
+      if (!has(site)) {
+        this.noSite = true; // this key has no website board; stop spending turns on it
+        return `No ${site} board on this connection, so the launch agent sits out. (demo)`;
+      }
+      const app = this.appBoard && this.appBoard !== site && has(this.appBoard) ? this.appBoard : '';
       await mcp.call('board_start_run', { board: site, role: 'launch' });
       runs.push(site);
 
       // Its own board: the site's cards, then the launch post.
-      const siteBoard = await mcp.read(`${site}/kanban.json`);
-      const onSite = new Set([...siteBoard.columns.flatMap((c) => c.cards), ...siteBoard.backlog.cards].map((c) => c.path));
-      if (!onSite.size) {
-        for (const c of SITE_CARDS) await mcp.call('board_move', { board: site, path: c.path, title: c.title, to: c.to });
+      const siteBoard = await json(site, 'kanban.json');
+      const places = [...siteBoard.columns.map((c) => ({ ...c, isBacklog: false })), { ...siteBoard.backlog, name: 'backlog', isBacklog: true }];
+      const onSite = places.flatMap((p) => p.cards);
+      if (!onSite.length) {
+        for (const c of SITE_CARDS) {
+          const to = c.to === 'backlog' || siteBoard.columns.some((x) => x.name === c.to) ? c.to : siteBoard.columns.find((x) => !x.done)?.name || 'backlog';
+          await mcp.call('board_move', { board: site, path: c.path, title: c.title, to });
+        }
         did.push(`put ${SITE_CARDS.length} cards on the ${site} board`);
       }
-      const where = siteBoard.columns.find((c) => c.cards.some((x) => x.path === LAUNCH.path))?.name;
-      if (!where) {
+      const open = siteBoard.columns.filter((c) => !c.done);
+      const doing = open.find((c) => c.name === 'doing') || open[0];
+      const review = open.find((c) => /review/.test(c.name) && c !== doing);
+      const place = places.find((p) => p.cards.some((x) => x.path === LAUNCH.path));
+      const card = place?.cards.find((x) => x.path === LAUNCH.path);
+      // Where the owner put the card is where it stays: the agent never undoes their move.
+      const ownerHas = !!card?.lastMove?.byOwner;
+      if (!place) {
         await mcp.call('board_start_work', { board: site, on: LAUNCH.path, title: LAUNCH.title });
-        await mcp.call('board_move', { board: site, path: LAUNCH.path, to: 'doing' });
+        if (doing) await mcp.call('board_move', { board: site, path: LAUNCH.path, to: doing.name });
         did.push('started the 4.2 launch post');
       }
       if (!app) {
-        await mcp.call('board_finish_run', { board: site, summary: `${cap(did.join('; ') || 'nothing new')}. (demo)` });
-        return `${cap(did.join('; ') || 'nothing new')}. (demo)`;
+        const summary = `${cap(did.join('; ') || 'nothing new')}. (demo)`;
+        await mcp.call('board_finish_run', { board: site, summary });
+        return summary;
       }
 
       // The other board, read over the same connection.
-      const appBoard = await mcp.read(`${app}/kanban.json`);
+      const appBoard = await json(app, 'kanban.json');
       const cards = [...appBoard.columns.flatMap((c) => c.cards.map((x) => ({ ...x, column: c }))), ...appBoard.backlog.cards.map((x) => ({ ...x, column: null }))].filter((c) => c.path.startsWith('lantern/rc-4.2/'));
       const shipped = cards.filter((c) => c.column?.done);
       const notes = launchDoc(app, cards);
-      if (notes !== this.launchNotes) {
+      // The board puts a comment line on top of a library doc; compare what's under it.
+      const stored = (await mcp.call('board_read', { board: site, path: `library/${LAUNCH_DOC}` }).catch(() => '')).replace(/^<!--[^\n]*-->\n+/, '');
+      if (stored.trim() !== notes.trim()) {
         await mcp.call('board_write_doc', { board: site, path: LAUNCH_DOC, title: 'Lantern 4.2 launch notes', body: notes });
-        this.launchNotes = notes;
         did.push(`wrote the launch notes from the ${app} board (${shipped.length} of ${cards.length} 4.2 cards done)`);
       }
 
-      // What the launch waits on lives on the app board, so say so there.
-      const gate = cards.find((c) => c.path === LAUNCH_NEEDS);
-      const ready = gate?.column?.done;
-      if (this.once('launch-thread')) {
+      // What the launch waits on lives on the app board, so it says so there, once.
+      await this.findLaunchThread(mcp, app);
+      const ready = !!cards.find((c) => c.path === LAUNCH_NEEDS)?.column?.done;
+      const onApp = async () => {
+        if (runs.includes(app)) return;
         await mcp.call('board_start_run', { board: app, role: 'launch' });
         runs.push(app);
+      };
+      if (!this.story.threads.launch) {
+        await onApp();
         const id = await this.post(mcp, {
           board: app,
           channel: 'release',
-          title: 'The 4.2 launch post waits on the share gate',
-          text: `I'm writing the 4.2 launch post on the **${site}** board (${LAUNCH_DOC} in its library). It leads with sharing, so it goes out after LAN-212 is done. I'll move it to Review then. (demo)`,
+          title: LAUNCH_THREAD,
+          text: `I'm writing the 4.2 launch post on the **${site}** board (${LAUNCH_DOC} in its library). It leads with sharing, so it goes out after LAN-212 is done.${ready ? ' LAN-212 is done already, so it goes to Review now.' : ' I\'ll move it to Review then.'} (demo)`,
         });
         this.story.threads.launch = id;
+        this.story.launchReady = ready;
         did.push(`told the ${app} board in #release what the post waits on`);
-      } else if (ready && where !== 'review' && where !== 'live' && this.once('launch-ready')) {
-        await mcp.call('board_move', { board: site, path: LAUNCH.path, to: 'review', note: 'LAN-212 is done on the app board. (demo)' });
-        await mcp.call('board_start_run', { board: app, role: 'launch' });
-        runs.push(app);
-        if (this.story.threads.launch) await mcp.call('board_post', { board: app, thread: this.story.threads.launch, text: `LAN-212 is done, so the launch post is in Review on the ${site} board. (demo)` });
-        did.push('moved the launch post to Review now that LAN-212 is done');
+      }
+      const inReview = place && (place.name === review?.name || place.done);
+      if (ready && review && !inReview && !ownerHas) {
+        await mcp.call('board_move', { board: site, path: LAUNCH.path, to: review.name, note: `LAN-212 is done on the ${app} board. (demo)` });
+        did.push(`moved the launch post to ${review.title} now that LAN-212 is done`);
+        if (!this.story.launchReady) {
+          await onApp();
+          await mcp.call('board_post', { board: app, thread: this.story.threads.launch, text: `LAN-212 is done, so the launch post is in ${review.title} on the ${site} board. (demo)` });
+          this.story.launchReady = true;
+        }
       }
 
-      const idle = ready ? 'nothing new; the launch post is ready for review' : 'nothing new; the launch post still waits on LAN-212';
+      const idle = ownerHas ? 'nothing new; the launch post stays where you put it' : ready ? 'nothing new; the launch post is ready for review' : 'nothing new; the launch post still waits on LAN-212';
       const summary = `${cap(did.join('; ') || idle)}. (demo)`;
       for (const b of runs) await mcp.call('board_finish_run', { board: b, summary });
       return summary;
     } catch (err) {
-      for (const b of this.pending) this.story.done.delete(b);
       for (const b of runs) await mcp.call('board_finish_run', { board: b, summary: `Stopped: ${clip(err.message, 200)} (demo)` }).catch(() => {});
       throw err;
     } finally {
-      this.pending = [];
       await mcp.close();
+    }
+  }
+
+  /** After a restart, pick up the #release thread this agent started, instead of starting another. */
+  async findLaunchThread(mcp, app) {
+    if (this.story.threads.launch) return;
+    const text = await mcp.call('board_read', { board: app, path: 'channels/release.md' }).catch(() => '');
+    for (const l of text.split('\n')) {
+      const m = l.match(/^- \[(\d+)\] (.*) \((?:open|resolved), (\d+) posts?/);
+      if (m && m[2].includes(LAUNCH_THREAD)) {
+        this.story.threads.launch = Number(m[1]);
+        this.story.launchReady = Number(m[3]) > 1;
+        return;
+      }
     }
   }
 

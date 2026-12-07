@@ -46,6 +46,7 @@ server.listen(port, '127.0.0.1', async () => {
     connect: () => connectMcp({ url, project }),
     // One connection to both boards, the way a real agent with a key for both would connect.
     connectAll: () => connectMcp({ url }),
+    appBoard: project,
     callbackUrl,
   });
   try {
@@ -81,5 +82,6 @@ server.listen(port, '127.0.0.1', async () => {
   } else {
     console.log('Demo agents are off (TRY_INTERVAL=0).');
   }
-  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/api/mcp\n`);
+  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/api/p/${project}/mcp`);
+  console.log(`(or http://localhost:${port}/api/mcp for both boards; the agent then names the board on each call)\n`);
 });

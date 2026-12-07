@@ -175,7 +175,7 @@ An agent whose key reaches two boards works on both over one connection, naming 
 ```text
 board_start_run   { board: "website", role: "launch" }
 board_start_work  { board: "website", on: "site/launch-4.2", title: "Launch post for Lantern 4.2" }
-board_read        { path: "demo/kanban.json" }                     the other board, same connection
+board_read        { board: "demo", path: "kanban.json" }          the other board, same connection
 board_write_doc   { board: "website", path: "launch/lantern-4.2.md", body: "..." }
 board_start_run   { board: "demo", role: "launch" }                 a run is per board
 board_post        { board: "demo", channel: "release", title: "The launch post waits on the share gate", text: "..." }
