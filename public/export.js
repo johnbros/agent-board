@@ -1,5 +1,6 @@
 // Export one library doc as a single self-contained HTML file: the rendered
-// doc, a small stylesheet and nothing else. No scripts, no outside requests,
+// doc, a small stylesheet and nothing else. No scripts, no outside requests
+// (its Content-Security-Policy allows neither),
 // so it opens anywhere and can be passed to people who don't use the board.
 
 import { renderMarkdown } from './md.js';
@@ -24,6 +25,9 @@ pre code { padding: 0; background: none; }
 blockquote { margin: 0; padding-left: 14px; border-left: 3px solid var(--line); color: var(--muted); }
 table { border-collapse: collapse; } th, td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
 hr { border: 0; border-top: 1px solid var(--line); }
+.task { display: inline-block; width: 13px; height: 13px; border: 1.5px solid var(--muted); border-radius: 4px; margin: 0 7px -2px -2px; }
+.task.done { background: var(--link); border-color: var(--link); }
+li:has(> .task) { list-style: none; margin-left: -1.2em; }
 footer { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 12px; }
 `;
 
@@ -40,15 +44,19 @@ export function exportDocHtml(doc, { exportedAt = new Date().toISOString() } = {
   // Skip a first heading that repeats the title, as the page does.
   const text = String(doc.body ?? '').replace(/^\s*#\s+(.+)\n+/, (m, h) => (h.trim() === doc.title ? '' : m));
   // Links to other library docs can't go anywhere outside the board, so they stay as names.
-  const body = renderMarkdown(text, { shiftHeadings: 1, docHref: (p) => `#${encodeURIComponent(p)}` });
-  const day = (iso) => (iso ? String(iso).slice(0, 10) : '');
+  const body = renderMarkdown(text, { shiftHeadings: 1, docHref: () => '' });
+  // The reader's own calendar day, as YYYY-MM-DD.
+  const day = (iso) => {
+    const d = new Date(iso);
+    return iso && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-CA') : '';
+  };
   const meta = [doc.by && `By ${esc(doc.by)}`, doc.version && `v${esc(doc.version)}`, doc.updatedAt && `updated ${esc(day(doc.updatedAt))}`].filter(Boolean).join(' · ');
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src https: data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <title>${esc(doc.title)}</title>
 <style>${STYLE}</style>

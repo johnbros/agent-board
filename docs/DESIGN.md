@@ -148,7 +148,7 @@ One page, no build step:
   - **Runs**: check-ins and the feed.
 - **Needs you** (right): questions agents are stuck on, blocking first, with an answer box. Under it, what you're waiting on.
 
-Markdown goes through a small renderer (`public/md.js`) that escapes everything first. Links are `#/<project>/<view>/...`, so anything can be shared as a URL. Light and dark mode; on a phone the rail becomes a top bar.
+Markdown goes through a small renderer (`public/md.js`) that escapes everything first; the HTML download (`public/export.js`) uses the same one. Links are `#/<project>/<view>/...`, so anything can be shared as a URL. Light and dark mode; on a phone the rail becomes a top bar.
 
 ## Try mode
 

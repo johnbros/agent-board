@@ -45,7 +45,7 @@ test('markdown: hostile input stays inert', () => {
 test('doc export: one self-contained HTML file, escaped, with no scripts', async () => {
   const { exportDocHtml, exportFileName } = await import('../public/export.js');
   const html = exportDocHtml(
-    { path: 'design/gate.md', title: 'Gate <design>', body: '# Gate <design>\n\nCopies start **private**. See `design/other.md`.\n\n<script>alert(1)</script>', by: 'Dev (gate)', version: 2, updatedAt: '2026-12-07T10:00:00Z' },
+    { path: 'design/gate.md', title: 'Gate <design>', body: '# Gate <design>\n\nCopies start **private**. See [other](library/design/other.md), `library/x.md`, [bad](javascript:alert(1)) and [q](https://e.com/"onmouseover=x).\n\n- [x] shipped\n\n<script>alert(1)</script>', by: 'Dev (gate)', version: 2, updatedAt: '2026-12-07T10:00:00Z' },
     { exportedAt: '2026-12-07T12:00:00Z' },
   );
   assert.match(html, /^<!doctype html>/);
@@ -54,7 +54,12 @@ test('doc export: one self-contained HTML file, escaped, with no scripts', async
   assert.match(html, /Dev \(gate\) · v2 · updated 2026-12-07/);
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /<script/);
-  assert.doesNotMatch(html, /<link|src="http/);
+  assert.doesNotMatch(html, /<link|src="http|img-src https/);
+  assert.doesNotMatch(html, /javascript:/);
+  assert.doesNotMatch(html, /href="#|href=""/, 'library links stay as plain names');
+  assert.match(html, /<code>library\/x\.md<\/code>/);
+  assert.match(html, /href="https:\/\/e\.com\/&quot;onmouseover=x"/);
+  assert.match(html, /class="task done"/);
   assert.equal(html.match(/<h1>/g).length, 1, 'the repeated title heading is skipped');
   assert.equal(exportFileName('design/gate.md'), 'design-gate.html');
   assert.equal(exportFileName('../x y.md'), 'x-y.html');

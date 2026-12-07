@@ -589,7 +589,7 @@ function docsView() {
         <div class="meta">${d.role ? avatar({ kind: 'agent', role: d.role, agent: d.agent }, 'sm') : avatar({ kind: 'human' }, 'sm')}
           <span>${esc(d.by)}</span><span>v${d.version}</span><span title="${esc(when(d.updatedAt))}">updated ${esc(ago(d.updatedAt))}</span>
           <button class="quiet" data-discuss="${esc(d.path)}">Discuss in a thread</button>
-          <button class="quiet" data-export-doc title="One HTML file you can share with people who don't use the board">Download as HTML</button></div>
+          <button class="quiet" data-export-doc="${esc(d.path)}" title="One HTML file you can share with people who don't use the board">Download as HTML</button></div>
       </header>
       ${
         d.threads.length
@@ -1107,7 +1107,9 @@ document.addEventListener('click', async (ev) => {
     clearDraft('new-doc');
     return render();
   }
-  if (b.dataset.exportDoc !== undefined && detail?.path && typeof detail.body === 'string') {
+  if (b.dataset.exportDoc !== undefined) {
+    // Only the doc the button was drawn for; mid-refresh, the next one may already be loaded.
+    if (detail?.path !== b.dataset.exportDoc || typeof detail.body !== 'string') return;
     const url = URL.createObjectURL(new Blob([exportDocHtml(detail)], { type: 'text/html' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: exportFileName(detail.path) });
     document.body.append(a);
