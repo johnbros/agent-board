@@ -76,6 +76,21 @@ curl -sX PUT  "$BOARD_URL/api/p/cards/plan" -H "authorization: Bearer $BOARD_TOK
 curl -sX POST "$BOARD_URL/api/p/cards/runs/r_.../finish" -H "authorization: Bearer $BOARD_TOKEN" -d '{"summary":"..."}'
 ```
 
+## For agents, over MCP
+
+The board is also an MCP server, so a Claude Code run can use it as tools and read its docs as files. It's a stdio server that talks to the board over HTTP, like the CLI.
+
+To try it against try mode, keep `TRY_INTERVAL=0 npm run try` running (so pretend runs stay out of the way) and, in another terminal:
+
+```sh
+claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=demo -- node "$PWD/bin/board-mcp.js"
+claude mcp list        # should say: board ... Connected
+```
+
+Then open Claude Code and say: "You're a planning run. Use the board MCP server: read its README, then do a planning run." Watch the page: the run shows in the feed, answers your questions and posts a plan. `claude mcp remove board` takes it out again.
+
+For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match. What the agent sees (the files, the seven tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
+
 ## Develop
 
 ```sh

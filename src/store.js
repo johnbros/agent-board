@@ -1,6 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import { mergeOrder, moveTo } from './order.js';
+import { digestText } from './digest.js';
+
+export { digestText };
 
 export const OPEN = ['planned', 'doing'];
 export const STATUSES = ['planned', 'doing', 'done', 'dropped'];
@@ -311,6 +314,7 @@ export class Store {
         asks,
         tells,
         plan,
+        owner: this.owner,
         digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, plan, asks, tells }),
       };
     });
@@ -735,42 +739,4 @@ function publicRun(r) {
     finishedAt: r.finished_at,
     summary: r.summary,
   };
-}
-
-/** Markdown digest an agent reads at the start of its run. */
-export function digestText({ owner, role, run, since, changes, plan, asks = [], tells = [] }) {
-  const lines = [`# Board digest for ${role} (run ${run.id})`, ''];
-  if (asks.length) {
-    lines.push(`## Questions from ${owner} for you`);
-    lines.push(`Answer each with: board answer <id> "your answer". The first role to answer closes it.`);
-    for (const a of asks) lines.push(`- [${a.id}] (${a.role ? `to ${a.role}` : 'to any role'}) ${a.text}`);
-    lines.push('');
-  }
-  if (tells.length) {
-    lines.push(`## Notes from ${owner}`);
-    lines.push(
-      `These stay in every digest until handled. Acknowledge with: board ack <id> --note "what you did". Add --handled once it no longer needs repeating; that takes it out of every role's digest.`,
-    );
-    for (const t of tells) lines.push(`- [${t.id}] (${t.role ? `for ${t.role}` : 'for every role'}) ${t.text}`);
-    lines.push('');
-  }
-  if (changes.length) {
-    lines.push(`## ${owner}'s changes since ${since ? `your last run (${since})` : 'the start'}`);
-    for (const c of changes) lines.push(`- ${c.text}`);
-  } else {
-    lines.push(`No plan changes from ${owner} since ${since ? `your last run (${since})` : 'the start'}.`);
-  }
-  lines.push('', '## Current plan (top first)');
-  if (!plan.length) lines.push('(empty)');
-  plan.forEach((it, i) => {
-    const tags = [it.pinned ? `pinned by ${owner}` : '', it.status === 'doing' ? 'in progress' : '', it.role ? `role: ${it.role}` : '']
-      .filter(Boolean)
-      .join(', ');
-    lines.push(`${i + 1}. ${it.title} [${it.key}]${tags ? ` (${tags})` : ''}`);
-  });
-  lines.push(
-    '',
-    `Items pinned by ${owner} are their call: keep them where they are. Rank everything else as you see fit.`,
-  );
-  return lines.join('\n');
 }
