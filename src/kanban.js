@@ -115,23 +115,37 @@ export const kanbanMethods = {
         if (keep.has(old.name)) continue;
         const cards = this.db.prepare('SELECT * FROM work_nodes WHERE project = ? AND col = ?').all(project, old.name);
         if (!cards.length) continue;
-        const dest = moves && typeof moves === 'object' ? moves[old.name] : undefined;
+        const dest = moves && typeof moves === 'object' && Object.hasOwn(moves, old.name) ? moves[old.name] : undefined;
         if (dest === undefined) {
           throw new BoardError(409, `"${old.name}" still has ${cards.length} card${cards.length === 1 ? '' : 's'}. Say where they go with moves, like {"${old.name}": "${cols[0].name}"}, or move them first.`);
         }
-        const d = String(dest).trim().toLowerCase();
-        if (d !== BACKLOG && !keep.has(d)) throw new BoardError(400, `moves: "${dest}" isn't one of the new columns or the backlog`);
+        const said = String(dest).trim().toLowerCase();
+        const d = said === BACKLOG ? BACKLOG : cols.find((c) => c.name === said.replace(/\s+/g, '-') || c.title.toLowerCase() === said)?.name;
+        if (!d) throw new BoardError(400, `moves: "${dest}" isn't one of the new columns or the backlog`);
         moved.push([old.name, d, cards]);
       }
       this.db.prepare('UPDATE boards SET columns = ?, updated_at = ? WHERE project = ?').run(JSON.stringify(cols), this.stamp(), project);
+      // Cards that move because their column went away keep a closed status: finished work stays finished.
       for (const [from, to, cards] of moved) {
-        for (const w of cards) this.placeCard(project, w, to, { by: this.owner, actor: this.owner, actorKind: 'human', note: `"${from}" was removed` });
+        for (const w of cards) this.placeCard(project, w, to, { by: this.owner, actor: this.owner, actorKind: 'human', note: `"${from}" was removed`, keepClosed: true });
+      }
+      // A kept column that now counts as done, or no longer does, brings its cards' statuses along.
+      let restatused = 0;
+      for (const old of before) {
+        const now = cols.find((c) => c.name === old.name);
+        if (!now || !!now.done === !!old.done) continue;
+        for (const w of this.cardRows(project, now.name)) {
+          const next = this.statusFor(project, w, now.name);
+          if (next === w.status) continue;
+          this.db.prepare('UPDATE work_nodes SET status = ?, updated_at = ? WHERE id = ?').run(next, this.stamp(), w.id);
+          restatused++;
+        }
       }
       this.addEvent(project, {
         actor: this.owner,
         actorKind: 'human',
         kind: 'board.columns',
-        text: `${this.owner} set the board's columns: ${cols.map((c) => c.title + (c.done ? ' (done)' : '') + (c.wip ? ` (limit ${c.wip})` : '')).join(', ')}`,
+        text: `${this.owner} set the board's columns: ${cols.map((c) => c.title + (c.done ? ' (done)' : '') + (c.wip ? ` (limit ${c.wip})` : '')).join(', ')}${restatused ? ` (${restatused} card${restatused === 1 ? '' : 's'} changed status to match)` : ''}`,
         data: { columns: cols.map((c) => c.name) },
       });
       return this.kanban(project);
@@ -180,6 +194,7 @@ export const kanbanMethods = {
         });
       }
       if (w.status === 'archived') throw new BoardError(409, `${w.path} is archived. Set its status back first.`);
+      if (off && (w.col === null || w.col === undefined)) return { card: this.card(project, w.id) };
       const result = this.placeCard(project, w, off ? null : place.name, {
         by, actor: run ? run.role : this.owner, actorKind: run ? 'agent' : 'human', runId: run?.id, note, before, after, position,
       });
@@ -191,13 +206,16 @@ export const kanbanMethods = {
    * Put a card in a place and keep its status in step. Call inside a
    * transaction. Returns {warning} when a column goes over its limit.
    */
-  placeCard(project, w, to, { by, actor, actorKind, runId, note = '', before, after, position, fromStatus = false }) {
+  placeCard(project, w, to, { by, actor, actorKind, runId, note = '', before, after, position, fromStatus = false, keepClosed = false }) {
     const from = w.col;
-    const ordered = to === null ? [] : this.cardRows(project, to).filter((c) => c.id !== w.id).map((c) => c.id);
+    const here = to === null ? [] : this.cardRows(project, to).map((c) => c.id);
+    const ordered = here.filter((id) => id !== w.id);
     if (to !== null) {
       let at = ordered.length;
       const near = (p) => {
         const r = this.nodeRow(project, p);
+        // Next to itself: where it already is.
+        if (r && r.id === w.id && here.includes(w.id)) return here.indexOf(w.id) - (before ? 0 : 1);
         const i = r ? ordered.indexOf(r.id) : -1;
         if (i === -1) throw new BoardError(400, `${p} isn't a card in ${to}`);
         return i;
@@ -219,13 +237,7 @@ export const kanbanMethods = {
     // Keep the status in step with the column, unless the status is what moved it.
     let statusNote = '';
     if (!fromStatus && to !== null) {
-      const spec = this.itemSpec(project, w.kind);
-      const col = to === BACKLOG ? null : this.column(project, to);
-      const closed = spec.closed.includes(w.status);
-      let next = w.status;
-      if (col?.done) next = closed ? w.status : spec.closed[0];
-      else if (col && spec.statuses.includes(col.name)) next = col.name;
-      else if (closed) next = spec.statuses.find((s) => !spec.closed.includes(s));
+      const next = this.statusFor(project, w, to, { keepClosed });
       if (next !== w.status) {
         this.db.prepare('UPDATE work_nodes SET status = ?, updated_at = ? WHERE id = ?').run(next, stamp, w.id);
         statusNote = ` (now ${next})`;
@@ -259,6 +271,18 @@ export const kanbanMethods = {
       if (n > col.wip) return { warning: `${col.title} has ${n} cards; its limit is ${col.wip}.` };
     }
     return {};
+  },
+
+  /** The status a card should have in a place. */
+  statusFor(project, w, to, { keepClosed = false } = {}) {
+    const spec = this.itemSpec(project, w.kind);
+    const col = to === BACKLOG ? null : this.column(project, to);
+    const closed = spec.closed.includes(w.status);
+    if (col?.done) return closed ? w.status : spec.closed[0];
+    // A column named like a status sets it, if the two agree on done.
+    if (col && spec.statuses.includes(col.name) && spec.closed.includes(col.name) === !!col.done) return col.name;
+    if (closed && !keepClosed) return spec.statuses.find((s) => !spec.closed.includes(s));
+    return w.status;
   },
 
   /**

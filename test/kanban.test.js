@@ -120,3 +120,44 @@ test('a card shows what blocks it, its notes and its sessions', () => {
   assert.equal(b.sessions, 1);
   assert.equal(b.parent, 'app');
 });
+
+test('changing the columns keeps finished work finished and statuses in step', () => {
+  const s = new Store(':memory:', { owner: 'John', now: clock() });
+  s.moveCard('x', { path: 'a', to: 'done' });
+  s.moveCard('x', { path: 'b', to: 'doing' });
+  assert.equal(s.card('x', s.nodeRow('x', 'a').id).status, 'done');
+  // Renaming the done column on the page sends its cards to the new done column; the server keeps them closed either way.
+  s.declareColumns('x', { columns: [{ name: 'todo' }, { name: 'doing' }, { name: 'shipped', done: true }], moves: { done: 'Shipped' } });
+  assert.deepEqual(names(place(s, 'x', 'shipped')), ['a']);
+  assert.equal(s.nodeRow('x', 'a').status, 'done');
+  // Sent to the backlog by a removed column, a done card stays done.
+  s.declareColumns('x', { columns: [{ name: 'todo' }, { name: 'end', done: true }], moves: { doing: 'backlog', shipped: 'backlog' } });
+  assert.deepEqual(names(place(s, 'x', 'backlog')), ['b', 'a']);
+  assert.equal(s.nodeRow('x', 'a').status, 'done', 'a done card in the backlog stays done');
+  assert.equal(s.nodeRow('x', 'b').status, 'open');
+  // A kept column whose done flag flips brings its cards along.
+  s.moveCard('x', { path: 'c', to: 'todo' });
+  s.declareColumns('x', { columns: [{ name: 'todo', done: true }, { name: 'end' }] });
+  assert.equal(s.nodeRow('x', 'c').status, 'done');
+  // A column named "constructor" with a moves object still asks where its cards go.
+  s.declareColumns('x', { columns: [{ name: 'constructor' }, { name: 'end', done: true }], moves: { todo: 'end' } });
+  s.moveCard('x', { path: 'd', to: 'constructor' });
+  assert.throws(() => s.declareColumns('x', { columns: [{ name: 'next' }, { name: 'end', done: true }], moves: {} }), /still has 1 card/);
+});
+
+test('small move edges: off twice, next to itself, and a column named like a closed status', () => {
+  const s = new Store(':memory:', { owner: 'John', now: clock() });
+  s.moveCard('x', { path: 'a', to: 'todo' });
+  s.moveCard('x', { path: 'b', to: 'todo' });
+  s.moveCard('x', { path: 'a', to: 'todo', before: 'a' });
+  s.moveCard('x', { path: 'a', to: 'todo', after: 'a' });
+  assert.deepEqual(names(place(s, 'x', 'todo')), ['a', 'b']);
+  s.moveCard('x', { path: 'b', to: 'off' });
+  const n = s.cardHistory('x', 'b').length;
+  s.moveCard('x', { path: 'b', to: 'off' });
+  assert.equal(s.cardHistory('x', 'b').length, n, 'taking off a card that is already off records nothing');
+
+  s.declareColumns('x', { columns: [{ name: 'todo' }, { name: 'done' }, { name: 'archive', done: true }], moves: {} });
+  s.moveCard('x', { path: 'a', to: 'done' });
+  assert.equal(s.nodeRow('x', 'a').status, 'open', 'an open column named "done" does not close the card');
+});

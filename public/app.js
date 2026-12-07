@@ -1061,9 +1061,10 @@ document.addEventListener('submit', async (ev) => {
   } else if (form.id === 'columns') {
     const text = drafts.columns ?? form.querySelector('textarea').value;
     const columns = parseColumns(text);
-    // Cards in a column you take away go to the backlog.
+    // Cards in a column you take away go to the backlog, or, from a done column, to the first done column left.
     const keep = new Set(columns.map((c) => c.name));
-    const moves = Object.fromEntries(state.kanban.columns.filter((c) => !keep.has(c.name)).map((c) => [c.name, 'backlog']));
+    const doneLeft = columns.find((c) => c.done)?.name || (columns.length ? columns[columns.length - 1].name : 'backlog');
+    const moves = Object.fromEntries(state.kanban.columns.filter((c) => !keep.has(c.name)).map((c) => [c.name, c.done ? doneLeft : 'backlog']));
     if (await act(() => api('PUT', p('/kanban/columns'), { columns, moves }))) {
       ui2.columns = false;
       clearDraft('columns');
@@ -1220,7 +1221,7 @@ document.addEventListener('click', async (ev) => {
 /** A work tree path for a card you add by title: a slug at the top, made unique. */
 function newCardPath(title) {
   const base = title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'card';
-  const taken = new Set(state.memory.tree.map((n) => n.path));
+  const taken = new Set(state.memory.tree.map((n) => n.path.toLowerCase()));
   let path = base;
   for (let i = 2; taken.has(path); i++) path = `${base}-${i}`;
   return path;

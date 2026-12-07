@@ -55,7 +55,7 @@ try {
     page.on('console', (m) => m.type() === 'error' && errors.push(`${look.name}: ${m.text()}`));
     for (const [name, hash] of shots) {
       await page.goto(base + hash);
-      await page.waitForSelector('#live.on', { timeout: 10_000 });
+      await page.waitForSelector('#live.on', { state: 'attached', timeout: 10_000 });
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(out, `${name}-${look.name}.png`), fullPage: look.name === 'phone' });
     }

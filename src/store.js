@@ -137,6 +137,8 @@ export class Store {
     this.addColumn('work_nodes', 'col', 'TEXT');
     this.addColumn('work_nodes', 'rank', 'REAL NOT NULL DEFAULT 0');
     this.addColumn('work_nodes', 'col_at', 'TEXT');
+    this.db.exec(`CREATE INDEX IF NOT EXISTS nodes_board ON work_nodes(project, col, rank);
+      CREATE INDEX IF NOT EXISTS events_card ON events(project, json_extract(data, '$.node'));`);
     // Columns added after a database may already exist.
     this.addColumn('runs', 'agent', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('runs', 'seen_post_id', 'INTEGER NOT NULL DEFAULT 0');

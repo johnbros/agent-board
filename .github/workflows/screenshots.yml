@@ -5,6 +5,8 @@ on:
   pull_request:
     paths: ['public/**', 'src/try.js', 'src/demo-agents.js', 'scripts/screenshots.mjs']
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   screenshots:
     runs-on: ubuntu-latest
