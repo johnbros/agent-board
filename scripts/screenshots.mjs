@@ -35,6 +35,8 @@ const shots = pick([
   ['docs', '/docs/design/share-gate.md'],
   ['runs', '/runs'],
   ['keys', '/keys'],
+  // A board nobody has used yet, where the first-run tour opens by itself.
+  ['tour', '#/fresh/board'],
 ], process.env.SHOTS, ([n]) => n);
 const allLooks = [
   { name: 'light', colorScheme: 'light', viewport: { width: 1440, height: 900 } },
