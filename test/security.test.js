@@ -172,6 +172,8 @@ test('browsers from other sites are refused, and an open board only answers to l
     // Nor through a proxy or a tunnel to this machine, which would make it public.
     assert.equal(await get(`localhost:${port}`, { 'x-forwarded-for': '203.0.113.9' }), 403);
     assert.equal(await get(`localhost:${port}`, { 'cf-connecting-ip': '203.0.113.9' }), 403);
+    assert.equal(await get(`localhost:${port}`, { via: '1.1 proxy' }), 403);
+    assert.equal(await get(`localhost:${port}`, { 'x-forwarded-proto': 'https' }), 403);
   } finally {
     open.close();
   }

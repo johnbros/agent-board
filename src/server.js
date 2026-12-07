@@ -23,7 +23,13 @@ const MAX_BODY = 1_000_000;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const REALM = 'Bearer realm="agent-board"';
 // Headers a proxy or tunnel adds. An open board refuses anything that came through one.
-const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'cdn-loop'];
+// Headers a proxy, CDN or tunnel adds. A keyless board refuses any request that
+// carries one. A plain TCP forward (ssh -R, socat) adds none and can't be told
+// apart from this machine, which is why the docs say to make keys before sharing.
+const PROXY_HEADERS = [
+  'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'forwarded', 'via',
+  'x-real-ip', 'x-client-ip', 'x-original-forwarded-for', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'fly-client-ip', 'cdn-loop',
+];
 const FAILED_AUTH_PER_MINUTE = 30;
 const STREAMS_PER_TOKEN = 10;
 
@@ -112,7 +118,9 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
           const b = await body();
           const boards = b.boards === undefined || b.boards === '*' || (Array.isArray(b.boards) && !b.boards.length) ? '*' : b.boards;
           if (boards !== '*' && (!Array.isArray(boards) || boards.some((x) => typeof x !== 'string' || !PROJECT.test(x)))) throw new BoardError(400, 'boards is "*" or a list of board names');
-          const { entry, token: key } = addKey(file, { name: String(b.name ?? '').trim(), scope: b.scope === 'owner' ? 'owner' : 'agent', projects: boards });
+          const scope = b.scope ?? 'agent';
+          if (scope !== 'owner' && scope !== 'agent') throw new BoardError(400, 'scope is "owner" or "agent"');
+          const { entry, token: key } = addKey(file, { name: String(b.name ?? '').trim(), scope, projects: boards });
           return done(reply(201, { key: { name: entry.name, scope: entry.scope, boards: entry.projects, created: entry.created }, token: key }));
         }
         if ((x = rest.match(/^\/keys\/([^/]+)(\/rotate)?$/))) {
@@ -362,6 +370,8 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     const one = (h) => {
       const v = req.headers[h];
       if (v === undefined) return '';
+      // Header values are bytes, not text, so labels are plain ASCII.
+      if (!/^[\x20-\x7e]*$/.test(String(v))) throw new BoardError(400, `${h}: use plain ASCII letters, numbers, spaces, _ . and -`);
       try {
         return checkName(String(v), h);
       } catch (err) {

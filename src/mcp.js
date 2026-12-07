@@ -450,7 +450,8 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
         if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
       let started = null;
       if (!current || current.finished) {
-        const out = await api('POST', '/runs', { role: role || 'session', ...(name ? { name } : {}) });
+        // No role: the server uses the connection's X-Board-Role, or "session".
+        const out = await api('POST', '/runs', { ...(role ? { role } : {}), ...(name ? { name } : {}) });
         current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
         started = out;
       }
@@ -663,12 +664,17 @@ export function createMcpServer({ api, board = '', listBoards, run = '', docsDir
     throw new ToolError(`This connection reaches ${list.length} boards, so say which with board: ${listing(list)}. boards.md has what's on each.`);
   }
 
-  /** A path on a board's own files, when the path starts with that board's name. */
+  /**
+   * A path on one board's own files, when the connection reaches several and
+   * the path starts with a board's name. With one board, paths are the board's
+   * own, so a board named "work" or "docs" keeps its folders.
+   */
   function split(list, path) {
+    if (list.length < 2) return null;
     const slash = path.indexOf('/');
     if (slash === -1) return null;
     const head = path.slice(0, slash);
-    const b = list.find((x) => x === head);
+    const b = list.find((x) => x === head) || list.find((x) => x.toLowerCase() === head.toLowerCase());
     return b ? { board: b, rest: path.slice(slash + 1) } : null;
   }
 
@@ -718,7 +724,7 @@ export function createMcpServer({ api, board = '', listBoards, run = '', docsDir
     const on = split(list, path);
     if (on) return session(on.board).readPath(on.rest);
     if (list.length === 1 || path.startsWith('docs/')) return session(list[0]).readPath(path);
-    throw new NotFound(`This connection reaches several boards, so put the board first, like "${list[0]}/${path}". Boards: ${listing(list)}.`);
+    throw new NotFound(`This connection reaches several boards, so put the board first, like "${list[0]}/${path.split('/').pop()}", or pass board. Boards: ${listing(list)}.`);
   }
 
   async function listPath(raw) {
@@ -743,11 +749,16 @@ export function createMcpServer({ api, board = '', listBoards, run = '', docsDir
 
   async function readTool({ board: name, path = '' }) {
     if (typeof path !== 'string') throw new ToolError('path must be a string');
-    let p = normalize(path).replace(/\/$/, '');
+    const p = normalize(path).replace(/\/$/, '');
     if (name !== undefined && name !== null && name !== '') {
+      // A named board reads that board's own files; the path is never taken as another board.
       const b = await pick(name);
-      const list = await boards();
-      if (list.length > 1 && !split(list, `${p}/`)) p = p ? `${b}/${p}` : b;
+      if (p === 'README.md' || p === 'boards.md') return (await readPath(p)).text;
+      const s = session(b);
+      if (/\.(md|json)$/.test(p)) return (await s.readPath(p)).text;
+      const out = await s.listPath(p);
+      if (out !== null) return out;
+      return (await s.readPath(p)).text;
     }
     if (/\.(md|json)$/.test(p)) return (await readPath(p)).text;
     const out = await listPath(p);

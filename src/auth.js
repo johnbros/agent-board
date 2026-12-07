@@ -94,9 +94,18 @@ export function readTokensFile(path) {
   return entries;
 }
 
+/** The tokens file's entries, or a clear error when a hand edit broke it. */
+function entriesOf(file) {
+  try {
+    return readTokensFile(file);
+  } catch (err) {
+    throw new BoardError(500, `The tokens file can't be read, so keys can't change until it's fixed: ${err.message}`);
+  }
+}
+
 /** Make a key, save its hash, and return the key once. */
 export function addKey(file, { name, scope, projects = '*' }) {
-  const entries = readTokensFile(file);
+  const entries = entriesOf(file);
   if (entries.some((t) => t.name === name)) throw new BoardError(409, `There's already a key named ${name}. Rotate it to replace it.`);
   const token = newToken();
   let entry;
@@ -112,7 +121,7 @@ export function addKey(file, { name, scope, projects = '*' }) {
 
 /** Give a key a new secret, keeping its scope and boards. The old one stops working. */
 export function rotateKey(file, name) {
-  const entries = readTokensFile(file);
+  const entries = entriesOf(file);
   const e = entries.find((t) => t.name === name);
   if (!e) throw new BoardError(404, `No key named ${name}`);
   const token = newToken();
@@ -123,7 +132,7 @@ export function rotateKey(file, name) {
 }
 
 export function removeKey(file, name) {
-  const entries = readTokensFile(file);
+  const entries = entriesOf(file);
   if (!entries.some((t) => t.name === name)) throw new BoardError(404, `No key named ${name}`);
   writeTokensFile(file, entries.filter((t) => t.name !== name));
 }

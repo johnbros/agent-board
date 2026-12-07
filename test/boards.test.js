@@ -82,6 +82,12 @@ test('one MCP connection reaches the boards its key does, and names the board on
     const old = await connectMcp({ url: b.url, token: 'mgr', project: 'cards' });
     assert.match(await old.read('work.md'), /LAN-2/);
     await old.close();
+
+    // A named board reads that board's files; a path is never taken as another board.
+    const again = await connectMcp({ url: b.url, token: 'mgr' });
+    assert.match(await again.call('board_read', { board: 'cards', path: 'org/kanban.md' }).catch((e) => e.message), /No file "org\/kanban.md"/);
+    assert.match(await again.read('Org/kanban.md'), /themes\/sync/);
+    await again.close();
     await assert.rejects(connectMcp({ url: b.url, token: 'dev', project: 'org' }), /403|isn't for board org/);
   } finally {
     b.close();
@@ -164,6 +170,26 @@ test('BOARD_ROLE and BOARD_SOURCE in the environment become the label headers', 
     assert.equal(run.role, 'tester');
     assert.equal(run.source, 'laptop');
     assert.deepEqual(envSettings({}).headers, {});
+  } finally {
+    b.close();
+  }
+});
+
+test('a board named like a folder keeps its folders, and labels and key scopes are checked', async () => {
+  const b = await boot();
+  try {
+    await b.call('own', 'PUT', '/p/work/kanban/columns', { columns: ['todo', { name: 'done', done: true }] });
+    // On the one-board door, "work/..." is the board's work tree, not a board called work.
+    const one = await connectMcp({ url: b.url, token: 'own', project: 'work', headers: { 'x-board-role': 'planner' } });
+    assert.match(await one.call('board_start_work', { on: 'site/launch', title: 'Launch' }), /site\/launch/);
+    assert.match(await one.read('work/site/launch.md'), /Launch/);
+    await one.close();
+    // board_start_work starts as the connection's default role when it names none.
+    assert.ok((await b.call('own', 'GET', '/p/work/state')).data.runs.some((r) => r.role === 'planner'));
+
+    // Labels are plain ASCII; an unknown scope is refused rather than guessed.
+    assert.equal((await b.call({ 'x-api-key': 'dev', 'x-board-source': 'caf\u00e9' }, 'GET', '/p/cards/kanban')).status, 400);
+    assert.equal((await b.call('own', 'POST', '/keys', { name: 'x', scope: 'admin', boards: ['cards'] })).status, 400);
   } finally {
     b.close();
   }

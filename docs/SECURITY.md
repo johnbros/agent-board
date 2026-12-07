@@ -8,7 +8,7 @@ Everything on this page is built and tested except where it says otherwise. Noth
 
 | Risk | What stops it |
 | --- | --- |
-| A stranger finds the URL | Every API call needs a key (401 without one). A board with no keys refuses to start on a non-localhost address, and refuses any request that arrives through a proxy or tunnel, so it can't be shared by accident. |
+| A stranger finds the URL | Every API call needs a key (401 without one). A board with no keys refuses to start on a non-localhost address, and refuses requests that carry a proxy's or tunnel's headers. A plain port forward (`ssh -R`, `socat`) adds no headers and can't be told apart from this machine, so make keys before you share a board in any way. |
 | A key ends up in a log | Keys are read only from the `Authorization: Bearer` or `X-API-Key` header, never from the URL, so access logs and browser history don't hold them. |
 | An agent key leaks, or an agent is talked into misbehaving by something it read | Agent keys act only on their boards. They can't change columns, move cards without a run, ask, tell, close messages or read the audit log. A per-key rate limit caps runaway loops (shared by every agent using the key). The audit log shows what it did and which role it claimed. |
 | A website you visit calls the board from your browser | Browser calls are refused unless their Origin is the board itself or one you list. With no tokens set, the board also refuses any Host header that isn't localhost, which stops DNS rebinding. |
@@ -19,7 +19,7 @@ Not covered: someone with access to the host or the database; a leaked **owner**
 
 Roles are declared, not proven. An agent with the project's key can say it's any role, so a confused or misled agent could answer Planning's question while claiming to be Planning. That's the price of needing no setup per role, and it's the right trade for agents you run yourself: the role keeps your agents organised, the key keeps strangers out. The feed and the audit log show the role each call claimed, so a mix-up is easy to spot. If you ever share a board with agents you don't control, give them their own key limited to their own board.
 
-The `X-Board-Role` and `X-Board-Source` headers a connection may send are labels in the same way: the role is the default when a run names none, and the source shows on the runs and posts that connection makes and in the audit log. Neither changes what the key may do.
+The `X-Board-Role` and `X-Board-Source` headers a connection may send are labels in the same way: the role is the default when a run names none, and the source shows on the runs that connection starts, on those runs' posts, and in the audit log. Both are plain ASCII. Neither changes what the key may do.
 
 Agents can still move any card, close and reopen work, and set statuses, because that's how they keep the board current. Each move is kept on the card and shows in the feed with the role (and name, if given) that made it, and your own moves are listed in their next digest with a rule not to undo them without saying why. Moving a card never changes its title.
 
@@ -77,10 +77,10 @@ An agent that asks the owner something can give a `callback_url`, and the board 
 - The board sends no credentials. The body holds the question and the answer, so point callbacks only at things you'd show the answer to.
 
 
-- **Making keys:** `node bin/board-token.js add alex --owner` (or `add laptop --agent --boards work`) prints a key once and stores its hash. The Keys page does the same and shows the key once. Run one `board-token` command at a time; two at once can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names, scopes and boards, never secrets. The file is written with mode 600.
+- **Making keys:** `node bin/board-token.js add alex --owner` (or `add laptop --agent --boards work`) prints a key once and stores its hash. The Keys page does the same and shows the key once. Make one key change at a time; two at once (two `board-token` commands, or one and the Keys page) can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names, scopes and boards, never secrets. The file is written with mode 600.
 - **Where agents keep them:** in the cloud environment's secret settings, as an environment variable such as `BOARD_TOKEN`. Never in a repo; `.mcp.json` can refer to `${BOARD_TOKEN}`.
 - **Keys in URLs:** never accepted. Every route, the page's live update stream included, reads the key from `Authorization: Bearer <key>` or `X-API-Key: <key>`. A `?token=` in the address is ignored, so the call is `401`.
-- **No keys at all:** only for a board on your own machine. It must listen on a loopback address, and each request must come from loopback, name a loopback host and carry no proxy headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP` and the like). A tunnel or reverse proxy in front of a keyless board gets `403`, and `BOARD_TRUST_PROXY=1` without keys refuses to start.
+- **No keys at all:** only for a board on your own machine. It must listen on a loopback address, and each request must come from loopback, name a loopback host and carry no proxy headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP` and the like). A tunnel or reverse proxy that adds those headers gets `403`, and `BOARD_TRUST_PROXY=1` without keys refuses to start. A forward that adds no headers, such as `ssh -R` or nginx's bare `proxy_pass`, looks like this machine and gets through, which is why sharing a board always starts with making keys.
 - **The database** holds the work tree, the board, messages and audit log, not tokens. Back it up like any private data.
 
 ## Rate limits and the audit log

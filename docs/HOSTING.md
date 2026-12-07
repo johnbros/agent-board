@@ -83,7 +83,7 @@ Boards have names, like `work` or `personal`. Make one from the board picker at 
 
 To have every session start with its context, add a start-up step that runs `node bin/board.js work <path> --board work` (`work` after `board.js` is the command), or tell the agent to call `board_start_work` first. See the README's "For agents" section.
 
-On a laptop with no keys, the board only answers this machine: it refuses requests that come through a proxy or a tunnel, and refuses to start on any address but localhost. Make keys (below, under the server) before you share it.
+On a laptop with no keys, the board only listens on this machine: it refuses to start on any address but localhost, and refuses requests that carry a proxy's or tunnel's headers. A bare port forward can still reach it, so make keys (below, under the server) before you share it in any way.
 
 ### 4. Keep it running (optional)
 
@@ -274,7 +274,7 @@ The Claude app can reach a hosted board as a custom connector:
 1. Make a key for it, on the Keys page or with `board-token.js add claude-app-personal --agent --boards personal`.
 2. In the Claude app, add a custom connector. Give it a name, and the URL `https://board.example.com/api/mcp`.
 3. When it asks how to authenticate, choose API key, send it as **Authorization: Bearer** (or **X-API-Key**), and paste the key. The board reads only those two.
-4. Optionally add extra headers: `X-Board-Source: claude-app` marks what it posts, and `X-Board-Role: planning` gives its runs a default role.
+4. Optionally add extra headers: `X-Board-Source: claude-app` marks its runs and what they post, and `X-Board-Role: planning` is the role its runs start as when the agent names none.
 
 For separate boards, make separate connectors, one per board-scoped key: a connector whose key reaches only `personal` can't touch `work`. Or make one connector with a key for every board, and its agent names the board on each call. The app has to reach the board from the internet, so this needs the HTTPS setup above; a laptop board on localhost won't work.
 

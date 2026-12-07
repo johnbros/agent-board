@@ -66,7 +66,11 @@ async function api(method, path, body) {
   if (res.status === 401) {
     token = prompt('This board needs its owner token') || '';
     localStorage.setItem('board-token', token);
-    if (token) return api(method, path, body);
+    if (token) {
+      const out = await api(method, path, body);
+      if (streamStopped) connect(false);
+      return out;
+    }
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
@@ -1030,8 +1034,7 @@ async function newBoard() {
     // A board exists once it has columns; start it with the default ones.
     const { columns } = await api('GET', `/api/p/${enc(name)}/kanban`);
     await api('PUT', `/api/p/${enc(name)}/kanban/columns`, { columns: columns.map(({ name, title, done, wip }) => ({ name, title, done, wip })) });
-    route.project = name;
-    await loadProjects();
+    await loadProjects(); // the picker lists it before the page moves to it
     location.hash = `#/${enc(name)}/board`;
   } catch (err) {
     toast(`Couldn't make the board: ${err.message}`);
@@ -1367,6 +1370,7 @@ window.addEventListener('hashchange', () => {
   if (!route.project) route.project = before;
   if (route.view !== 'threads' || route.rest[0] === 't') ui.compose = null;
   if (route.view !== 'board') ui2.columns = false;
+  if (route.view !== 'keys') keyUi.token = null; // a new key's secret doesn't outlive the page it was shown on
   $('#main').scrollTop = 0;
   window.scrollTo(0, 0);
   if (route.project !== before) {
@@ -1382,15 +1386,18 @@ setInterval(() => state && render(), 60_000);
 // header like every other call. Keys never ride in the address.
 let streamAbort = null;
 let streamTimer = null;
-function setLive(on) {
+let streamWait = 3000; // grows to 30 s while the server is away
+let streamStopped = false; // the key was refused; wait for a new one
+function setLive(on, text) {
   $('#live').classList.toggle('on', on);
-  $('#live').textContent = on ? 'live' : 'reconnecting';
+  $('#live').textContent = text || (on ? 'live' : 'reconnecting');
 }
-async function readStream(signal) {
+async function readStream(signal, onOpen) {
   const res = await fetch(p('/stream'), { signal, headers: token ? { authorization: `Bearer ${token}` } : {} });
-  if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
+  if (!res.ok || !res.body) throw Object.assign(new Error(`stream ${res.status}`), { status: res.status });
   setLive(true);
-  refresh();
+  streamWait = 3000;
+  onOpen();
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
   for (;;) {
@@ -1405,19 +1412,29 @@ async function readStream(signal) {
     }
   }
 }
-function connect() {
+/** Follow the board's changes. fresh: a new page or board, so load it now. */
+function connect(fresh = true) {
   streamAbort?.abort();
   clearTimeout(streamTimer);
+  streamStopped = false;
+  const used = token;
   const ctl = new AbortController();
   streamAbort = ctl;
-  readStream(ctl.signal)
-    .catch(() => {})
-    .finally(() => {
+  if (fresh) refresh();
+  // A reconnect reloads once it's back, to catch what changed while it was away.
+  readStream(ctl.signal, () => fresh || refresh())
+    .then(() => null, (err) => err)
+    .then((err) => {
       if (ctl.signal.aborted) return;
+      if ((err?.status === 401 || err?.status === 403) && token === used) {
+        // Retrying a refused key would only ask for it again and again; the next call that asks restarts this.
+        streamStopped = true;
+        return setLive(false, 'signed out');
+      }
       setLive(false);
-      streamTimer = setTimeout(connect, 3000);
+      streamTimer = setTimeout(() => connect(false), streamWait);
+      streamWait = Math.min(streamWait * 2, 30_000);
     });
-  refresh();
 }
 
 loadProjects()

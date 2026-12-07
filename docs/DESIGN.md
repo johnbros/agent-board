@@ -154,7 +154,7 @@ Markdown goes through a small renderer (`public/md.js`) that escapes everything 
 
 ## Two modes: on your own machine, and shared
 
-**Personal (built).** One person runs the board on their own machine, on loopback, with no keys (a keyless board refuses anything that isn't this machine), and hooks their agent sessions into it: clone it, run it locally, and point OpenCode or Claude Code at it so the work gets stored, noted and stays coherent. Nothing leaves the machine. Ask callbacks reach loopback only by default (`BOARD_CALLBACK_HOSTS` changes that).
+**Personal (built).** One person runs the board on their own machine, on loopback, with no keys (a keyless board listens on loopback only and refuses requests that carry proxy headers), and hooks their agent sessions into it: clone it, run it locally, and point OpenCode or Claude Code at it so the work gets stored, noted and stays coherent. Nothing leaves the machine. Ask callbacks reach loopback only by default (`BOARD_CALLBACK_HOSTS` changes that).
 
 **Personal and hosted (built).** The same person also hosts a board for other work, with several boards behind one server (`work`, `personal`, one per side project). Named keys are each limited to some boards: one per laptop, CI job or Claude app connector, made with `board-token.js` or on the page's Keys view. An agent's connection reaches only its key's boards, so the Cards agents can't post to the ML board. One owner key that reaches every board manages the keys.
 

@@ -17,5 +17,18 @@ if (process.argv.includes('--help')) {
 const env = envSettings();
 const server = env.project
   ? createMcpServer({ api: boardApi(env), board: env.project, run: process.env.BOARD_RUN || '' })
-  : createMcpServer({ api: boardsApi(env), listBoards: () => listBoards(env) });
+  : createMcpServer({ api: boardsApi(env), listBoards: cached(() => listBoards(env), 10_000) });
+
+/** The board list changes rarely; ask the server at most every few seconds. The server still checks every call. */
+function cached(fn, ms) {
+  let at = 0;
+  let last;
+  return async () => {
+    if (!last || Date.now() - at > ms) {
+      last = await fn();
+      at = Date.now();
+    }
+    return last;
+  };
+}
 await serveStdio(server);
