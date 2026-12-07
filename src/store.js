@@ -4,6 +4,7 @@ import { mergeOrder, moveTo } from './order.js';
 import { digestText } from './digest.js';
 import { THREAD_SCHEMA, threadMethods } from './threads.js';
 import { MEMORY_SCHEMA, memoryMethods } from './memory.js';
+import { DECLARED_SCHEMA, declaredMethods } from './declared.js';
 
 export { digestText };
 
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS audit (
 const NOT_PLAN_CHANGES = [
   'ask.created', 'tell.created', 'post.created', 'thread.resolved', 'needs.cleared', 'doc.written',
   'note.added', 'note.edited', 'category.added', 'category.decided', 'work.created', 'work.updated',
+  'type.declared', 'type.decided', 'link.added', 'link.removed',
 ]
   .map((k) => `'${k}'`)
   .join(', ');
@@ -148,6 +150,8 @@ export class Store {
     this.db.exec(SCHEMA);
     this.db.exec(THREAD_SCHEMA);
     this.db.exec(MEMORY_SCHEMA);
+    this.db.exec(DECLARED_SCHEMA);
+    this.addColumn('work_nodes', 'fields', "TEXT NOT NULL DEFAULT '{}'");
     // Columns added after a database may already exist.
     this.addColumn('runs', 'agent', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('runs', 'seen_post_id', 'INTEGER NOT NULL DEFAULT 0');
@@ -341,9 +345,9 @@ export class Store {
    */
   /** @param {{agent?: string}} [opts] agent: an optional name, so several agents of one role can tell themselves apart */
   startRun(project, role, { agent = '' } = {}) {
-    role = roleOf(role);
+    // A run is a session unless it says otherwise; a role is just a label.
+    role = roleOf(role ?? '') || 'session';
     agent = checkName(agent, 'name');
-    if (!role) throw new BoardError(400, 'role is required');
     return this.tx(project, () => {
       // Where this agent's digest picks up: its own last run, so every named
       // agent of a role gets the owner's changes; an unnamed run, or a named
@@ -842,4 +846,4 @@ function publicRun(r) {
   };
 }
 
-Object.assign(Store.prototype, threadMethods, memoryMethods);
+Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods);

@@ -31,6 +31,8 @@ test('demo agents check in over MCP with an agent key: answer, acknowledge, keep
   try {
     await b.agents.seed(async (text, role) => s.humanMessage('demo', 'ask', { text, role }), {
       ownerNote: async (text, category) => s.remember('demo', { text, category }),
+      ownerDeclare: async (t) => s.declareType('demo', t),
+      ownerItem: async (it) => s.putNode('demo', it),
     });
     assert.equal(s.plan('demo').length, 8);
     // The morning leaves a work tree and notes behind, the way real sessions would.
@@ -45,6 +47,14 @@ test('demo agents check in over MCP with an agent key: answer, acknowledge, keep
     assert.equal(s.category('demo', 'test-data').status, 'proposed');
     const ctx = s.workContext('demo', s.nodeRow('demo', 'lantern/rc-4.2/LAN-212'));
     assert.ok(ctx.board.length === 2 && ctx.lasting.length === 1 && ctx.working.length === 1);
+    // An example of declared types and links: the ticket waits on the owner's answer to QA.
+    assert.deepEqual(s.types('demo', 'item').map((t) => t.name), ['release', 'ticket', 'investigation']);
+    assert.equal(s.node('demo', 'lantern/rc-4.2').kind, 'release');
+    assert.equal(s.node('demo', 'lantern/rc-4.2/LAN-212').status, 'doing');
+    assert.equal(s.node('demo', 'lantern/search-recall').kind, 'investigation');
+    assert.deepEqual(ctx.blockedBy.map((l) => l.label), ['depends on']);
+    assert.ok(s.linksOf('demo', `work:${s.nodeRow('demo', 'lantern/rc-4.2/LAN-212').id}`).length === 1);
+    assert.equal(s.types('demo', 'link').find((t) => t.name === 'decided-in').uses, 1);
     assert.equal(s.messages('demo')[0].status, 'answered');
     assert.equal(s.plan('demo')[0].status, 'doing');
     const last = s.plan('demo').at(-1);

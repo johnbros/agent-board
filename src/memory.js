@@ -15,7 +15,8 @@
 // "Start work on X" returns X's notable context: the notes on X and above it,
 // the owner's board-wide notes, earlier sessions' summaries, and related hits.
 
-import { BoardError, checkName, runLabel } from './store.js';
+import { BoardError, runLabel } from './store.js';
+import { UNTYPED } from './declared.js';
 
 export const MEMORY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS work_nodes (
@@ -79,7 +80,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
 `;
 
 export const LIFESPANS = ['lasting', 'working'];
-export const NODE_STATUSES = ['open', 'done', 'archived'];
 export const NOTE_MAX = 4000;
 export const MAX_DEPTH = 6;
 export const MAX_CATEGORIES = 40;
@@ -337,7 +337,7 @@ export const memoryMethods = {
    * Create a spot in the work tree, and any tiers above it that don't exist yet.
    * Returns the node row. Call inside a transaction.
    */
-  ensureNode(project, path, { title, kind, recordOnly, by }) {
+  ensureNode(project, path, { title, recordOnly, by }) {
     const segs = checkWorkPath(path).split('/');
     let parent = null;
     let row = null;
@@ -351,10 +351,10 @@ export const memoryMethods = {
         const fullPath = parent ? `${parent.path}/${segs[i]}` : segs[i];
         const r = this.db
           .prepare(
-            `INSERT INTO work_nodes (project, path, pkey, parent_id, name, title, kind, record_only, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO work_nodes (project, path, pkey, parent_id, name, title, record_only, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(project, fullPath, fullPath.toLowerCase(), parent?.id ?? null, segs[i], (last && title) || segs[i], last ? kind || '' : '', last && recordOnly ? 1 : 0, by, at, at);
+          .run(project, fullPath, fullPath.toLowerCase(), parent?.id ?? null, segs[i], (last && title) || segs[i], last && recordOnly ? 1 : 0, by, at, at);
         row = this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(Number(r.lastInsertRowid));
         this.indexSearch(project, 'work', row.id, `${row.path} ${row.title}`, row.summary);
       }
@@ -365,30 +365,29 @@ export const memoryMethods = {
 
   /**
    * Create or update a spot in the work tree. Agents write as their open run; with no run, it's the owner.
-   * @param {{runId?: string, path: string, title?: string, kind?: string, status?: string, summary?: string, recordOnly?: boolean}} p
+   * kind is a declared item type ("" for none); status and fields are checked against it.
+   * @param {{runId?: string, path: string, title?: string, kind?: string, status?: string, fields?: object, summary?: string, recordOnly?: boolean}} p
    */
-  putNode(project, { runId, path, title, kind, status, summary, recordOnly }) {
+  putNode(project, { runId, path, title, kind, status, fields, summary, recordOnly }) {
     path = checkWorkPath(path);
     title = clean(title, 200).replace(/\s+/g, ' ');
-    kind = kind === undefined ? undefined : checkName(kind, 'kind').toLowerCase();
-    if (status !== undefined && !NODE_STATUSES.includes(status)) throw new BoardError(400, `status is one of ${NODE_STATUSES.join(', ')}`);
     summary = summary === undefined ? undefined : clean(summary, 2000);
     return this.tx(project, () => {
       const run = runId ? this.openRun(project, runId) : null;
       const by = run ? runLabel(run) : this.owner;
       const before = this.nodeRow(project, path);
-      const node = this.ensureNode(project, path, { title, kind, recordOnly, by });
+      const typed = this.checkItem(project, before, { kind, status, fields });
+      const node = this.ensureNode(project, path, { title, recordOnly, by });
       const changes = [];
       const set = (col, v) => {
         if (v === undefined || node[col] === v) return;
         this.db.prepare(`UPDATE work_nodes SET ${col} = ? WHERE id = ?`).run(v, node.id);
         changes.push(col);
       };
-      if (before) {
-        if (title) set('title', title);
-        set('kind', kind);
-      }
-      set('status', status);
+      if (before && title) set('title', title);
+      set('kind', typed.kind);
+      set('status', typed.status);
+      set('fields', typed.fields);
       set('summary', summary);
       if (recordOnly !== undefined) set('record_only', recordOnly ? 1 : 0);
       if (changes.length) {
@@ -413,6 +412,12 @@ export const memoryMethods = {
     });
   },
 
+  /** Turns rows into what callers see, reading the item types once. */
+  nodeView(project) {
+    const specs = new Map(this.types(project, 'item').filter((t) => t.status === 'accepted').map((t) => [t.name, t.spec]));
+    return (w) => publicNode(w, w.status === 'archived' || (specs.get(w.kind) || UNTYPED).closed.includes(w.status));
+  },
+
   /** The whole tree, flat, in path order, with counts. */
   workTree(project) {
     const notes = new Map(
@@ -427,10 +432,11 @@ export const memoryMethods = {
         .all(project)
         .map((r) => [r.node_id, r]),
     );
+    const view = this.nodeView(project);
     return this.db
       .prepare('SELECT * FROM work_nodes WHERE project = ? ORDER BY pkey')
       .all(project)
-      .map((w) => ({ ...publicNode(w), notes: notes.get(w.id) || 0, sessions: sessions.get(w.id)?.n || 0, lastSession: sessions.get(w.id)?.last || null }));
+      .map((w) => ({ ...view(w), notes: notes.get(w.id) || 0, sessions: sessions.get(w.id)?.n || 0, lastSession: sessions.get(w.id)?.last || null }));
   },
 
   /** One spot in the tree: its chain, children, notes and sessions. */
@@ -438,12 +444,21 @@ export const memoryMethods = {
     const w = this.nodeRow(project, path);
     if (!w) throw new BoardError(404, `Nothing at ${checkWorkPath(path)} in the work tree yet`);
     const chain = this.chain(w);
-    const children = this.db.prepare('SELECT * FROM work_nodes WHERE parent_id = ? ORDER BY pkey').all(w.id).map(publicNode);
+    const view = this.nodeView(project);
+    const children = this.db.prepare('SELECT * FROM work_nodes WHERE parent_id = ? ORDER BY pkey').all(w.id).map(view);
     const notes = this.db
       .prepare(`SELECT * FROM notes WHERE project = ? AND node_id = ? AND status = 'active' ORDER BY lifespan, updated_at DESC`)
       .all(project, w.id)
       .map((n) => this.publicNote(n));
-    return { ...publicNode(w), chain: chain.slice(0, -1).map(publicNode), children, notes, sessions: this.nodeSessions(w.id, 20) };
+    return {
+      ...view(w),
+      spec: this.itemSpec(project, w.kind),
+      chain: chain.slice(0, -1).map(view),
+      children,
+      notes,
+      links: this.linksOf(project, `work:${w.id}`),
+      sessions: this.nodeSessions(w.id, 20),
+    };
   },
 
   /** A node and every tier above it, top first. */
@@ -648,17 +663,21 @@ export const memoryMethods = {
   startWork(project, { runId, path, title, kind }) {
     path = checkWorkPath(path);
     title = clean(title, 200).replace(/\s+/g, ' ');
-    kind = kind === undefined ? undefined : checkName(kind, 'kind').toLowerCase();
     const node = this.tx(project, () => {
       const run = this.openRun(project, runId);
       const by = runLabel(run);
       const existed = this.nodeRow(project, path);
-      const w = this.ensureNode(project, path, { title, kind, by });
+      // An existing item keeps its type unless one is given.
+      const typed = this.checkItem(project, existed, { kind: kind === undefined || kind === '' ? undefined : kind });
+      let w = this.ensureNode(project, path, { title, by });
       if (existed && title && existed.title === existed.name) {
         this.db.prepare('UPDATE work_nodes SET title = ? WHERE id = ?').run(title, w.id);
         this.indexSearch(project, 'work', w.id, `${w.path} ${title}`, w.summary);
       }
-      if (w.status !== 'open') this.db.prepare(`UPDATE work_nodes SET status = 'open', updated_at = ? WHERE id = ?`).run(this.stamp(), w.id);
+      for (const col of ['kind', 'status', 'fields']) if (typed[col] !== undefined) this.db.prepare(`UPDATE work_nodes SET ${col} = ? WHERE id = ?`).run(typed[col], w.id);
+      w = this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(w.id);
+      const reopen = existed && this.isClosed(project, w);
+      if (reopen) this.db.prepare('UPDATE work_nodes SET status = ?, updated_at = ? WHERE id = ?').run(this.itemSpec(project, w.kind).statuses[0], this.stamp(), w.id);
       const earlier = this.db.prepare('SELECT COUNT(*) AS n FROM node_runs WHERE node_id = ?').get(w.id).n;
       this.db.prepare('INSERT OR IGNORE INTO node_runs (run_id, node_id, at) VALUES (?, ?, ?)').run(run.id, w.id, this.stamp());
       this.addEvent(project, {
@@ -666,7 +685,7 @@ export const memoryMethods = {
         actorKind: 'agent',
         runId: run.id,
         kind: 'work.started',
-        text: `${by} started work on ${w.path}${existed ? (earlier ? ` (session ${earlier + 1})` : '') : ' (new)'}${w.status !== 'open' ? ', reopened' : ''}`,
+        text: `${by} started work on ${w.path}${existed ? (earlier ? ` (session ${earlier + 1})` : '') : ' (new)'}${reopen ? ', reopened' : ''}`,
         data: { path: w.path },
       });
       return this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(w.id);
@@ -699,13 +718,17 @@ export const memoryMethods = {
       .filter((h) => !seen.has(`${h.kind}:${h.kind === 'note' ? h.id : h.kind === 'work' ? this.nodeRow(project, h.path)?.id : ''}`))
       .filter((h) => !(h.kind === 'work' && chain.some((c) => c.path === h.path)))
       .slice(0, 6);
+    const view = this.nodeView(project);
+    const links = this.linksOf(project, `work:${w.id}`);
     return {
-      node: publicNode(w),
-      chain: chain.slice(0, -1).map(publicNode),
+      node: { ...view(w), spec: this.itemSpec(project, w.kind) },
+      chain: chain.slice(0, -1).map(view),
+      blockedBy: links.filter((l) => l.blocking),
+      links,
       lasting: lasting.map((n) => this.publicNote(n)),
       working: working.map((n) => this.publicNote(n)),
       board: board.map((n) => this.publicNote(n)),
-      children: children.map(publicNode),
+      children: children.map(view),
       sessions,
       related,
       categories: this.categories(project).filter((c) => c.status === 'accepted').map((c) => ({ name: c.name, lifespan: c.lifespan, description: c.description })),
@@ -717,18 +740,22 @@ export const memoryMethods = {
     return {
       tree: this.workTree(project),
       categories: this.categories(project),
+      itemTypes: this.types(project, 'item'),
+      linkTypes: this.types(project, 'link'),
       notes: this.notes(project, { limit: 300 }),
     };
   },
 };
 
-function publicNode(w) {
+function publicNode(w, closed) {
   return {
     path: w.path,
     name: w.name,
     title: w.title,
     kind: w.kind,
     status: w.status,
+    closed,
+    fields: JSON.parse(w.fields || '{}'),
     summary: w.summary,
     recordOnly: !!w.record_only,
     depth: w.path.split('/').length - 1,

@@ -62,6 +62,18 @@ CREATE TABLE IF NOT EXISTS docs (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (project, path)
 );
+CREATE TABLE IF NOT EXISTS doc_versions (
+  project TEXT NOT NULL,
+  path TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  written_at TEXT NOT NULL,
+  PRIMARY KEY (project, path, version)
+);
 CREATE INDEX IF NOT EXISTS threads_project ON threads(project, updated_at);
 CREATE INDEX IF NOT EXISTS posts_thread ON posts(thread_id, id);
 CREATE INDEX IF NOT EXISTS posts_project ON posts(project, id);
@@ -284,6 +296,12 @@ export const threadMethods = {
         throw new BoardError(403, `library/${path} is ${this.owner}'s doc; agents can't replace it. Write your own next to it and link it in a thread.`);
       }
       const version = old ? old.version + 1 : 1;
+      // Nothing is overwritten silently: the version being replaced is kept.
+      if (old) {
+        this.db
+          .prepare('INSERT OR IGNORE INTO doc_versions (project, path, version, title, body, role, agent, kind, written_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(project, path, old.version, old.title, old.body, old.role, old.agent, old.kind, old.updated_at);
+      }
       this.db
         .prepare(
           `INSERT INTO docs (project, path, title, body, role, agent, kind, version, created_at, updated_at)
@@ -392,7 +410,19 @@ export const threadMethods = {
       .prepare('SELECT * FROM threads WHERE project = ? AND doc_path = ? ORDER BY updated_at DESC')
       .all(project, path)
       .map((t) => publicThread(t, this.threadStats(t.id)));
-    return { ...publicDoc({ ...d, size: d.body.length }, this.owner), body: d.body, threads };
+    const versions = this.db
+      .prepare('SELECT version, title, role, agent, kind, written_at, LENGTH(body) AS size FROM doc_versions WHERE project = ? AND path = ? ORDER BY version DESC')
+      .all(project, path)
+      .map((v) => ({ version: v.version, title: v.title, by: v.kind === 'human' ? this.owner : runLabel({ role: v.role, agent: v.agent }), size: v.size, at: v.written_at }));
+    return { ...publicDoc({ ...d, size: d.body.length }, this.owner), body: d.body, threads, versions };
+  },
+
+  /** An earlier version of a doc, as it was written. */
+  docVersion(project, path, version) {
+    path = checkDocPath(path);
+    const v = this.db.prepare('SELECT * FROM doc_versions WHERE project = ? AND path = ? AND version = ?').get(project, path, Number(version));
+    if (!v) throw new BoardError(404, `No version ${version} of ${path}`);
+    return { path, version: v.version, title: v.title, body: v.body, by: v.kind === 'human' ? this.owner : runLabel({ role: v.role, agent: v.agent }), at: v.written_at };
   },
 
   /**

@@ -13,6 +13,7 @@ let route = parseHash();
 let state = null; // GET /state
 let detail = null; // the open thread or doc, when the route has one
 let detailError = '';
+let detailLinks = null; // links on the open thread or doc
 let source = null;
 let dragId = null;
 const drafts = {}; // data-draft key -> what you typed
@@ -157,10 +158,13 @@ async function refresh() {
       state = await api('GET', p('/state'));
       detail = null;
       detailError = '';
+      detailLinks = null;
       try {
         if (route.view === 'board' && route.rest[0] === 't') detail = (await api('GET', p(`/threads/${enc(route.rest[1])}`))).thread;
         if (route.view === 'docs' && route.rest.length) detail = (await api('GET', p(`/docs/${route.rest.map(enc).join('/')}`))).doc;
         if (route.view === 'memory' && route.rest[0] === 'w' && route.rest.length > 1) detail = (await api('GET', p(`/work/${route.rest.slice(1).map(enc).join('/')}`))).node;
+        const linkRef = route.view === 'board' && route.rest[0] === 't' ? `thread:${route.rest[1]}` : route.view === 'docs' && route.rest.length ? `doc:${route.rest.join('/')}` : '';
+        if (linkRef && detail) detailLinks = (await api('GET', p(`/links?ref=${enc(linkRef)}`))).links;
         if (route.view === 'memory' && route.rest[0] === 'c' && route.rest[1]) detail = await api('GET', p(`/notes?category=${enc(route.rest[1])}&limit=500`));
         if (route.view === 'memory' && route.rest[0] === 's') detail = await api('GET', p(`/search?q=${enc(route.rest[1] || '')}&limit=40`));
       } catch (err) {
@@ -221,8 +225,8 @@ function renderRail() {
   $('#count-plan').textContent = state.plan.length || '';
   $('#count-board').textContent = open || '';
   $('#count-docs').textContent = state.docs.length || '';
-  const proposed = state.memory.categories.filter((c) => c.status === 'proposed').length;
-  $('#count-memory').innerHTML = proposed ? `<span class="pending" title="${plural(proposed, 'category')} to decide">${proposed}</span>` : state.memory.notes.length || '';
+  const proposed = [...state.memory.categories, ...state.memory.itemTypes, ...state.memory.linkTypes].filter((c) => c.status === 'proposed').length;
+  $('#count-memory').innerHTML = proposed ? `<span class="pending" title="${plural(proposed, 'proposal')} to decide">${proposed}</span>` : state.memory.notes.length || '';
   $('#count-runs').innerHTML = working ? `<span class="pulse"></span>${working}` : '';
 
   const activeChannel = route.view === 'board' && route.rest[0] === 'c' ? route.rest[1] : route.view === 'board' && detail?.channel;
@@ -506,6 +510,7 @@ function threadView() {
             <button class="quiet" data-clear="${t.id}">Set aside</button></div>`
         : ''
     }
+    ${detailLinks?.length ? `<div class="thread-links"><ul class="links">${detailLinks.map(linkRow).join('')}</ul></div>` : ''}
     <ol class="posts">${posts}</ol>
     <form id="reply" class="card composer stacked" data-thread="${t.id}">
       <textarea data-draft="reply-${t.id}" rows="3" placeholder="${waiting ? `Answer ${esc(label(t.needs.role))}…` : 'Reply…'} Markdown works." aria-label="Reply"></textarea>
@@ -588,6 +593,15 @@ function docsView() {
           : ''
       }
       <div class="md doc-body">${md(text, { shiftHeadings: 1 })}</div>
+      ${detailLinks?.length ? `<h2 class="section">Links</h2><ul class="links">${detailLinks.map(linkRow).join('')}</ul>` : ''}
+      ${
+        d.versions?.length
+          ? `<details class="versions"><summary>${plural(d.versions.length, 'earlier version')}</summary><ul>${d.versions
+              .map((v) => `<li><button class="quiet" data-doc-version="${v.version}" data-path="${esc(d.path)}">v${v.version}</button> ${esc(v.by)} · ${when(v.at)}
+                <div class="md version-body" id="ver-${v.version}"></div></li>`)
+              .join('')}</ul></details>`
+          : ''
+      }
     </article>`;
   } else body = '';
   return `<div class="docs-layout">
@@ -611,8 +625,8 @@ function workTreeNav(tree, active) {
       .map((n) => {
         const inner = kids.has(n.path) ? `<ul>${walk(n.path)}</ul>` : '';
         const meta = [n.notes && plural(n.notes, 'note'), n.sessions && plural(n.sessions, 'session')].filter(Boolean).join(' · ');
-        return `<li class="node ${n.path === active ? 'active' : ''} ${n.status !== 'open' ? 'closed' : ''} ${n.recordOnly ? 'record' : ''}">
-          <a href="${workHref(n.path)}" title="${esc(n.title)}"><span class="node-name">${esc(n.name)}</span>${n.title !== n.name ? `<span class="node-title">${esc(n.title)}</span>` : ''}
+        return `<li class="node ${n.path === active ? 'active' : ''} ${n.closed ? 'closed' : ''} ${n.recordOnly ? 'record' : ''}">
+          <a href="${workHref(n.path)}" title="${esc(n.title)}${n.kind ? ` (${esc(n.kind)}, ${esc(n.status)})` : ''}"><span class="node-name">${esc(n.name)}</span>${n.title !== n.name ? `<span class="node-title">${esc(n.title)}</span>` : ''}
           ${meta ? `<span class="file-meta">${esc(meta)}</span>` : ''}</a>${inner}</li>`;
       })
       .join('');
@@ -658,6 +672,7 @@ function memoryView() {
   else if (detailError) body = `<p class="empty">Couldn't load it: ${esc(detailError)}</p>`;
   else if (route.rest[0] === 'w' && detail) body = nodePane(detail);
   else if (route.rest[0] === 's' && detail) body = searchPane(detail);
+  else if (route.rest[0] === 't') body = typesPane();
   else if (route.rest[0] === 'c') body = categoryPane(categories.find((c) => c.name === route.rest[1]), detail ? detail.notes : notes.filter((n) => n.category === route.rest[1]));
   else body = memoryHome(categories, notes);
   return `<div class="docs-layout">
@@ -669,6 +684,7 @@ function memoryView() {
 function memoryHome(categories, notes) {
   const boardWide = notes.filter((n) => !n.on);
   const proposed = categories.filter((c) => c.status === 'proposed');
+  const typeProposals = [...state.memory.itemTypes, ...state.memory.linkTypes].filter((t) => t.status === 'proposed');
   const recent = notes.filter((n) => n.on).slice(0, 8);
   return `<div class="doc-empty mem-home">
     <h1>Memory</h1>
@@ -678,6 +694,7 @@ function memoryHome(categories, notes) {
           <div class="sub">${esc(c.proposedBy)}${c.reason ? `: “${esc(c.reason)}”` : ''}</div></div>
           <div class="row"><button class="primary" data-cat-accept="${esc(c.name)}">Accept</button><button class="quiet" data-cat-decline="${esc(c.name)}">Decline</button></div></li>`)
       .join('')}</ul>` : ''}
+    ${typeProposals.length ? `<h2 class="section">Types agents proposed</h2><ul class="proposals">${typeProposals.map(typeProposal).join('')}</ul>` : ''}
     <h2 class="section">Every session knows</h2>
     <ul class="notes">${boardWide.map((n) => noteCard(n, { where: false })).join('') || '<li class="empty">Nothing board-wide yet. Add how you like things done, or the tools you use.</li>'}</ul>
     ${noteForm('')}
@@ -687,7 +704,129 @@ function memoryHome(categories, notes) {
       .filter((c) => c.status === 'accepted')
       .map((c) => `<li><a href="${href('memory', 'c', c.name)}"><b>${esc(c.name)}</b><span class="count">${c.notes || ''}</span></a><span class="sub">${esc(c.description)}</span></li>`)
       .join('')}</ul>
+    <h2 class="section">Types</h2>
+    <p class="sub">${typeSummary()} <a href="${href('memory', 't')}">See and declare types</a></p>
   </div>`;
+}
+
+function typeSummary() {
+  const items = state.memory.itemTypes.filter((t) => t.status === 'accepted');
+  const links = state.memory.linkTypes.filter((t) => t.status === 'accepted');
+  return `${items.length ? `Items can be ${items.map((t) => esc(t.name)).join(', ')}.` : 'No item types yet: items are open or done.'} Links: ${links.map((t) => esc(t.name.replace(/-/g, ' '))).join(', ') || 'none'}.`;
+}
+
+function typeLine(t) {
+  if (t.family === 'item') {
+    const fields = t.spec.fields.length ? ` Fields: ${t.spec.fields.map((f) => `${esc(f.name)} (${esc(f.type)})`).join(', ')}.` : '';
+    return `<span class="statuses">${t.spec.statuses.map((x) => `<span class="chip ${t.spec.closed.includes(x) ? '' : 'open'}">${esc(x)}</span>`).join('<span class="sep">›</span>')}</span>
+      <span class="sub">${esc(t.description)}${fields}</span>`;
+  }
+  return `<span><b>${esc(t.name.replace(/-/g, ' '))}</b> / ${esc(t.spec.inverse)}</span>
+    <span class="sub">${esc(t.description)}${t.spec.blocking ? ' Holds the other end up until it is done.' : ''}</span>`;
+}
+
+function typeProposal(t) {
+  return `<li><div><b>${esc(t.name)}</b> <span class="sub">(${t.family === 'item' ? 'item type' : 'link type'})</span> ${typeLine(t)}
+      <div class="sub">${esc(t.proposedBy)}${t.reason ? `: “${esc(t.reason)}”` : ''}</div></div>
+    <div class="row"><button class="primary" data-type-accept="${esc(t.family)}/${esc(t.name)}">Accept</button><button class="quiet" data-type-decline="${esc(t.family)}/${esc(t.name)}">Decline</button></div></li>`;
+}
+
+function typesPane() {
+  const { itemTypes, linkTypes } = state.memory;
+  const row = (t) => {
+    if (t.status === 'proposed') return typeProposal(t);
+    const off = t.status === 'declined';
+    const btn = t.starter
+      ? `<button class="quiet" data-type-${off ? 'accept' : 'decline'}="${esc(t.family)}/${esc(t.name)}">${off ? 'Switch on' : 'Switch off'}</button>`
+      : !off && !t.uses ? `<button class="quiet" data-type-decline="${esc(t.family)}/${esc(t.name)}">Retire</button>` : '';
+    return `<li class="${off ? 'closed' : ''}"><div>${t.family === 'item' ? `<b>${esc(t.name)}</b> ` : ''}${typeLine(t)}
+      <div class="sub">${t.uses ? plural(t.uses, t.family === 'item' ? 'item' : 'link') : 'unused'}${off ? (t.starter ? ' · switched off' : ' · declined') : ''}</div></div><div class="row">${btn}</div></li>`;
+  };
+  return `<div class="doc-empty types-pane">
+    <h1>Types</h1>
+    <p class="sub">The board assumes no workflow. Declare what your work items are and how things link, and the board holds every item and link to it. Agents propose more; you decide.</p>
+    <h2 class="section">Item types</h2>
+    <ul class="proposals">${itemTypes.map(row).join('') || '<li class="empty">None yet. Items without a type are open or done.</li>'}</ul>
+    <form class="type-form" data-family="item">
+      <div class="row"><input data-draft="ty-item-name" placeholder="Name, like ticket" aria-label="Item type name">
+        <input data-draft="ty-item-desc" placeholder="What it is for" aria-label="Description"></div>
+      <div class="row"><input data-draft="ty-item-statuses" placeholder="Statuses in order: todo, doing, done" aria-label="Statuses">
+        <input data-draft="ty-item-closed" placeholder="Closed ones (default: the last)" aria-label="Closed statuses"></div>
+      <textarea rows="2" data-draft="ty-item-fields" placeholder="Fields, one a line: severity: choice low|high · pr: url · due: date" aria-label="Fields"></textarea>
+      <div class="row end"><button class="primary" type="submit">Declare item type</button></div>
+    </form>
+    <h2 class="section">Link types</h2>
+    <ul class="proposals">${linkTypes.map(row).join('')}</ul>
+    <form class="type-form" data-family="link">
+      <div class="row"><input data-draft="ty-link-name" placeholder="Name, like duplicates" aria-label="Link type name">
+        <input data-draft="ty-link-inverse" placeholder="From the other end: duplicated by" aria-label="Read from the other end"></div>
+      <div class="row"><input data-draft="ty-link-desc" placeholder="What it means" aria-label="Description">
+        <select data-draft="ty-link-blocking" aria-label="Does one end hold the other up?"><option value="">Neither end holds the other up</option>
+          <option value="to">This end holds the other up</option><option value="from">The other end holds this one up</option></select></div>
+      <div class="row end"><button class="primary" type="submit">Declare link type</button></div>
+    </form>
+  </div>`;
+}
+
+const REF_KIND = { work: 'Item', note: 'Note', thread: 'Thread', doc: 'Doc' };
+
+function refHref(o) {
+  if (o.kind === 'work' && o.path) return workHref(o.path);
+  if (o.kind === 'thread' && o.id) return threadHref(o.id);
+  if (o.kind === 'doc' && o.path) return docHref(o.path);
+  if (o.kind === 'note') return o.on ? workHref(o.on) : href('memory');
+  return href('memory');
+}
+
+function linkRow(l) {
+  const o = l.other;
+  const st = o.kind === 'work' ? o.status : o.kind === 'thread' && o.ask ? (o.open ? 'waiting on you' : 'answered') : '';
+  return `<li class="link ${l.blocking ? 'blocking' : ''} ${o.open === false ? 'closed' : ''}">
+    <span class="link-label">${esc(l.label)}</span>
+    <a href="${refHref(o)}"><span class="hit-kind">${esc(o.kind === 'thread' && o.ask ? 'Ask' : REF_KIND[o.kind] || o.kind)}</span> ${esc(o.title)}</a>
+    ${st ? `<span class="sub">${esc(st)}</span>` : ''}${l.note ? `<span class="sub">· ${esc(l.note)}</span>` : ''}
+    <button class="quiet icon" data-unlink="${l.id}" title="Remove this link" aria-label="Remove the link">×</button></li>`;
+}
+
+function linkForm(from) {
+  const key = `link-${from}`;
+  const opts = state.memory.linkTypes
+    .filter((t) => t.status === 'accepted')
+    .flatMap((t) => {
+      const name = t.name.replace(/-/g, ' ');
+      return name === t.spec.inverse ? [[`${t.name}|out`, name]] : [[`${t.name}|out`, name], [`${t.name}|in`, t.spec.inverse]];
+    });
+  if (!opts.length) return '';
+  return `<form class="link-form" data-from="${esc(from)}"><div class="row">
+    <select data-draft="${esc(key)}-type" aria-label="How it relates">${opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select>
+    <input data-draft="${esc(key)}-to" placeholder="lantern/LAN-1, thread:5, doc:design/a.md or note:12" aria-label="What it links to">
+    <button class="quiet" type="submit">Link</button></div></form>`;
+}
+
+function linksBlock(links, from) {
+  const held = links.filter((l) => l.blocking);
+  const rest = links.filter((l) => !l.blocking);
+  return `${held.length ? `<h2 class="section">Held up by</h2><ul class="links">${held.map(linkRow).join('')}</ul>` : ''}
+    <h2 class="section">Links</h2>
+    <ul class="links">${rest.map(linkRow).join('') || '<li class="empty">No links yet.</li>'}</ul>
+    ${linkForm(from)}`;
+}
+
+function fieldsForm(n) {
+  const fields = n.spec?.fields || [];
+  if (!fields.length) return '';
+  const key = (f) => `field-${n.path}-${f.name}`;
+  return `<form class="node-fields" data-path="${esc(n.path)}"><dl>${fields
+    .map((f) => {
+      const v = n.fields[f.name] ?? '';
+      const input =
+        f.type === 'choice'
+          ? `<select data-draft="${esc(key(f))}" aria-label="${esc(f.name)}"><option value=""></option>${f.choices.map((c) => `<option ${c === v ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`
+          : `<input data-draft="${esc(key(f))}" aria-label="${esc(f.name)}" type="${{ number: 'number', date: 'date', url: 'url' }[f.type] || 'text'}" value="${esc(v)}">`;
+      const open = f.type === 'url' && /^https?:\/\//i.test(String(v)) ? ` <a href="${esc(v)}" target="_blank" rel="noopener noreferrer">open</a>` : '';
+      return `<dt>${esc(f.name)}</dt><dd>${input}${open}</dd>`;
+    })
+    .join('')}</dl><div class="row end"><button class="quiet" type="submit">Save fields</button></div></form>`;
 }
 
 function nodePane(n) {
@@ -697,15 +836,23 @@ function nodePane(n) {
   return `<article class="doc node-pane">
     <div class="crumbs">${crumbs.map((c, i) => `${i < crumbs.length - 1 ? `<a href="${workHref(c.path)}">${esc(c.name)}</a><span class="sep">/</span>` : `<span>${esc(c.name)}</span>`}`).join('')}</div>
     <header class="doc-head"><h1>${esc(n.title)}</h1>
-      <div class="meta">${n.kind ? `<span class="chip">${esc(n.kind)}</span>` : ''}<span class="chip ${n.status === 'open' ? 'open' : ''}">${esc(n.status)}</span>
+      <div class="meta">
+        <select class="chip-select" data-node-kind data-path="${esc(n.path)}" aria-label="Type"><option value="">no type</option>${state.memory.itemTypes
+          .filter((t) => t.status === 'accepted' || t.name === n.kind)
+          .map((t) => `<option value="${esc(t.name)}" ${t.name === n.kind ? 'selected' : ''}>${esc(t.name)}</option>`)
+          .join('')}</select>
+        <select class="chip-select ${n.closed ? '' : 'open'}" data-node-status data-path="${esc(n.path)}" aria-label="Status">${[...(n.spec?.statuses || ['open', 'done']), 'archived']
+          .map((x) => `<option ${x === n.status ? 'selected' : ''}>${esc(x)}</option>`)
+          .join('')}</select>
         ${n.recordOnly ? '<span class="chip" title="Someone else is working on this; kept so the tree is complete">record only</span>' : ''}
-        <span>added by ${esc(n.createdBy)} ${esc(ago(n.createdAt))}</span>
-        <button class="quiet" data-node-status="${esc(n.status === 'open' ? 'done' : 'open')}" data-path="${esc(n.path)}">${n.status === 'open' ? 'Mark done' : 'Reopen'}</button></div>
+        <span>added by ${esc(n.createdBy)} ${esc(ago(n.createdAt))}</span></div>
     </header>
+    ${fieldsForm(n)}
     ${n.summary ? `<div class="md node-summary">${md(n.summary)}</div>` : ''}
+    ${linksBlock(n.links, n.path)}
     ${n.children.length ? `<h2 class="section">Under it</h2><ul class="children">${n.children
-      .map((c) => `<li class="${c.status !== 'open' ? 'closed' : ''}"><a href="${workHref(c.path)}">${esc(c.name)}</a>${c.title !== c.name ? ` <span>${esc(c.title)}</span>` : ''}
-        <span class="sub">${esc(c.status)}${c.recordOnly ? ', record only' : ''}</span></li>`)
+      .map((c) => `<li class="${c.closed ? 'closed' : ''}"><a href="${workHref(c.path)}">${esc(c.name)}</a>${c.title !== c.name ? ` <span>${esc(c.title)}</span>` : ''}
+        <span class="sub">${c.kind ? `${esc(c.kind)}, ` : ''}${esc(c.status)}${c.recordOnly ? ', record only' : ''}</span></li>`)
       .join('')}</ul>` : ''}
     <h2 class="section">Lasting notes</h2>
     <ul class="notes">${lasting.map((x) => noteCard(x, { where: false })).join('') || '<li class="empty">None here. Notes from the tiers above still reach sessions on it.</li>'}</ul>
@@ -808,6 +955,11 @@ document.addEventListener('change', (ev) => {
     render();
   }
   if (ev.target.id === 'project') location.hash = `#/${enc(ev.target.value)}/${route.view}`;
+  const t = ev.target.dataset || {};
+  if (t.nodeKind !== undefined || t.nodeStatus !== undefined) {
+    const body = t.nodeKind !== undefined ? { kind: ev.target.value } : { status: ev.target.value };
+    act(() => api('PUT', p(`/work/${t.path.split('/').map(enc).join('/')}`), body));
+  }
 });
 
 const clearDraft = (...keys) => keys.forEach((k) => delete drafts[k]);
@@ -849,6 +1001,33 @@ document.addEventListener('submit', async (ev) => {
     if (!text) return;
     const category = drafts[`${key}-cat`] || form.querySelector('select').value;
     if (await act(() => api('POST', p('/notes'), { text, category, on: on || undefined }))) clearDraft(key), render();
+  } else if (form.classList.contains('link-form')) {
+    const key = `link-${form.dataset.from}`;
+    const to = (drafts[`${key}-to`] || '').trim();
+    if (!to) return;
+    const [type, dir] = (drafts[`${key}-type`] || form.querySelector('select').value).split('|');
+    const from = form.dataset.from;
+    const body = dir === 'in' ? { from: to, type, to: from } : { from, type, to };
+    if (await act(() => api('POST', p('/links'), body))) clearDraft(`${key}-to`), render();
+  } else if (form.classList.contains('node-fields')) {
+    const path = form.dataset.path;
+    const fields = {};
+    for (const el of form.querySelectorAll('[data-draft]')) {
+      if (drafts[el.dataset.draft] === undefined) continue;
+      fields[el.getAttribute('aria-label')] = el.value === '' ? null : el.value;
+    }
+    if (!Object.keys(fields).length) return;
+    if (await act(() => api('PUT', p(`/work/${path.split('/').map(enc).join('/')}`), { fields }))) {
+      clearDraft(...[...form.querySelectorAll('[data-draft]')].map((el) => el.dataset.draft));
+      render();
+    }
+  } else if (form.classList.contains('type-form')) {
+    const f = form.dataset.family;
+    const d = (k) => (drafts[`ty-${f}-${k}`] || '').trim();
+    const body = { family: f, name: d('name'), description: d('desc') };
+    if (f === 'item') Object.assign(body, { statuses: d('statuses'), closed: d('closed') || undefined, fields: d('fields') ? d('fields').split('\n').filter((x) => x.trim()) : [] });
+    else Object.assign(body, { inverse: d('inverse'), blocking: drafts['ty-link-blocking'] || '' });
+    if (await act(() => api('POST', p('/types'), body))) clearDraft(...['name', 'desc', 'statuses', 'closed', 'fields', 'inverse', 'blocking'].map((k) => `ty-${f}-${k}`)), render();
   } else if (form.id === 'reply' || form.classList.contains('need-reply')) {
     const id = form.dataset.thread;
     const key = form.id === 'reply' ? `reply-${id}` : `need-${id}`;
@@ -880,7 +1059,25 @@ document.addEventListener('click', async (ev) => {
   if (b.dataset.noteArchive) return act(() => api('POST', p(`/notes/${b.dataset.noteArchive}`), { status: 'archived' }));
   if (b.dataset.catAccept) return act(() => api('POST', p(`/categories/${enc(b.dataset.catAccept)}/accept`)));
   if (b.dataset.catDecline) return act(() => api('POST', p(`/categories/${enc(b.dataset.catDecline)}/decline`)));
-  if (b.dataset.nodeStatus) return act(() => api('PUT', p(`/work/${b.dataset.path.split('/').map(enc).join('/')}`), { status: b.dataset.nodeStatus }));
+  if (b.dataset.typeAccept || b.dataset.typeDecline) {
+    const [family, name] = (b.dataset.typeAccept || b.dataset.typeDecline).split('/');
+    return act(() => api('POST', p(`/types/${enc(family)}/${enc(name)}/${b.dataset.typeAccept ? 'accept' : 'decline'}`)));
+  }
+  if (b.dataset.unlink) {
+    return act(() => api('POST', p(`/links/${b.dataset.unlink}/remove`), {}));
+  }
+  if (b.dataset.docVersion) {
+    const box = document.getElementById(`ver-${b.dataset.docVersion}`);
+    if (!box) return;
+    if (box.innerHTML) return void (box.innerHTML = '');
+    try {
+      const v = (await api('GET', p(`/docs/${b.dataset.path.split('/').map(enc).join('/')}?version=${enc(b.dataset.docVersion)}`))).doc;
+      box.innerHTML = md(v.body, { shiftHeadings: 1 });
+    } catch (err) {
+      toast(err.message);
+    }
+    return;
+  }
   if (b.dataset.compose !== undefined) {
     if (ui.compose) ui.compose = null;
     else {

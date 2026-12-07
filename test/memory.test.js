@@ -25,6 +25,7 @@ test('work paths: tiers by /, case-insensitive, nothing that escapes', () => {
 
 test('start work creates the tiers, records the session, and brings back what was noted', () => {
   const s = new Store(':memory:', { owner: 'John' });
+  s.declareType(P, { family: 'item', name: 'ticket', description: 'A tracker ticket.', statuses: ['todo', 'doing', 'done'] });
   const r1 = s.startRun(P, 'session').run.id;
   const first = s.startWork(P, { runId: r1, path: 'lantern/rc-4.2/LAN-212', title: 'Copy keeps sharing', kind: 'ticket' });
   assert.equal(first.node.path, 'lantern/rc-4.2/LAN-212');
@@ -212,7 +213,7 @@ test('MCP: start work in one call, remember where you are, recall, and read the 
     assert.match((await a.call('board_remember', { text: 'John runs tests with `npm t -- --watch`.', category: 'tools' })).text, /board-wide/);
     assert.match((await a.call('board_remember', { text: 'Sharing lives in share.ts.', category: 'how-it-works', on: 'lantern' })).text, /on lantern\./);
     assert.match((await a.call('board_work_item', { path: 'lantern/rc-4.2/LAN-219', title: "Dana's sync ticket", record_only: true })).text, /record only/);
-    assert.match((await a.call('board_propose_category', { name: 'runbook', description: 'Recovery steps.', reason: 'ops steps' })).text, /waiting on the owner/);
+    assert.match((await a.call('board_propose', { what: 'category', name: 'runbook', description: 'Recovery steps.', reason: 'ops steps' })).text, /waiting on the owner/);
     const second = await a.call('board_start_work', { on: 'lantern/rc-4.2/LAN-219' });
     assert.ok(!second.isError && !/You started run/.test(second.text), 'a second spot in the same run reuses it');
     await a.call('board_finish_run', { summary: 'Found the repro' });

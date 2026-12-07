@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { digestText, planLines } from './digest.js';
-import { workTreeText, nodeText, categoryText, categoriesText, searchText } from './memory-text.js';
+import { workTreeText, nodeText, categoryText, categoriesText, searchText, typesText } from './memory-text.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const DOCS_DIR = join(here, '..', 'mcp');
@@ -53,8 +53,8 @@ export const TOOLS = [
       properties: {
         on: { type: 'string', description: 'Where in the work tree, like "lantern/rc-4.2/LAN-212". Names of letters, numbers, . _ and - joined by /.' },
         title: { type: 'string', description: 'Optional: a title for it, like the ticket title, if it is new.' },
-        kind: { type: 'string', description: 'Optional: what it is, like "ticket", "release" or "spike".' },
-        role: { type: 'string', description: 'Optional: your role, if this starts your run. Leave out for "session".' },
+        kind: { type: 'string', description: 'Optional: one of the item types this board declared (see types.md). Leave out if none fits.' },
+        role: { type: 'string', description: 'Optional: a role label, if this starts your run. Leave out for "session".' },
         name: { type: 'string', description: 'Optional: your own name within the role, if this starts your run.' },
       },
       required: ['on'],
@@ -102,15 +102,16 @@ export const TOOLS = [
     name: 'board_work_item',
     title: 'Add or update a spot in the work tree',
     description:
-      "Add or update a spot without working on it: record the other tickets in a release, including other people's " +
-      '(record_only: true), mark one done, or give it a title and a one-paragraph summary of where it stands.',
+      "Add or update a spot without working on it: record other work in a release, including other people's " +
+      '(record_only: true), move its status, set its fields, or give it a one-paragraph summary of where it stands.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Like "lantern/rc-4.2/LAN-219".' },
         title: { type: 'string' },
-        kind: { type: 'string', description: 'Like "ticket" or "release".' },
-        status: { type: 'string', enum: ['open', 'done', 'archived'] },
+        kind: { type: 'string', description: 'An item type this board declared (see types.md); "" for none.' },
+        status: { type: 'string', description: "One of its type's statuses (see types.md); open or done if it has no type. Any item can be archived." },
+        fields: { type: 'object', description: 'Values for its type\'s fields, like {"severity": "high"}. null clears one.' },
         summary: { type: 'string', description: 'Where it stands, in a paragraph. Replaces the last one.' },
         record_only: { type: 'boolean', description: "True for someone else's work, kept so the tree is complete." },
       },
@@ -119,20 +120,55 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
-    name: 'board_propose_category',
-    title: 'Propose a note category',
+    name: 'board_link',
+    title: 'Link two things',
     description:
-      'Propose a new note category when the same kind of note keeps coming up and none of the accepted ones fit. The owner ' +
-      'accepts or declines it; until then, file in the closest accepted one. Read categories.md first.',
+      'Say how two things relate, like "lantern/LAN-237 depends-on lantern/LAN-219" or "note:12 decided-in thread:5". Links read ' +
+      'both ways, and start work shows what holds an item up. Ends: work paths, note:N, thread:N, doc:path. See types.md.',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Lowercase letters, numbers and -, like "runbook".' },
-        description: { type: 'string', description: 'One line on what goes in it.' },
-        lifespan: { type: 'string', enum: ['lasting', 'working'] },
-        reason: { type: 'string', description: 'Why: what keeps coming up that has no good home.' },
+        from: { type: 'string', description: 'Optional: defaults to what you started work on.' },
+        type: { type: 'string', description: 'A declared link type, like "blocks", "depends-on" or "relates-to".' },
+        to: { type: 'string', description: 'The other end, like "lantern/LAN-219", "thread:5" or "doc:design/gate.md".' },
+        note: { type: 'string', description: 'Optional: a line on why.' },
       },
-      required: ['name', 'description', 'reason'],
+      required: ['type', 'to'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_unlink',
+    title: 'Remove a link',
+    description: "Remove a link that no longer holds, by the id shown as [link N]. The owner's links stay; say so to them instead.",
+    inputSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] },
+    annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_propose',
+    title: 'Propose a category or type',
+    description:
+      'Propose a note category, an item type or a link type when the same need keeps coming up and nothing declared fits. ' +
+      'The owner accepts or declines; until then use the closest one. Read categories.md and types.md first.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        what: { type: 'string', enum: ['category', 'item-type', 'link-type'] },
+        name: { type: 'string', description: 'Lowercase letters, numbers and -, like "runbook" or "spike".' },
+        description: { type: 'string', description: 'One line on what it is for.' },
+        reason: { type: 'string', description: 'Why: what keeps coming up that has no good home.' },
+        lifespan: { type: 'string', enum: ['lasting', 'working'], description: 'Category: how long its notes matter.' },
+        statuses: { type: 'array', items: { type: 'string' }, description: 'Item type: the statuses it moves through, in order.' },
+        closed: { type: 'array', items: { type: 'string' }, description: 'Item type: which statuses count as closed. Default: the last.' },
+        fields: {
+          type: 'array',
+          items: { type: 'object', properties: { name: { type: 'string' }, type: { type: 'string', enum: ['text', 'number', 'date', 'choice', 'url'] }, choices: { type: 'array', items: { type: 'string' } } } },
+          description: 'Item type: optional fields.',
+        },
+        inverse: { type: 'string', description: 'Link type: how it reads from the other end, like "blocked by".' },
+        blocking: { type: 'string', enum: ['', 'to', 'from'], description: 'Link type: "to" if this end holds the other up, "from" if the other end holds this one up.' },
+      },
+      required: ['what', 'name', 'description', 'reason'],
     },
     annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
   },
@@ -140,19 +176,18 @@ export const TOOLS = [
     name: 'board_start_run',
     title: 'Start a run',
     description:
-      "Start your run as a role and get your digest: the owner's questions and notes for you, their plan changes " +
-      "since your role last ran, and the plan. Call this first; it records the owner's read receipt. Any role name " +
-      'works; a new one appears the first time it is used. See README.md.',
+      "Start your run and get your digest: the owner's questions and notes for you, their plan changes since your " +
+      "last run, and the plan. It records the owner's read receipt. The role is an optional label; without one you " +
+      'are a "session". board_start_work starts one for you.',
     inputSchema: {
       type: 'object',
       properties: {
-        role: { type: 'string', description: 'The role you are acting as: planning, dev work, qa, search, retro, ...' },
+        role: { type: 'string', description: 'Optional label, like "planning" or "qa", if this board uses them. Default "session".' },
         name: {
           type: 'string',
           description: 'Optional: your own name within the role, like "tests" or "subagent-2", so several agents of one role show apart in the feed.',
         },
       },
-      required: ['role'],
     },
     annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
   },
@@ -329,6 +364,7 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       ['work.md', `The work tree: ${s.memory.tree.length} spot${s.memory.tree.length === 1 ? '' : 's'}.`],
       ...s.memory.tree.map((n) => [`work/${n.path}.md`, `${short(n.title, 60)} (${n.status}${n.recordOnly ? ', record only' : ''}, ${n.notes} note${n.notes === 1 ? '' : 's'})`]),
       ['categories.md', 'Note categories: what goes in each, and ones waiting on the owner.'],
+      ['types.md', 'Item types and link types this board declared, and ones waiting on the owner.'],
       ...s.memory.categories.filter((c) => c.status === 'accepted').map((c) => [`memory/${c.name}.md`, `Notes in ${c.name} (${c.notes}).`]),
       ...s.channels.map((c) => [`channels/${c.name}.md`, `#${c.name}: ${c.threads} thread${c.threads === 1 ? '' : 's'}, ${c.open} open.`]),
       ...s.threads.map((t) => [`threads/${t.id}.md`, `#${t.channel} "${short(t.title, 60)}" (${t.status}, ${t.posts} post${t.posts === 1 ? '' : 's'}${t.needs?.status === 'waiting' ? ', waiting on the owner' : ''})`]),
@@ -376,6 +412,10 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       return md(nodeText(node));
     }
     if (path === 'categories.md') return md(categoriesText((await api('GET', '/categories')).categories));
+    if (path === 'types.md') {
+      const t = await api('GET', '/types');
+      return md(typesText(t.item, t.link));
+    }
     if ((x = path.match(/^memory\/([a-z0-9-]+)\.md$/))) {
       const { categories } = await api('GET', '/categories');
       const c = categories.find((c) => c.name === x[1]);
@@ -462,23 +502,50 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       if (limit !== undefined) qs.set('limit', String(limit));
       return searchText(await api('GET', `/search?${qs}`));
     },
-    async board_work_item({ path, title, kind, status, summary, record_only }) {
+    async board_work_item({ path, title, kind, status, fields, summary, record_only }) {
       wantString('path', path);
-      const out = await api('PUT', `/work/${path.replace(/^work\//, '').split('/').map(encodeURIComponent).join('/')}`, {
-        run: needRun(), title, kind, status, summary, ...(record_only === undefined ? {} : { record_only: record_only === true }),
+      if (fields !== undefined && fields !== null && (typeof fields !== 'object' || Array.isArray(fields))) throw new ToolError('fields must be an object, like {"severity": "high"}');
+      const out = await api('PUT', `/work/${path.trim().replace(/^work\//, '').replace(/\.md$/, '').split('/').map(encodeURIComponent).join('/')}`, {
+        run: needRun(), title, kind, status, fields, summary, ...(record_only === undefined ? {} : { record_only: record_only === true }),
       });
       const n = out.node;
-      return `${n.path}${n.title !== n.name ? `: ${n.title}` : ''} (${n.status}${n.recordOnly ? ', record only' : ''}). Read it at work/${n.path}.md.`;
+      return `${n.path}${n.title !== n.name ? `: ${n.title}` : ''} (${[n.kind, n.status, n.recordOnly && 'record only'].filter(Boolean).join(', ')}). Read it at work/${n.path}.md.`;
     },
-    async board_propose_category({ name, description, lifespan, reason }) {
+    async board_link({ from, type, to, note }) {
+      wantString('type', type);
+      wantString('to', to);
+      if (from !== undefined && from !== null && typeof from !== 'string') throw new ToolError('from must be a string');
+      const run = needRun();
+      const start = from ?? current.work;
+      if (!start) throw new ToolError('Say what to link from, or call board_start_work first so it defaults to that.');
+      const out = await api('POST', '/links', { run, from: start, type, to, note });
+      const l = out.link;
+      return `Linked [link ${l.id}]: ${l.from.ref} ${l.type.replace(/-/g, ' ')} ${l.to.ref}. Both ends show it.`;
+    },
+    async board_unlink({ id }) {
+      if (!Number.isInteger(id) || id < 1) throw new ToolError('id is the number shown as [link N]');
+      const out = await api('POST', `/links/${id}/remove`, { run: needRun() });
+      return `Removed link ${out.link.id} (${out.link.from.ref} ${out.link.type.replace(/-/g, ' ')} ${out.link.to.ref}).`;
+    },
+    async board_propose(p) {
+      const { what, name, description, reason } = p;
+      wantString('what', what);
       wantString('name', name);
       wantString('description', description);
       wantString('reason', reason);
-      const out = await api('POST', '/categories', { run: needRun(), name, description, lifespan, reason });
-      return `Proposed "${out.category.name}". It's waiting on the owner; until they accept it, file notes in the closest accepted category.`;
+      const run = needRun();
+      if (what === 'category') {
+        const out = await api('POST', '/categories', { run, name, description, lifespan: p.lifespan, reason });
+        return `Proposed the category "${out.category.name}". It's waiting on the owner; until they accept it, file notes in the closest accepted category.`;
+      }
+      if (what !== 'item-type' && what !== 'link-type') throw new ToolError('what is "category", "item-type" or "link-type"');
+      const family = what === 'item-type' ? 'item' : 'link';
+      const spec = family === 'item' ? { statuses: p.statuses, closed: p.closed, fields: p.fields } : { inverse: p.inverse, blocking: p.blocking };
+      const out = await api('POST', '/types', { run, family, name, description, reason, ...spec });
+      return `Proposed the ${family} type "${out.type.name}". It's waiting on the owner; until they accept it, use what is declared (types.md).`;
     },
     async board_start_run({ role, name }) {
-      wantString('role', role);
+      if (role !== undefined && role !== null && typeof role !== 'string') throw new ToolError('role must be a string');
       if (name !== undefined && typeof name !== 'string') throw new ToolError('name must be a string');
       if (current && !current.finished)
         throw new ToolError(`Run ${current.id}${current.role ? ` (${current.role})` : ''} is still open. Finish it with board_finish_run first.`);
