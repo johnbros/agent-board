@@ -24,8 +24,12 @@ server.listen(port, '127.0.0.1', () => {
   if (interval > 0) {
     console.log(`A simulated agent run (Planning, Dev, QA, Dev, ...) happens every ${interval}s.`);
     setInterval(() => {
-      const run = simulator.next();
-      console.log(`${new Date().toLocaleTimeString()}  ${run.role}: ${run.summary}`);
+      try {
+        const run = simulator.next();
+        console.log(`${new Date().toLocaleTimeString()}  ${run.role}: ${run.summary}`);
+      } catch (err) {
+        console.error('Simulated run failed:', err);
+      }
     }, interval * 1000);
   }
   console.log('You can also start a run yourself with the buttons on the page.\n');

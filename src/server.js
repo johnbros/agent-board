@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 import { Store, BoardError } from './store.js';
+import { ROTATION } from './simulate.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(here, '..', 'public');
@@ -59,7 +60,10 @@ export function createBoardServer({ store, token, simulator }) {
       let x;
 
       if (route === 'GET /state') {
-        return send(res, 200, { ...store.state(project), simulated: simulator?.project === project });
+        const state = store.state(project);
+        if (simulator?.project !== project) return send(res, 200, { ...state, simulated: false });
+        // Only offer roles that actually run in try mode.
+        return send(res, 200, { ...state, simulated: true, roles: [...new Set(ROTATION)] });
       }
       if (route === 'POST /simulate') {
         if (simulator?.project !== project) return send(res, 404, { error: 'No simulated agents here' });

@@ -273,7 +273,7 @@ export class Store {
       const since = this.db
         .prepare(
           `SELECT * FROM events WHERE project = ? AND actor_kind = 'human' AND id > ? AND id <= ?
-             AND kind NOT LIKE 'ask.%' AND kind NOT LIKE 'tell.%'
+             AND kind NOT IN ('ask.created', 'tell.created')
            ORDER BY id`,
         )
         .all(project, prevSeen, seen);
@@ -281,10 +281,18 @@ export class Store {
       for (const e of since) mark.run(e.id, id, at);
       // Open asks and tells for this role are in every digest until handled.
       const open = this.openMessagesFor(project, role);
-      for (const m of open) if (m.event_id) mark.run(m.event_id, id, at);
+      const seenBefore = this.db.prepare(
+        `SELECT 1 FROM reads JOIN runs ON runs.id = reads.run_id WHERE reads.event_id = ? AND runs.role = ? LIMIT 1`,
+      );
+      let fresh = 0;
+      for (const m of open) {
+        if (!m.event_id) continue;
+        if (!seenBefore.get(m.event_id, role)) fresh++;
+        mark.run(m.event_id, id, at);
+      }
       const asks = open.filter((m) => m.kind === 'ask').map(publicMessageBrief);
       const tells = open.filter((m) => m.kind === 'tell').map(publicMessageBrief);
-      const n = since.length + open.length;
+      const n = since.length + fresh;
       this.addEvent(project, {
         actor: role,
         actorKind: 'agent',
@@ -490,9 +498,22 @@ export class Store {
 
   /** Recent asks and tells with their receipts, newest first. */
   messages(project, { limit = 50 } = {}) {
+    // Open ones always show; closed ones fill up to the limit.
     const rows = this.db
-      .prepare('SELECT * FROM messages WHERE project = ? ORDER BY id DESC LIMIT ?')
-      .all(project, limit);
+      .prepare(
+        `SELECT * FROM messages WHERE project = ? AND (status = 'open' OR id IN (
+           SELECT id FROM messages WHERE project = ? ORDER BY id DESC LIMIT ?))
+         ORDER BY id DESC`,
+      )
+      .all(project, project, limit);
+    return rows.map((m) => this.publicMessage(m));
+  }
+
+  messageById(project, id) {
+    return this.publicMessage(this.message(project, id));
+  }
+
+  publicMessage(m) {
     const reads = this.db.prepare(
       `SELECT reads.at, runs.role, runs.id AS run_id FROM reads JOIN runs ON runs.id = reads.run_id
        WHERE reads.event_id = ? ORDER BY reads.at`,
@@ -502,7 +523,7 @@ export class Store {
        WHERE acks.message_id = ? ORDER BY acks.at`,
     );
     const runRole = this.db.prepare('SELECT role FROM runs WHERE id = ?');
-    return rows.map((m) => ({
+    return {
       ...publicMessageBrief(m),
       status: m.status,
       createdAt: m.created_at,
@@ -511,7 +532,7 @@ export class Store {
       answeredBy: m.answered_by ? runRole.get(m.answered_by)?.role ?? m.answered_by : null,
       readBy: m.event_id ? reads.all(m.event_id).map((r) => ({ role: r.role, at: r.at, runId: r.run_id })) : [],
       acks: acks.all(m.id).map((a) => ({ role: a.role, at: a.at, note: a.note, runId: a.run_id })),
-    }));
+    };
   }
 
   /** An agent answers an open ask. */
@@ -524,6 +545,7 @@ export class Store {
       if (m.status !== 'open') throw new BoardError(409, `Ask ${id} is already ${m.status}`);
       const run = runId ? this.openRun(project, runId) : null;
       const actor = run ? run.role : clean(role, 40).toLowerCase() || 'agent';
+      if (m.role && actor !== m.role) throw new BoardError(403, `Ask ${id} is for ${m.role}, not ${actor}`);
       const at = this.stamp();
       this.db
         .prepare(`UPDATE messages SET status = 'answered', answer = ?, answered_by = ?, answered_at = ? WHERE id = ?`)
@@ -536,7 +558,7 @@ export class Store {
         text: `${label(actor)} answered "${short(m.text)}": ${short(text, 160)}`,
         data: { messageId: m.id },
       });
-      return this.messages(project).find((x) => x.id === m.id);
+      return this.messageById(project, m.id);
     });
   }
 
@@ -548,6 +570,7 @@ export class Store {
       if (m.status !== 'open') throw new BoardError(409, `Tell ${id} is already ${m.status}`);
       if (!runId) throw new BoardError(400, 'ack needs a run');
       const run = this.openRun(project, runId);
+      if (m.role && run.role !== m.role) throw new BoardError(403, `Tell ${id} is for ${m.role}, not ${run.role}`);
       const at = this.stamp();
       note = clean(note, 1000);
       this.db
@@ -563,7 +586,7 @@ export class Store {
           `${label(run.role)} ${handled ? 'handled' : 'acknowledged'} "${short(m.text)}"` + (note ? `: ${short(note, 160)}` : ''),
         data: { messageId: m.id },
       });
-      return this.messages(project).find((x) => x.id === m.id);
+      return this.messageById(project, m.id);
     });
   }
 
@@ -590,14 +613,14 @@ export class Store {
         data: { messageId: id },
       });
       this.db.prepare('UPDATE messages SET event_id = ? WHERE id = ?').run(eventId, id);
-      return this.messages(project).find((x) => x.id === id);
+      return this.messageById(project, id);
     });
   }
 
   humanCloseMessage(project, id) {
     return this.tx(project, () => {
       const m = this.message(project, id);
-      if (m.status === 'closed') return this.messages(project).find((x) => x.id === m.id);
+      if (m.status === 'closed') return this.messageById(project, m.id);
       this.db.prepare(`UPDATE messages SET status = 'closed', closed_at = ? WHERE id = ?`).run(this.stamp(), m.id);
       this.addEvent(project, {
         actor: this.owner,
@@ -606,7 +629,7 @@ export class Store {
         text: `${this.owner} closed "${short(m.text)}"`,
         data: { messageId: m.id },
       });
-      return this.messages(project).find((x) => x.id === m.id);
+      return this.messageById(project, m.id);
     });
   }
 
@@ -726,7 +749,7 @@ export function digestText({ owner, role, run, since, changes, plan, asks = [], 
   if (tells.length) {
     lines.push(`## Notes from ${owner}`);
     lines.push(
-      `These stay in every digest until handled. Acknowledge with: board ack <id> --note "what you did". Add --handled once it no longer needs repeating.`,
+      `These stay in every digest until handled. Acknowledge with: board ack <id> --note "what you did". Add --handled once it no longer needs repeating; that takes it out of every role's digest.`,
     );
     for (const t of tells) lines.push(`- [${t.id}] (${t.role ? `for ${t.role}` : 'for every role'}) ${t.text}`);
     lines.push('');

@@ -48,6 +48,7 @@ export class Simulator {
     this.project = project;
     this.turn = 0;
     this.ideas = 0;
+    this.shuffles = 0;
   }
 
   next() {
@@ -94,7 +95,7 @@ export class Simulator {
     // Re-rank a little: swap one pair of unpinned neighbours, a different pair each time.
     const free = plan.map((it, i) => (it.pinned || it.status === 'doing' ? -1 : i)).filter((i) => i >= 0);
     if (free.length >= 2) {
-      const k = this.turn % (free.length - 1);
+      const k = this.shuffles++ % (free.length - 1);
       const [i, j] = [free[k], free[k + 1]];
       [items[i], items[j]] = [items[j], items[i]];
       out.push(`moved "${clip(items[i].title)}" up one`);

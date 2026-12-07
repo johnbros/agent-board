@@ -109,3 +109,45 @@ test('simulated runs answer, acknowledge, keep pins and move work along', () => 
   for (let i = 0; i < 20; i++) sim.next();
   assert.ok(s.plan('demo').length <= 13);
 });
+
+test('only the target role can answer or handle a message', () => {
+  const s = new Store(':memory:', { now: clock() });
+  const ask = s.humanMessage('x', 'ask', { text: 'Q', role: 'qa' });
+  const tell = s.humanMessage('x', 'tell', { text: 'T', role: 'qa' });
+  const dev = s.startRun('x', 'dev');
+  assert.throws(() => s.answer('x', ask.id, { runId: dev.run.id, text: 'a' }), /is for qa/);
+  assert.throws(() => s.ack('x', tell.id, { runId: dev.run.id, handled: true }), /is for qa/);
+});
+
+test('old messages still come back by id, and open ones stay listed', () => {
+  const s = new Store(':memory:', { now: clock() });
+  const first = s.humanMessage('x', 'tell', { text: 'first' });
+  for (let i = 0; i < 55; i++) s.humanCloseMessage('x', s.humanMessage('x', 'tell', { text: `t${i}` }).id);
+  const r = s.startRun('x', 'dev');
+  assert.equal(s.ack('x', first.id, { runId: r.run.id, note: 'ok' }).id, first.id);
+  assert.ok(s.messages('x').some((m) => m.id === first.id));
+});
+
+test('a standing note is counted once, and closing is read like any change', () => {
+  const s = new Store(':memory:', { owner: 'John', now: clock() });
+  const t = s.humanMessage('x', 'tell', { text: 'T' });
+  s.startRun('x', 'dev');
+  s.humanCloseMessage('x', t.id);
+  const r = s.startRun('x', 'dev');
+  const started = s.state('x').events.find((e) => e.kind === 'run.started' && e.runId === r.run.id);
+  assert.match(started.text, /read 1 update /);
+  const closed = s.state('x').events.find((e) => e.kind === 'tell.closed');
+  assert.equal(closed.readBy.length, 1);
+});
+
+test('pressing Run Planning repeatedly keeps re-ranking different pairs', () => {
+  const s = new Store(':memory:', { now: clock() });
+  seed(s, 'demo');
+  const sim = new Simulator(s, 'demo');
+  const orders = new Set();
+  for (let i = 0; i < 4; i++) {
+    sim.run('planning');
+    orders.add(s.plan('demo').map((it) => it.key).join(','));
+  }
+  assert.equal(orders.size, 4);
+});
