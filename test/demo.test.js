@@ -29,8 +29,22 @@ test('demo agents check in over MCP with an agent key: answer, acknowledge, keep
   const b = await boot();
   const s = b.store;
   try {
-    await b.agents.seed(async (text, role) => s.humanMessage('demo', 'ask', { text, role }));
+    await b.agents.seed(async (text, role) => s.humanMessage('demo', 'ask', { text, role }), {
+      ownerNote: async (text, category) => s.remember('demo', { text, category }),
+    });
     assert.equal(s.plan('demo').length, 8);
+    // The morning leaves a work tree and notes behind, the way real sessions would.
+    const tree = s.workTree('demo').map((n) => n.path);
+    for (const p of ['lantern', 'lantern/rc-4.2', 'lantern/rc-4.2/LAN-212', 'lantern/rc-4.2/LAN-219', 'lantern/rc-4.2/LAN-230', 'lantern/search-recall']) assert.ok(tree.includes(p), p);
+    assert.equal(s.node('demo', 'lantern/rc-4.2/LAN-230').recordOnly, true);
+    const cats = (on) => s.notes('demo', { on }).map((n) => n.category).sort();
+    assert.deepEqual(cats(''), ['how-i-work', 'tools'], 'board-wide: the owner’s and the search tool');
+    assert.deepEqual(cats('lantern'), ['gotcha']);
+    assert.deepEqual(cats('lantern/rc-4.2/LAN-212'), ['context']);
+    assert.deepEqual(cats('lantern/rc-4.2/LAN-219'), ['decision']);
+    assert.equal(s.category('demo', 'test-data').status, 'proposed');
+    const ctx = s.workContext('demo', s.nodeRow('demo', 'lantern/rc-4.2/LAN-212'));
+    assert.ok(ctx.board.length === 2 && ctx.lasting.length === 1 && ctx.working.length === 1);
     assert.equal(s.messages('demo')[0].status, 'answered');
     assert.equal(s.plan('demo')[0].status, 'doing');
     const last = s.plan('demo').at(-1);

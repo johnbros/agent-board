@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Store, BoardError } from './store.js';
 import { Auth, AuthError, RateLimit, canProject, needOwner, normRole } from './auth.js';
 import { createMcpHttp } from './mcp-http.js';
+import { workContextText } from './memory-text.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(here, '..', 'public');
@@ -168,6 +169,62 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
       const b = await body();
       author(ctx, project, b, who);
       return ok({ doc: store.writeDoc(project, { runId: b.run || undefined, path: decodeURIComponent(x[1]), title: b.title, body: b.body }) });
+    }
+
+    // Work memory. Reads are open to any key on the project. Agents write as
+    // their open run; with no run, it's the owner. Only the owner edits notes,
+    // and accepts or declines the categories agents propose.
+    if (r === 'GET /memory') return ok(store.memory(project));
+    if (r === 'GET /work') return ok({ tree: store.workTree(project) });
+    if (r === 'POST /work/start') {
+      const b = await body();
+      if (b.run === undefined || b.run === null || b.run === '') throw new BoardError(400, 'run is required: start a run first (POST /runs), then say what it works on');
+      acting(ctx, project, b);
+      const context = store.startWork(project, { runId: String(b.run), path: b.path ?? b.on, title: b.title, kind: b.kind });
+      return ok({ context, text: workContextText(context, { owner: store.owner, via: b.via === 'cli' ? 'cli' : 'mcp' }) });
+    }
+    if ((x = rest.match(/^\/work\/(.+)$/)) && method === 'GET') return ok({ node: store.node(project, decodeURIComponent(x[1])) });
+    if ((x = rest.match(/^\/work\/(.+)$/)) && method === 'PUT') {
+      const b = await body();
+      author(ctx, project, b, who);
+      const recordOnly = b.record_only ?? b.recordOnly;
+      return ok({
+        node: store.putNode(project, {
+          runId: b.run || undefined, path: decodeURIComponent(x[1]), title: b.title, kind: b.kind, status: b.status, summary: b.summary,
+          recordOnly: recordOnly === undefined ? undefined : recordOnly === true,
+        }),
+      });
+    }
+    if (r === 'GET /notes') {
+      const q = (k) => query?.get(k) ?? undefined;
+      return ok({ notes: store.notes(project, { category: q('category'), on: q('on'), lifespan: q('lifespan'), status: q('status'), limit: q('limit') }) });
+    }
+    if (r === 'POST /notes') {
+      const b = await body();
+      author(ctx, project, b, who);
+      const note = store.remember(project, {
+        runId: b.run || undefined, text: b.text, category: b.category, on: b.on, lifespan: b.lifespan, title: b.title, replaces: b.replaces,
+      });
+      return reply(201, { note });
+    }
+    if ((x = rest.match(/^\/notes\/(\d+)$/)) && method === 'POST') {
+      needOwner(who);
+      const b = await body();
+      return ok({ note: store.editNote(project, Number(x[1]), { text: b.text, title: b.title, category: b.category, lifespan: b.lifespan, on: b.on, status: b.status }) });
+    }
+    if (r === 'GET /categories') return ok({ categories: store.categories(project) });
+    if (r === 'POST /categories') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return reply(201, { category: store.addCategory(project, { runId: b.run || undefined, name: b.name, description: b.description, lifespan: b.lifespan, reason: b.reason }) });
+    }
+    if ((x = rest.match(/^\/categories\/([^/]+)\/(accept|decline)$/)) && method === 'POST') {
+      needOwner(who);
+      return ok({ category: store.decideCategory(project, decodeURIComponent(x[1]), x[2] === 'accept') });
+    }
+    if (r === 'GET /search') {
+      const kinds = String(query?.get('kinds') || '').split(',').map((k) => k.trim()).filter(Boolean);
+      return ok(store.search(project, query?.get('q') || '', { kinds, limit: query?.get('limit') }));
     }
 
     // Human side: only the owner reorders, pins, asks and tells.

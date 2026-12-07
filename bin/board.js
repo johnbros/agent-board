@@ -4,6 +4,7 @@ import { readFile, writeFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boardApi } from '../src/client.js';
+import { searchText } from '../src/memory-text.js';
 
 const HELP = `board: talk to an agent-board server
 
@@ -28,6 +29,15 @@ Usage:
   board doc <path> [file|-]       Write a markdown doc to the library, like
                                   design/gate.md. Reads stdin if no file.
   board finish [--summary "text"] Finish the run and post its receipt.
+
+Work memory:
+  board work <path> [--title t]   Say what this run works on, like lantern/rc-4.2/LAN-212,
+                                  and print its notes, earlier sessions and related posts.
+                                  Starts a run as --role (default "session") if none is open.
+  board remember --category c "text"
+                                  File a note. Add --on <path> for where (default: board-wide),
+                                  --title, --lifespan lasting|working, --replaces <note id>.
+  board recall "words"            Search notes, docs, posts and the work tree.
 
 Options (or env vars):
   --url      BOARD_URL      default http://localhost:4747
@@ -186,6 +196,43 @@ async function main() {
     });
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
     console.log(`${opts.handled ? 'Handled' : 'Acknowledged'} note ${out.message.id}`);
+    return;
+  }
+
+  if (cmd === 'work') {
+    const path = args[1];
+    if (!path) throw new Error('usage: board work <path> [--title "title"] [--role r] [--name n]');
+    let run = await currentRun();
+    if (!run) {
+      const out = await api('POST', '/runs', { role: opts.role || 'session', ...(opts.name ? { name: opts.name } : {}) });
+      await writeFile(runFile(out.run.role, out.run.id), out.run.id);
+      run = out.run.id;
+      if (!opts.json) console.log(`Started run ${run} as ${out.run.role}.\nBOARD_RUN=${run}\n\n${out.digest}\n\n---\n`);
+    }
+    const out = await api('POST', '/work/start', { run, path, title: opts.title, kind: opts.kind, via: 'cli' });
+    if (opts.json) return console.log(JSON.stringify(out, null, 2));
+    console.log(out.text);
+    return;
+  }
+
+  if (cmd === 'remember') {
+    const text = args.slice(1).join(' ');
+    if (!text || !opts.category) throw new Error('usage: board remember --category <c> [--on <path>] "text"');
+    const replaces = opts.replaces === undefined ? undefined : Number(opts.replaces);
+    const out = await api('POST', '/notes', {
+      run: await currentRun({ required: true }), text, category: opts.category, on: opts.on, title: opts.title, lifespan: opts.lifespan, replaces,
+    });
+    if (opts.json) return console.log(JSON.stringify(out, null, 2));
+    console.log(`Noted [${out.note.id}] in ${out.note.category}, ${out.note.on ? `on ${out.note.on}` : 'board-wide'}`);
+    return;
+  }
+
+  if (cmd === 'recall') {
+    const q = args.slice(1).join(' ');
+    if (!q) throw new Error('usage: board recall "words"');
+    const out = await api('GET', `/search?q=${encodeURIComponent(q)}`);
+    if (opts.json) return console.log(JSON.stringify(out, null, 2));
+    console.log(searchText(out));
     return;
   }
 

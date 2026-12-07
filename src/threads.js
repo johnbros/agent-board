@@ -225,6 +225,7 @@ export const threadMethods = {
         data: { threadId: thread.id, postId, channel: thread.channel },
       });
       this.db.prepare('UPDATE posts SET event_id = ? WHERE id = ?').run(eventId, postId);
+      this.indexSearch(project, 'post', postId, thread.title, text);
       return this.thread(project, thread.id);
     });
   },
@@ -291,6 +292,7 @@ export const threadMethods = {
              agent = excluded.agent, kind = excluded.kind, version = excluded.version, updated_at = excluded.updated_at`,
         )
         .run(project, path, title, body, run?.role ?? '', run?.agent ?? '', run ? 'agent' : 'human', version, old?.created_at ?? at, at);
+      this.indexSearch(project, 'doc', path, title, body);
       const name = run ? runLabel(run) : this.owner;
       this.addEvent(project, {
         actor: run ? run.role : this.owner,

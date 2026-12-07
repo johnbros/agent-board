@@ -1,4 +1,4 @@
-// The owner's page: Plan, Board, Docs and Runs in the middle, and what's
+// The owner's page: Plan, Board, Memory, Docs and Runs in the middle, and what's
 // waiting on you on the right. Everything re-renders from the server's state;
 // what you're typing is kept across re-renders (see `drafts`).
 import { renderMarkdown, plainText } from '/md.js';
@@ -40,12 +40,13 @@ function parseHash() {
   // Old links were just "#project".
   if (!raw.startsWith('/')) return { project: decode(raw), view: 'plan', rest: [] };
   const parts = raw.slice(1).split('/');
-  const view = ['plan', 'board', 'docs', 'runs'].includes(parts[1]) ? parts[1] : 'plan';
+  const view = ['plan', 'board', 'memory', 'docs', 'runs'].includes(parts[1]) ? parts[1] : 'plan';
   return { project: decode(parts[0] || ''), view, rest: parts.slice(2).filter(Boolean).map(decode) };
 }
 const href = (view, ...rest) => `#/${enc(route.project)}/${view}${rest.length ? '/' + rest.map(enc).join('/') : ''}`;
 const docHref = (path) => href('docs', ...path.split('/'));
 const threadHref = (id) => href('board', 't', String(id));
+const workHref = (path) => href('memory', 'w', ...path.split('/'));
 const md = (src, opts = {}) => renderMarkdown(src, { docHref, ...opts });
 
 // ---------------------------------------------------------------- talking to the server
@@ -159,6 +160,8 @@ async function refresh() {
       try {
         if (route.view === 'board' && route.rest[0] === 't') detail = (await api('GET', p(`/threads/${enc(route.rest[1])}`))).thread;
         if (route.view === 'docs' && route.rest.length) detail = (await api('GET', p(`/docs/${route.rest.map(enc).join('/')}`))).doc;
+        if (route.view === 'memory' && route.rest[0] === 'w' && route.rest.length > 1) detail = (await api('GET', p(`/work/${route.rest.slice(1).map(enc).join('/')}`))).node;
+        if (route.view === 'memory' && route.rest[0] === 's') detail = await api('GET', p(`/search?q=${enc(route.rest[1] || '')}&limit=40`));
       } catch (err) {
         detailError = err.status === 404 ? 'not-found' : err.message;
       }
@@ -217,6 +220,8 @@ function renderRail() {
   $('#count-plan').textContent = state.plan.length || '';
   $('#count-board').textContent = open || '';
   $('#count-docs').textContent = state.docs.length || '';
+  const proposed = state.memory.categories.filter((c) => c.status === 'proposed').length;
+  $('#count-memory').innerHTML = proposed ? `<span class="pending" title="${plural(proposed, 'category')} to decide">${proposed}</span>` : state.memory.notes.length || '';
   $('#count-runs').innerHTML = working ? `<span class="pulse"></span>${working}` : '';
 
   const activeChannel = route.view === 'board' && route.rest[0] === 'c' ? route.rest[1] : route.view === 'board' && detail?.channel;
@@ -294,7 +299,7 @@ function renderNeeds() {
 
 function renderMain() {
   const main = $('#main');
-  const view = { plan: planView, board: boardView, docs: docsView, runs: runsView }[route.view] || planView;
+  const view = { plan: planView, board: boardView, memory: memoryView, docs: docsView, runs: runsView }[route.view] || planView;
   setHtml(main, view());
   main.dataset.view = route.view;
 }
@@ -590,6 +595,153 @@ function docsView() {
   </div>`;
 }
 
+// ---------------------------------------------------------------- Memory
+
+function workTreeNav(tree, active) {
+  if (!tree.length) return '<p class="empty">No work yet. It fills in as agents call <code>board_start_work</code>.</p>';
+  const kids = new Map();
+  for (const n of tree) {
+    const parent = n.path.includes('/') ? n.path.slice(0, n.path.lastIndexOf('/')) : '';
+    if (!kids.has(parent)) kids.set(parent, []);
+    kids.get(parent).push(n);
+  }
+  const walk = (parent) =>
+    (kids.get(parent) || [])
+      .map((n) => {
+        const inner = kids.has(n.path) ? `<ul>${walk(n.path)}</ul>` : '';
+        const meta = [n.notes && plural(n.notes, 'note'), n.sessions && plural(n.sessions, 'session')].filter(Boolean).join(' · ');
+        return `<li class="node ${n.path === active ? 'active' : ''} ${n.status !== 'open' ? 'closed' : ''} ${n.recordOnly ? 'record' : ''}">
+          <a href="${workHref(n.path)}" title="${esc(n.title)}"><span class="node-name">${esc(n.name)}</span>${n.title !== n.name ? `<span class="node-title">${esc(n.title)}</span>` : ''}
+          ${meta ? `<span class="file-meta">${esc(meta)}</span>` : ''}</a>${inner}</li>`;
+      })
+      .join('');
+  return `<ul class="tree-root work-tree">${walk('')}</ul>`;
+}
+
+function noteCard(n, { where = true } = {}) {
+  return `<li class="note-card ${n.lifespan}" data-note="${n.id}">
+    <div class="note-top"><span class="chip cat">${esc(n.category)}</span>
+      ${n.lifespan === 'working' ? '<span class="chip working" title="Where this stands now">working</span>' : ''}
+      ${where ? (n.on ? `<a class="note-on" href="${workHref(n.on)}">${esc(n.on)}</a>` : '<span class="note-on">board-wide</span>') : ''}
+      <span class="note-by">${esc(n.by)} · <span title="${esc(when(n.updatedAt))}">${esc(ago(n.updatedAt))}</span></span></div>
+    ${n.title ? `<div class="note-title">${esc(n.title)}</div>` : ''}
+    <div class="md note-text">${md(n.text)}</div>
+    <div class="note-acts">
+      ${n.lifespan === 'working' ? `<button class="quiet" data-note-keep="${n.id}" title="Make it a lasting note, so sessions on everything under it see it">Keep for good</button>` : ''}
+      <button class="quiet" data-note-archive="${n.id}" title="Take it out of sessions' context and search">Archive</button></div>
+  </li>`;
+}
+
+function noteForm(on) {
+  const cats = state.memory.categories.filter((c) => c.status === 'accepted');
+  const key = `note-${on || 'board'}`;
+  return `<form class="note-form" data-on="${esc(on || '')}">
+    <textarea rows="2" data-draft="${esc(key)}" placeholder="${on ? `Note something about ${esc(on.split('/').pop())}…` : 'Tell every session something: how you work, a tool, a rule of thumb…'}" aria-label="New note"></textarea>
+    <div class="row"><select data-draft="${esc(key)}-cat" aria-label="Category">${cats
+      .map((c) => `<option value="${esc(c.name)}" ${c.name === (on ? 'context' : 'how-i-work') ? 'selected' : ''}>${esc(c.name)}</option>`)
+      .join('')}</select><button class="primary" type="submit">Add note</button></div>
+  </form>`;
+}
+
+function searchBox(q = '') {
+  return `<form class="mem-search" id="mem-search" role="search">
+    <input type="search" data-draft="mem-q" value="${esc(q)}" placeholder="Search notes, docs, posts and work…" aria-label="Search the board">
+  </form>`;
+}
+
+function memoryView() {
+  const { tree, categories, notes } = state.memory;
+  const active = route.rest[0] === 'w' ? route.rest.slice(1).join('/') : '';
+  let body;
+  if (route.rest[0] === 'w' && detailError === 'not-found') body = `<p class="empty">Nothing at <code>${esc(active)}</code> in the work tree.</p>`;
+  else if (detailError) body = `<p class="empty">Couldn't load it: ${esc(detailError)}</p>`;
+  else if (route.rest[0] === 'w' && detail) body = nodePane(detail);
+  else if (route.rest[0] === 's' && detail) body = searchPane(detail);
+  else if (route.rest[0] === 'c') body = categoryPane(categories.find((c) => c.name === route.rest[1]), notes.filter((n) => n.category === route.rest[1]));
+  else body = memoryHome(categories, notes);
+  return `<div class="docs-layout">
+    <nav class="tree" aria-label="Work tree">${searchBox(route.rest[0] === 's' ? route.rest[1] : '')}${workTreeNav(tree, active)}</nav>
+    <div class="doc-pane">${body}</div>
+  </div>`;
+}
+
+function memoryHome(categories, notes) {
+  const boardWide = notes.filter((n) => !n.on);
+  const proposed = categories.filter((c) => c.status === 'proposed');
+  const recent = notes.filter((n) => n.on).slice(0, 8);
+  return `<div class="doc-empty mem-home">
+    <h1>Memory</h1>
+    <p class="sub">What agents and you noted as the work went, on a tree that grows as they name what they're working on. Every session starts by reading the notes for its spot and the tiers above it.</p>
+    ${proposed.length ? `<h2 class="section">Categories agents proposed</h2><ul class="proposals">${proposed
+      .map((c) => `<li><div><b>${esc(c.name)}</b> <span class="sub">(${esc(c.lifespan)})</span>: ${esc(c.description)}
+          <div class="sub">${esc(c.proposedBy)}${c.reason ? `: “${esc(c.reason)}”` : ''}</div></div>
+          <div class="row"><button class="primary" data-cat-accept="${esc(c.name)}">Accept</button><button class="quiet" data-cat-decline="${esc(c.name)}">Decline</button></div></li>`)
+      .join('')}</ul>` : ''}
+    <h2 class="section">Every session knows</h2>
+    <ul class="notes">${boardWide.map((n) => noteCard(n, { where: false })).join('') || '<li class="empty">Nothing board-wide yet. Add how you like things done, or the tools you use.</li>'}</ul>
+    ${noteForm('')}
+    ${recent.length ? `<h2 class="section">Noted lately</h2><ul class="notes">${recent.map((n) => noteCard(n)).join('')}</ul>` : ''}
+    <h2 class="section">Categories</h2>
+    <ul class="cats">${categories
+      .filter((c) => c.status === 'accepted')
+      .map((c) => `<li><a href="${href('memory', 'c', c.name)}"><b>${esc(c.name)}</b><span class="count">${c.notes || ''}</span></a><span class="sub">${esc(c.description)}</span></li>`)
+      .join('')}</ul>
+  </div>`;
+}
+
+function nodePane(n) {
+  const crumbs = [...n.chain, n];
+  const lasting = n.notes.filter((x) => x.lifespan === 'lasting');
+  const working = n.notes.filter((x) => x.lifespan === 'working');
+  return `<article class="doc node-pane">
+    <div class="crumbs">${crumbs.map((c, i) => `${i < crumbs.length - 1 ? `<a href="${workHref(c.path)}">${esc(c.name)}</a><span class="sep">/</span>` : `<span>${esc(c.name)}</span>`}`).join('')}</div>
+    <header class="doc-head"><h1>${esc(n.title)}</h1>
+      <div class="meta">${n.kind ? `<span class="chip">${esc(n.kind)}</span>` : ''}<span class="chip ${n.status === 'open' ? 'open' : ''}">${esc(n.status)}</span>
+        ${n.recordOnly ? '<span class="chip" title="Someone else is working on this; kept so the tree is complete">record only</span>' : ''}
+        <span>added by ${esc(n.createdBy)} ${esc(ago(n.createdAt))}</span>
+        <button class="quiet" data-node-status="${esc(n.status === 'open' ? 'done' : 'open')}" data-path="${esc(n.path)}">${n.status === 'open' ? 'Mark done' : 'Reopen'}</button></div>
+    </header>
+    ${n.summary ? `<div class="md node-summary">${md(n.summary)}</div>` : ''}
+    ${n.children.length ? `<h2 class="section">Under it</h2><ul class="children">${n.children
+      .map((c) => `<li class="${c.status !== 'open' ? 'closed' : ''}"><a href="${workHref(c.path)}">${esc(c.name)}</a>${c.title !== c.name ? ` <span>${esc(c.title)}</span>` : ''}
+        <span class="sub">${esc(c.status)}${c.recordOnly ? ', record only' : ''}</span></li>`)
+      .join('')}</ul>` : ''}
+    <h2 class="section">Lasting notes</h2>
+    <ul class="notes">${lasting.map((x) => noteCard(x, { where: false })).join('') || '<li class="empty">None here. Notes from the tiers above still reach sessions on it.</li>'}</ul>
+    <h2 class="section">Where it stands</h2>
+    <ul class="notes">${working.map((x) => noteCard(x, { where: false })).join('') || '<li class="empty">No working notes.</li>'}</ul>
+    ${noteForm(n.path)}
+    <h2 class="section">Sessions</h2>
+    <ol class="feed sessions">${n.sessions
+      .map((x) => `<li class="ev"><span class="ev-dot"></span><div><div class="ev-text"><b>${esc(x.by)}</b> ${x.summary ? esc(x.summary) : x.finishedAt ? '<span class="sub">no summary</span>' : '<span class="sub">working now</span>'}</div>
+        <div class="when">${when(x.startedAt)}</div></div></li>`)
+      .join('') || '<li class="empty">No sessions yet.</li>'}</ol>
+  </article>`;
+}
+
+function searchPane(out) {
+  const hit = (h) => {
+    if (h.kind === 'note') return noteCard(h);
+    const [link, label] =
+      h.kind === 'doc' ? [docHref(h.path), `Doc · ${h.path}`]
+      : h.kind === 'post' ? [threadHref(h.thread), `Post · #${h.channel} · ${h.by}`]
+      : [workHref(h.path), `Work · ${h.path}`];
+    const snippet = esc(h.snippet).replace(/\[([^\]]*)\]/g, '<mark>$1</mark>');
+    return `<li class="hit"><a href="${link}"><span class="hit-kind">${esc(label)}</span><span class="hit-title">${esc(h.title)}</span></a><div class="hit-snip">${snippet}</div></li>`;
+  };
+  return `<div class="doc-empty">
+    <h1>${out.results.length ? plural(out.results.length, 'result') : 'No results'} for “${esc(out.query)}”</h1>
+    ${out.loose ? '<p class="sub">Nothing matched every word, so these match any of them.</p>' : ''}
+    <ul class="notes hits">${out.results.map(hit).join('')}</ul>
+  </div>`;
+}
+
+function categoryPane(c, notes) {
+  if (!c) return '<p class="empty">No such category.</p>';
+  return `<div class="doc-empty"><h1>${esc(c.name)}</h1><p class="sub">${esc(c.description)} Notes here are ${esc(c.lifespan)} unless filed otherwise.</p>
+    <ul class="notes">${notes.map((n) => noteCard(n)).join('') || '<li class="empty">No notes yet.</li>'}</ul></div>`;
+}
+
 // ---------------------------------------------------------------- Runs
 
 function runsView() {
@@ -686,6 +838,16 @@ document.addEventListener('submit', async (ev) => {
       clearDraft('new-channel', 'new-title', 'new-text', 'new-to', 'new-doc');
       location.hash = threadHref(made.id);
     }
+  } else if (form.id === 'mem-search') {
+    const q = (drafts['mem-q'] || '').trim();
+    if (q) location.hash = href('memory', 's', q);
+  } else if (form.classList.contains('note-form')) {
+    const on = form.dataset.on;
+    const key = `note-${on || 'board'}`;
+    const text = (drafts[key] || '').trim();
+    if (!text) return;
+    const category = drafts[`${key}-cat`] || form.querySelector('select').value;
+    if (await act(() => api('POST', p('/notes'), { text, category, on: on || undefined }))) clearDraft(key), render();
   } else if (form.id === 'reply' || form.classList.contains('need-reply')) {
     const id = form.dataset.thread;
     const key = form.id === 'reply' ? `reply-${id}` : `need-${id}`;
@@ -713,6 +875,11 @@ document.addEventListener('click', async (ev) => {
   if (b.dataset.clear) return act(() => api('POST', p(`/threads/${b.dataset.clear}/clear-needs`)));
   if (b.dataset.resolve) return act(() => api('POST', p(`/threads/${b.dataset.resolve}/resolve`), {}));
   if (b.dataset.close) return act(() => api('POST', p(`/messages/${b.dataset.close}/close`)));
+  if (b.dataset.noteKeep) return act(() => api('POST', p(`/notes/${b.dataset.noteKeep}`), { lifespan: 'lasting' }));
+  if (b.dataset.noteArchive) return act(() => api('POST', p(`/notes/${b.dataset.noteArchive}`), { status: 'archived' }));
+  if (b.dataset.catAccept) return act(() => api('POST', p(`/categories/${enc(b.dataset.catAccept)}/accept`)));
+  if (b.dataset.catDecline) return act(() => api('POST', p(`/categories/${enc(b.dataset.catDecline)}/decline`)));
+  if (b.dataset.nodeStatus) return act(() => api('PUT', p(`/work/${b.dataset.path.split('/').map(enc).join('/')}`), { status: b.dataset.nodeStatus }));
   if (b.dataset.compose !== undefined) {
     if (ui.compose) ui.compose = null;
     else {
