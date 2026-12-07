@@ -25,7 +25,7 @@ git clone https://github.com/johnbros/agent-board && cd agent-board
 npm run try
 ```
 
-Open http://localhost:4747. Try mode loads a sample morning on Lantern, an invented notes app, and starts pretend agents that check in every 20 seconds: Planning, Dev (gate), QA, Dev (editor), Search and Retro, and round again. They're ordinary MCP clients connecting to the board the way a real agent would; the board itself never starts or runs anything. Try mode keeps everything in memory, so nothing is saved and Ctrl-C throws it away. `TRY_INTERVAL=60 npm run try` slows the agents down, and `TRY_INTERVAL=0` turns them off so you can connect your own agent instead (see below).
+Open http://localhost:4747. Try mode loads a sample morning on Lantern, an invented notes app, and starts pretend agents that check in every 20 seconds: Planning, Dev (gate), QA, Dev (editor), Search, Retro and Launch, and round again. There are two boards: `demo`, the app, and `website`, its marketing site, picked from the top of the rail. Launch is the agent that works on both over one connection. They're ordinary MCP clients connecting to the board the way a real agent would; the board itself never starts or runs anything. Try mode keeps everything in memory, so nothing is saved and Ctrl-C throws it away. `TRY_INTERVAL=60 npm run try` slows the agents down, and `TRY_INTERVAL=0` turns them off so you can connect your own agent instead (see below).
 
 ### A five-minute walkthrough
 
@@ -38,6 +38,7 @@ Open http://localhost:4747. Try mode loads a sample morning on Lantern, an inven
 6. **Move cards.** On Board, drag a card from the backlog to the top of To do (or use the menu on the card). Dev picks up the top card it can do on its next run, moves it to Doing, then to In review, and QA moves it to Done. The ticket's status follows the column. Open a card to see every move, with who made it and why. Press Columns to change the workflow: rename, add or remove columns, mark which count as done, and set limits.
 7. **Ask or tell a role.** Under the threads, ask Planning something, or switch to Tell and send a note to every role. Each run that reads it shows up as "Seen by ...", and the asked role answers under your question.
 8. **Watch Runs.** Each agent's latest check-in, the two Dev agents shown apart as "Dev (gate)" and "Dev (editor)", and the feed of everything that happened, with receipts on your own actions.
+9. **Switch boards.** Pick `website` at the top of the rail. Its columns are its own (To do, Doing, Review, Live), and the Launch agent is writing the 4.2 launch post there. It reads the app board over the same connection to keep `launch/lantern-4.2.md` current, and it posted in #release on the app board that the post waits on the share gate (LAN-212). Once the gate is done (it needs your answer from step 2), Launch moves the post to Review. One connection, two boards, and each board keeps its own work.
 
 The demo agents' words are canned and everything they write says "(demo)". The point is to see where your words go, what comes back, and what a day of agents coordinating looks like.
 

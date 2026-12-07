@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/store.js';
 import { createBoardServer } from '../src/server.js';
-import { DemoAgents, readDigest } from '../src/demo-agents.js';
+import { DemoAgents, readDigest, SITE_BOARD, SITE_COLUMNS } from '../src/demo-agents.js';
 import { connectMcp } from '../src/mcp-client.js';
 import { Auth, hashToken, writeTokensFile } from '../src/auth.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -197,5 +197,44 @@ test('demo agents: restarting them picks the story up instead of replaying it, a
     assert.ok(s.state('demo').runs.every((r) => r.finishedAt), 'every run finished');
   } finally {
     b.close();
+  }
+});
+
+test('the launch agent works on two boards over one connection', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-launch-'));
+  const file = join(dir, 'tokens.json');
+  // A key for exactly the two boards, as you'd give an agent that works across them.
+  writeTokensFile(file, [{ name: 'launch', scope: 'agent', projects: ['demo', SITE_BOARD], hash: hashToken('both'), created: '' }]);
+  const s = new Store(':memory:', { owner: 'You' });
+  const server = createBoardServer({ store: s, auth: new Auth({ tokensFile: file }), mcp: true });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    s.declareColumns(SITE_BOARD, { columns: SITE_COLUMNS });
+    const agents = new DemoAgents({ connect: () => connectMcp({ url, token: 'both', project: 'demo' }), connectAll: () => connectMcp({ url, token: 'both' }) });
+    await agents.seed(async (text, role) => s.humanMessage('demo', 'ask', { text, role }), {
+      ownerColumns: async (columns) => s.declareColumns('demo', { columns }),
+    });
+    const site = s.kanban(SITE_BOARD);
+    const at = (k, name) => k.columns.find((c) => c.name === name).cards.map((c) => c.path);
+    assert.deepEqual(at(site, 'doing'), ['site/launch-4.2']);
+    assert.deepEqual(at(site, 'todo'), ['site/pricing']);
+    assert.match(s.doc(SITE_BOARD, 'launch/lantern-4.2.md').body, /Finish the share gate/);
+    // It told the app board, on the app board, what the launch waits on.
+    const release = s.threads('demo', { channel: 'release' });
+    assert.equal(release.length, 1);
+    assert.match(release[0].title, /waits on the share gate/);
+    assert.ok(s.state(SITE_BOARD).runs.some((r) => r.role === 'launch'));
+    assert.ok(s.state('demo').runs.some((r) => r.role === 'launch'));
+
+    // When the gate is done on the app board, the post moves to Review on the website board.
+    s.moveCard('demo', { path: 'lantern/rc-4.2/LAN-212', to: 'done' });
+    assert.match(await agents.launch(), /Review/);
+    assert.deepEqual(at(s.kanban(SITE_BOARD), 'review'), ['site/launch-4.2']);
+    assert.match(s.doc(SITE_BOARD, 'launch/lantern-4.2.md').body, /## Done\n\n- Finish the share gate/);
+    assert.match(await agents.launch(), /ready for review/);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

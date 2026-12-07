@@ -6,6 +6,9 @@
 //   BOARD_TOKEN    an agent key, if the board has tokens
 //   BOARD_PROJECT  default "default"
 //   DEMO_INTERVAL  seconds between runs, default 45; 0 runs one and stops
+//
+// The launch agent connects once to every board the key reaches. If one is
+// named "website" (give it columns first), it works there and reads the other.
 import { envSettings } from '../src/client.js';
 import { connectMcp } from '../src/mcp-client.js';
 import { DemoAgents } from '../src/demo-agents.js';
@@ -16,7 +19,10 @@ if (process.argv.includes('--help')) {
 }
 const settings = envSettings();
 const interval = Number(process.env.DEMO_INTERVAL ?? 45);
-const agents = new DemoAgents({ connect: () => connectMcp({ ...settings, project: settings.project || 'default' }) });
+const agents = new DemoAgents({
+  connect: () => connectMcp({ ...settings, project: settings.project || 'default' }),
+  connectAll: () => connectMcp({ ...settings, project: '' }),
+});
 
 async function once() {
   try {

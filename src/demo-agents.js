@@ -45,6 +45,27 @@ export const EXAMPLE_COLUMNS = [
   { name: 'done', title: 'Done', done: true },
 ];
 
+/**
+ * A second board: Lantern's website, run by its own small team. Its launch
+ * agent connects once and works on both boards, which is the point of the demo.
+ */
+export const SITE_BOARD = 'website';
+export const SITE_COLUMNS = [
+  { name: 'todo', title: 'To do' },
+  { name: 'doing', title: 'Doing' },
+  { name: 'review', title: 'Review' },
+  { name: 'live', title: 'Live', done: true },
+];
+const SITE_CARDS = [
+  { path: 'site/pricing', title: 'Pricing page: add the team plan', to: 'todo' },
+  { path: 'site/docs-search', title: 'Search for the help docs', to: 'backlog' },
+  { path: 'site/changelog', title: 'Changelog page reads from releases', to: 'backlog' },
+];
+const LAUNCH = { path: 'site/launch-4.2', title: 'Launch post for Lantern 4.2' };
+const LAUNCH_DOC = 'launch/lantern-4.2.md';
+// The app card the launch post can't go out without.
+const LAUNCH_NEEDS = 'lantern/rc-4.2/LAN-212';
+
 /** Who runs next, round and round. Two dev agents show how one role's subagents look. */
 export const ROTATION = [
   { role: 'planning' },
@@ -53,6 +74,7 @@ export const ROTATION = [
   { role: 'dev', name: 'editor' },
   { role: 'search' },
   { role: 'retro' },
+  { role: 'launch', across: true },
 ];
 
 const GATE_DOC = 'design/share-gate.md';
@@ -78,8 +100,11 @@ const COPY_QUESTION = 'Should a copied notebook start private, or keep the shari
 
 export class DemoAgents {
   /** @param {{connect: () => Promise<{call: Function, read: Function, close: Function}>, today?: () => Date}} opts */
-  constructor({ connect, today = () => new Date(), callbackUrl = '' }) {
+  constructor({ connect, connectAll, today = () => new Date(), callbackUrl = '' }) {
     this.connect = connect;
+    // One connection to every board the key reaches, for the agent that works across boards.
+    this.connectAll = connectAll;
+    this.launchNotes = '';
     // Where QA asks the board to send the owner's answer, if anywhere (try mode listens on one).
     this.callbackUrl = callbackUrl;
     this.today = today;
@@ -100,8 +125,10 @@ export class DemoAgents {
 
   /** The next run in the rotation. */
   next() {
-    const who = ROTATION[this.turn % ROTATION.length];
+    let who = ROTATION[this.turn % ROTATION.length];
     this.turn++;
+    if (who.across && !this.connectAll) who = ROTATION[this.turn++ % ROTATION.length];
+    if (who.across) return this.launch();
     return this.run(who.role, { name: who.name });
   }
 
@@ -165,6 +192,88 @@ export class DemoAgents {
     }
   }
 
+  /**
+   * The launch agent: one MCP connection, two boards. It does its own work on
+   * the website board, reads the app board to see what's shipping, and tells
+   * the app team on their board what it depends on.
+   */
+  async launch() {
+    const mcp = await this.connectAll();
+    const site = SITE_BOARD;
+    const did = [];
+    const runs = [];
+    try {
+      const boards = await mcp.read('boards.md');
+      if (!boards.includes(`**${site}**`)) return 'No website board on this connection; skipped. (demo)';
+      const app = (boards.match(/^- \*\*([^*]+)\*\*/gm) || []).map((l) => l.slice(4, -2)).find((b) => b !== site);
+      await mcp.call('board_start_run', { board: site, role: 'launch' });
+      runs.push(site);
+
+      // Its own board: the site's cards, then the launch post.
+      const siteBoard = await mcp.read(`${site}/kanban.json`);
+      const onSite = new Set([...siteBoard.columns.flatMap((c) => c.cards), ...siteBoard.backlog.cards].map((c) => c.path));
+      if (!onSite.size) {
+        for (const c of SITE_CARDS) await mcp.call('board_move', { board: site, path: c.path, title: c.title, to: c.to });
+        did.push(`put ${SITE_CARDS.length} cards on the ${site} board`);
+      }
+      const where = siteBoard.columns.find((c) => c.cards.some((x) => x.path === LAUNCH.path))?.name;
+      if (!where) {
+        await mcp.call('board_start_work', { board: site, on: LAUNCH.path, title: LAUNCH.title });
+        await mcp.call('board_move', { board: site, path: LAUNCH.path, to: 'doing' });
+        did.push('started the 4.2 launch post');
+      }
+      if (!app) {
+        await mcp.call('board_finish_run', { board: site, summary: `${cap(did.join('; ') || 'nothing new')}. (demo)` });
+        return `${cap(did.join('; ') || 'nothing new')}. (demo)`;
+      }
+
+      // The other board, read over the same connection.
+      const appBoard = await mcp.read(`${app}/kanban.json`);
+      const cards = [...appBoard.columns.flatMap((c) => c.cards.map((x) => ({ ...x, column: c }))), ...appBoard.backlog.cards.map((x) => ({ ...x, column: null }))].filter((c) => c.path.startsWith('lantern/rc-4.2/'));
+      const shipped = cards.filter((c) => c.column?.done);
+      const notes = launchDoc(app, cards);
+      if (notes !== this.launchNotes) {
+        await mcp.call('board_write_doc', { board: site, path: LAUNCH_DOC, title: 'Lantern 4.2 launch notes', body: notes });
+        this.launchNotes = notes;
+        did.push(`wrote the launch notes from the ${app} board (${shipped.length} of ${cards.length} 4.2 cards done)`);
+      }
+
+      // What the launch waits on lives on the app board, so say so there.
+      const gate = cards.find((c) => c.path === LAUNCH_NEEDS);
+      const ready = gate?.column?.done;
+      if (this.once('launch-thread')) {
+        await mcp.call('board_start_run', { board: app, role: 'launch' });
+        runs.push(app);
+        const id = await this.post(mcp, {
+          board: app,
+          channel: 'release',
+          title: 'The 4.2 launch post waits on the share gate',
+          text: `I'm writing the 4.2 launch post on the **${site}** board (${LAUNCH_DOC} in its library). It leads with sharing, so it goes out after LAN-212 is done. I'll move it to Review then. (demo)`,
+        });
+        this.story.threads.launch = id;
+        did.push(`told the ${app} board in #release what the post waits on`);
+      } else if (ready && where !== 'review' && where !== 'live' && this.once('launch-ready')) {
+        await mcp.call('board_move', { board: site, path: LAUNCH.path, to: 'review', note: 'LAN-212 is done on the app board. (demo)' });
+        await mcp.call('board_start_run', { board: app, role: 'launch' });
+        runs.push(app);
+        if (this.story.threads.launch) await mcp.call('board_post', { board: app, thread: this.story.threads.launch, text: `LAN-212 is done, so the launch post is in Review on the ${site} board. (demo)` });
+        did.push('moved the launch post to Review now that LAN-212 is done');
+      }
+
+      const idle = ready ? 'nothing new; the launch post is ready for review' : 'nothing new; the launch post still waits on LAN-212';
+      const summary = `${cap(did.join('; ') || idle)}. (demo)`;
+      for (const b of runs) await mcp.call('board_finish_run', { board: b, summary });
+      return summary;
+    } catch (err) {
+      for (const b of this.pending) this.story.done.delete(b);
+      for (const b of runs) await mcp.call('board_finish_run', { board: b, summary: `Stopped: ${clip(err.message, 200)} (demo)` }).catch(() => {});
+      throw err;
+    } finally {
+      this.pending = [];
+      await mcp.close();
+    }
+  }
+
   /** The morning try mode opens with. ownerAsk is the human's part. */
   async seed(ownerAsk, { ownerNote, ownerDeclare, ownerItem, ownerColumns } = {}) {
     if (ownerNote) {
@@ -189,6 +298,7 @@ export class DemoAgents {
     await this.run('qa');
     await this.run('dev', { name: 'editor' });
     await this.run('search');
+    if (this.connectAll) await this.launch();
     // The rotation carries on with Retro, then Planning again.
     this.turn = ROTATION.findIndex((r) => r.role === 'retro');
   }
@@ -586,6 +696,26 @@ const clip = (s, n = 40) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
 // ---------------------------------------------------------------- the docs they write
+
+function launchDoc(app, cards) {
+  const line = (c) => `- ${c.title} (${c.path.split('/').pop()})`;
+  const done = cards.filter((c) => c.column?.done);
+  const going = cards.filter((c) => !c.column?.done);
+  return [
+    '# Lantern 4.2 launch notes',
+    '',
+    `Read from the **${app}** board by the launch agent. It rewrites this when cards there move. (demo)`,
+    '',
+    '## Done',
+    '',
+    ...(done.length ? done.map(line) : ['- Nothing yet.']),
+    '',
+    '## Still in progress',
+    '',
+    ...(going.length ? going.map((c) => `${line(c)}: ${c.column ? c.column.title : 'backlog'}`) : ['- Nothing left.']),
+    '',
+  ].join('\n');
+}
 
 function gateDoc(version) {
   const signedOut =
