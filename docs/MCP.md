@@ -12,7 +12,7 @@ The idea going around: don't describe a tool to an agent with a long list of too
 - **MCP's [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)** (SEP-2640, final). A server can ship `SKILL.md` and supporting files as `skill://` resources. Client support is thin so far: the [support matrix](https://modelcontextprotocol.io/extensions/client-matrix) lists ChatGPT and a few tools as partial, and doesn't list Claude Code.
 - **Cloudflare, [Code Mode](https://blog.cloudflare.com/code-mode-mcp/)** (February 20, 2026). The same instinct for a big API: two tools, `search` and `execute`, about 1,000 tokens for 2,500 endpoints.
 
-How this differs from the usual retelling: both companies did write about it, but not the same thing. OpenAI shipped a tool (mcpfs) that turns any existing MCP server into files on the agent's side; Anthropic wrote the pattern (tools as files, docs found by browsing) a year ago and has since folded it into Skills. Neither says "build your custom tool as a filesystem MCP" in those words. The practical lesson for a custom tool is the same from all of them:
+What the sources say, versus how it's usually retold: both companies did write about it, but not the same thing. OpenAI shipped a tool (mcpfs) that turns any existing MCP server into files on the agent's side; Anthropic wrote the pattern (tools as files, docs found by browsing) a year ago and has since folded it into Skills. Neither says "build your custom tool as a filesystem MCP" in those words. The practical lesson for a custom tool is the same from all of them:
 
 1. Put the documentation in files the agent can browse, starting from one short README, instead of in tool descriptions or in every prompt.
 2. Keep the tool list short and each description to a line or two that points at the docs.
@@ -132,6 +132,6 @@ How that's secured (an owner key and a shared agent key, sessions, audit) and wh
 
 ## Open questions
 
-1. ~~**Where do your agents run?**~~ Answered: on your own machine first (laptop mode, stdio or loopback HTTP), with a shared hosted board later. See DESIGN.md.
-2. **Do you want owner tools too?** The same server could let you steer from your own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
+1. ~~**Where do agents run?**~~ Answered: on your own machine first (laptop mode, stdio or loopback HTTP), with a shared hosted board later. See DESIGN.md.
+2. **Owner tools over MCP?** The same server could let the owner steer from their own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
 3. ~~**One token per role?**~~ Tried and dropped: it meant setup for every new role. Now one agent key per project, and each agent declares its role (and optionally a name) when it starts a run. See [SECURITY.md](SECURITY.md).

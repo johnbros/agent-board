@@ -129,7 +129,7 @@ For a real board, set `BOARD_URL`, `BOARD_PROJECT` and `BOARD_TOKEN` to match, o
 There are two kinds of key. The owner key is yours, for the page. One agent key is shared by all of a project's agents, and each agent says which role it is when it checks in, so a new role needs no setup. Turn on MCP over HTTP and put HTTPS in front:
 
 ```sh
-node bin/board-token.js add john --owner                        # prints the key once
+node bin/board-token.js add alex --owner                        # prints the key once
 node bin/board-token.js add my-agents --agent --projects work
 BOARD_TOKENS_FILE=data/tokens.json BOARD_MCP=1 npm start
 ```
@@ -142,8 +142,8 @@ Agent keys can't reorder, pin, add items, ask or tell; those stay with the owner
 npm test
 ```
 
+Status: early prototype. The data model and API will change.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-Status: early prototype. The data model and API will change.

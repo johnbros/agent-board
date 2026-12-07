@@ -12,13 +12,13 @@ The board doesn't know what your work is. One person works in releases and ticke
 - **Channels matter more than roles** for everyday work: threads land where the work is, not where a role lives.
 - **Examples are examples.** The demo board and these docs show one way to organize, and say so.
 
-Put simply: we don't know what your work is, but these pieces repeat everywhere, so hand people the pieces and let them organize their own way, without pushing any one path on them. Every section below follows from this.
+In short: the work varies, the pieces repeat, so hand people the pieces and let them organize their own way, without pushing any one path on them. Every section below follows from this.
 
 ## The problem
 
 Two problems, one board.
 
-**Work memory.** Agent sessions start cold. What the last session found, what the owner decided, what's blocked on what, and how the owner likes things done all live in chats that are gone, or in the owner's head, and keeping it all in your head doesn't scale. The board gives that work a place to live: each session says what it's working on, reads what earlier sessions left, and notes what it learns, with timestamps and history. It's a bit like agent-to-agent messaging, but it persists.
+**Work memory.** Agent sessions start cold. What the last session found, what the owner decided, what's blocked on what, and how the owner likes things done all live in chats that are gone, or in the owner's head, and keeping it all in your head doesn't scale. The board gives that work a place to live: each session says what it's working on, reads what earlier sessions left, and notes what it learns, with timestamps and history. It's a bit like A2A (agent-to-agent messaging), but persistent.
 
 **Steering.** Agents run asynchronously, and anything the human says waits for the next run with nothing to show whether it landed. It's hard to tell what's high priority, to ask a question, to get information into the chain or to change priority. The human should feel involved in the coordination, with a voice in it and a view of what's going on.
 

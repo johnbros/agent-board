@@ -74,7 +74,7 @@ An agent that asks the owner something can give a `callback_url`, and the board 
 - The board sends no credentials. The body holds the question and the answer, so point callbacks only at things you'd show the answer to.
 
 
-- **Making keys:** `node bin/board-token.js add john --owner` (or `add my-agents --agent --projects work`) prints a key once and stores its hash. Run one `board-token` command at a time; two at once can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names and scopes, never secrets. The file is written with mode 600.
+- **Making keys:** `node bin/board-token.js add alex --owner` (or `add my-agents --agent --projects work`) prints a key once and stores its hash. Run one `board-token` command at a time; two at once can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names and scopes, never secrets. The file is written with mode 600.
 - **Where agents keep them:** in the cloud environment's secret settings, as an environment variable such as `BOARD_TOKEN`. Never in a repo; `.mcp.json` can refer to `${BOARD_TOKEN}`.
 - **Tokens in URLs:** only the page's live update stream accepts `?token=`, because browsers' EventSource can't send headers. That owner token can end up in reverse-proxy access logs; turn off query logging for `/api/p/*/stream`, or treat those logs as secret. The MCP endpoint and every other route only accept the `Authorization` header.
 - **The database** holds the plan, messages and audit log, not tokens. Back it up like any private data.
@@ -91,7 +91,7 @@ An agent that asks the owner something can give a `callback_url`, and the board 
 1. **A machine** that runs Node 26: a small VM, or your own box. The board is one process and one SQLite file.
 2. **Keys.** One owner key for you, one agent key per project that all its agents share:
    ```sh
-   node bin/board-token.js add john --owner
+   node bin/board-token.js add alex --owner
    node bin/board-token.js add my-agents --agent --projects work
    ```
 3. **Settings** (environment variables):
