@@ -25,10 +25,10 @@ Open http://localhost:4747. Try mode loads a sample plan and starts pretend agen
 
 ### A five-minute walkthrough
 
-1. **See.** The left side is the agents' plan, top first. On the right: your conversations, the latest check-in of each agent, and the feed. The sample already has one answered question.
+1. **See.** The rail on the left switches between Plan, Board (message threads), Docs (the agents' library) and Runs (check-ins and the feed). The column on the right is Needs you: whatever an agent is stuck on until you answer. The sample opens on the Plan and already has one answered question.
 2. **Reorder.** Drag an item near the bottom to the top (or press Top), or add your own item. It gets a "Pinned by You" tag, and the feed says "Not read by a run yet".
-3. **Ask.** Under "Talk to the agents", ask Planning something.
-4. **Tell.** Switch to "Tell them something" and send a note to every role.
+3. **Ask.** Under "Ask or tell a role", ask Planning something.
+4. **Tell.** Switch to Tell and send a note to every role.
 5. **Watch the next check-ins.** When Planning next checks in, the feed shows it reading your move ("Read by Planning at ..."), answering your question and acknowledging your note. It shuffles its own items and adds one, and your pinned item stays where you put it.
 6. **Watch Dev and QA.** The two Dev agents show apart as "Dev (gate)" and "Dev (studio)": one finishes what it was working on, the next picks up the highest dev item (yours, if you pinned or added a dev item). QA looks over what's open. Each acknowledges your note until you close it.
 7. **Unpin.** Press Unpin on your item: the next Planning check-in can rank it again.

@@ -1,12 +1,39 @@
-// The human page: a ranked plan you can reorder, agent check-ins, and a live feed.
-const $ = (sel) => document.querySelector(sel);
+// The owner's page: Plan, Board, Docs and Runs in the middle, and what's
+// waiting on you on the right. Everything re-renders from the server's state;
+// what you're typing is kept across re-renders (see `drafts`).
+import { renderMarkdown, plainText } from '/md.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const enc = encodeURIComponent;
 
-let project = decodeURIComponent(location.hash.slice(1)) || '';
 let token = localStorage.getItem('board-token') || '';
-let state = null;
+let route = parseHash();
+let state = null; // GET /state
+let detail = null; // the open thread or doc, when the route has one
+let detailError = '';
 let source = null;
+let dragId = null;
+const drafts = {}; // data-draft key -> what you typed
+const ui = { compose: null }; // the new-thread composer, when open: { channel, to, doc }
+
+// ---------------------------------------------------------------- routing
+
+function parseHash() {
+  const raw = location.hash.slice(1);
+  // Old links were just "#project".
+  if (!raw.startsWith('/')) return { project: decodeURIComponent(raw), view: 'plan', rest: [] };
+  const parts = raw.slice(1).split('/');
+  const view = ['plan', 'board', 'docs', 'runs'].includes(parts[1]) ? parts[1] : 'plan';
+  return { project: decodeURIComponent(parts[0] || ''), view, rest: parts.slice(2).filter(Boolean).map(decodeURIComponent) };
+}
+const href = (view, ...rest) => `#/${enc(route.project)}/${view}${rest.length ? '/' + rest.map(enc).join('/') : ''}`;
+const docHref = (path) => href('docs', ...path.split('/'));
+const threadHref = (id) => href('board', 't', String(id));
+const md = (src, opts = {}) => renderMarkdown(src, { docHref, ...opts });
+
+// ---------------------------------------------------------------- talking to the server
 
 async function api(method, path, body) {
   const res = await fetch(path, {
@@ -15,15 +42,37 @@ async function api(method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401) {
-    token = prompt('This board needs its token') || '';
+    token = prompt('This board needs its owner token') || '';
     localStorage.setItem('board-token', token);
     if (token) return api(method, path, body);
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
   return data;
 }
-const p = (path) => `/api/p/${encodeURIComponent(project)}${path}`;
+const p = (path) => `/api/p/${enc(route.project)}${path}`;
+
+let toastTimer;
+function toast(text) {
+  const el = $('#toast');
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 4000);
+}
+async function act(fn) {
+  try {
+    await fn();
+    return true;
+  } catch (err) {
+    toast(err.message);
+    return false;
+  } finally {
+    await refresh();
+  }
+}
+
+// ---------------------------------------------------------------- formatting
 
 function when(iso) {
   if (!iso) return '';
@@ -33,217 +82,673 @@ function when(iso) {
     ? time
     : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
-const cap = (s) => (!s ? s : s.length <= 2 ? s.toUpperCase() : s[0].toUpperCase() + s.slice(1));
+function ago(iso) {
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 45) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return when(iso);
+}
+const label = (role) => (!role ? 'Agent' : role.length <= 2 ? role.toUpperCase() : role[0].toUpperCase() + role.slice(1));
+const runLabel = (role, agent) => (agent ? `${label(role)} (${agent})` : label(role));
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+// Role colors: the roles the board knows get distinct hues in order; anything
+// else falls back to a hash so it still stays the same color everywhere.
+const PALETTE = [212, 152, 330, 265, 190, 15, 95, 240, 45, 290];
+function hue(role) {
+  if (!role) return null;
+  const known = (state?.roles || []).indexOf(role);
+  if (known >= 0) return PALETTE[known % PALETTE.length];
+  let h = 0;
+  for (const c of role) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return PALETTE[h % PALETTE.length];
+}
+const roleStyle = (role) => (role ? `style="--h:${hue(role)}"` : '');
+function initials(name) {
+  const words = String(name || '?').replace(/[()]/g, ' ').trim().split(/[\s_-]+/);
+  return (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2)).toUpperCase();
+}
+/** A round badge: the owner in neutral, agents in their role's color. */
+function avatar({ kind, role, agent }, size = '') {
+  if (kind === 'human') return `<span class="av owner ${size}" title="${esc(state.owner)}">${esc(initials(state.owner))}</span>`;
+  return `<span class="av ${size}" ${roleStyle(role)} title="${esc(runLabel(role, agent))}">${esc(initials(role))}</span>`;
+}
+function roleTag(role, text = label(role)) {
+  return role ? `<span class="role-tag" ${roleStyle(role)}>${esc(text)}</span>` : '';
+}
+
+// ---------------------------------------------------------------- loading
 
 async function loadProjects() {
   const { projects } = await api('GET', '/api/projects');
-  if (!project) project = projects[0] || 'default';
-  const list = projects.includes(project) ? projects : [project, ...projects];
-  $('#project').innerHTML = list.map((x) => `<option ${x === project ? 'selected' : ''}>${esc(x)}</option>`).join('');
+  if (!route.project) route.project = projects[0] || 'default';
+  const list = projects.includes(route.project) ? projects : [route.project, ...projects];
+  $('#project').innerHTML = list.map((x) => `<option ${x === route.project ? 'selected' : ''}>${esc(x)}</option>`).join('');
 }
 
+let refreshing = null;
+let again = false;
 async function refresh() {
-  state = await api('GET', p('/state'));
-  render();
+  // Changes can arrive in bursts; run one refresh at a time and one more after.
+  if (refreshing) {
+    again = true;
+    return refreshing;
+  }
+  refreshing = (async () => {
+    try {
+      state = await api('GET', p('/state'));
+      detail = null;
+      detailError = '';
+      try {
+        if (route.view === 'board' && route.rest[0] === 't') detail = (await api('GET', p(`/threads/${enc(route.rest[1])}`))).thread;
+        if (route.view === 'docs' && route.rest.length) detail = (await api('GET', p(`/docs/${route.rest.map(enc).join('/')}`))).doc;
+      } catch (err) {
+        detailError = err.status === 404 ? 'not-found' : err.message;
+      }
+      render();
+    } finally {
+      refreshing = null;
+    }
+  })();
+  await refreshing;
+  if (again) {
+    again = false;
+    await refresh();
+  }
 }
 
-function renderMessages() {
-  const roles = state.roles || [];
-  const sel = $('#talk-role');
-  const current = sel.value;
-  sel.innerHTML =
-    '<option value="">Every role</option>' +
-    roles.map((r) => `<option value="${esc(r)}" ${r === current ? 'selected' : ''}>${esc(cap(r))}</option>`).join('');
-
-  $('#messages').innerHTML = state.messages
-    .map((m) => {
-      const to = m.role ? cap(m.role) : 'every role';
-      const kind = m.kind === 'ask' ? `Question to ${esc(to)}` : `Note for ${esc(to)}`;
-      const status =
-        m.status === 'open' ? (m.kind === 'ask' ? 'waiting for an answer' : 'in every digest') : m.status;
-      const seen = m.readBy.length
-        ? `<div class="receipt">Seen by ${m.readBy.map((r) => `${esc(cap(r.role))} at ${when(r.at)}`).join(', ')}</div>`
-        : '<div class="receipt waiting">Not seen by a run yet</div>';
-      const answer = m.answer
-        ? `<div class="answer"><div class="who">${esc(cap(m.answeredBy || 'agent'))} answered at ${when(m.answeredAt)}</div>${esc(m.answer)}</div>`
-        : '';
-      const acks = m.acks
-        .map((a) => `<div class="answer"><div class="who">${esc(cap(a.role))} at ${when(a.at)}</div>${esc(a.note || 'Acknowledged')}</div>`)
-        .join('');
-      const close = m.status === 'open' ? `<button data-close="${m.id}">Close</button>` : '';
-      return `<li class="${esc(m.status)}">
-        <div class="head"><span>${kind} · ${when(m.createdAt)} · ${esc(status)}</span>${close}</div>
-        <div class="text">${esc(m.text)}</div>${seen}${answer}${acks}</li>`;
-    })
-    .join('');
-
-}
+// ---------------------------------------------------------------- render
 
 function render() {
-  renderMessages();
-  const plan = $('#plan');
-  plan.innerHTML = state.plan.length
-    ? state.plan
-        .map(
-          (it, i) => `
-      <li draggable="true" data-id="${it.id}" class="${it.pinned ? 'pinned' : ''}">
-        <span class="rank">${i + 1}</span>
-        <div class="body">
-          <div class="title">${esc(it.title)}</div>
-          <div class="meta">
-            ${it.pinned ? `<span class="chip pin">Pinned by ${esc(state.owner)}</span>` : ''}
-            ${it.status === 'doing' ? '<span class="chip doing">In progress</span>' : ''}
-            ${it.role ? `<span class="chip">${esc(it.role)}</span>` : ''}
-            <span>${esc(it.key)}</span>
-            ${/^https?:\/\//.test(it.link) ? `<a href="${esc(it.link)}" target="_blank" rel="noopener">link</a>` : ''}
-          </div>
-        </div>
-        <div class="actions">
-          ${i > 0 ? `<button data-act="up" title="Move up">↑</button><button data-act="top" title="Move to top">Top</button>` : ''}
-          ${it.pinned ? `<button data-act="unpin" title="Let the agents rank it again">Unpin</button>` : ''}
-        </div>
-      </li>`,
-        )
-        .join('')
-    : '<li class="empty">No plan yet. A planning run posts one with <code>board plan</code>.</li>';
-  if (state.plan.length > 15) {
-    plan.insertAdjacentHTML(
-      'afterbegin',
-      `<li class="empty warn">${state.plan.length} items. The board works best with the next 10 to 15.</li>`,
-    );
-  }
+  if (!state) return;
+  const focus = document.activeElement?.dataset?.draft;
+  const sel = focus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
 
-  $('#runs').innerHTML = state.runs.length
-    ? state.runs
+  renderRail();
+  renderNeeds();
+  if (dragId === null) renderMain();
+
+  // Put back what you were typing, and where.
+  document.querySelectorAll('[data-draft]').forEach((el) => {
+    const v = drafts[el.dataset.draft];
+    if (v !== undefined && el.value !== v) el.value = v;
+  });
+  if (focus) {
+    const el = document.querySelector(`[data-draft="${CSS.escape(focus)}"]`);
+    if (el && el !== document.activeElement) {
+      el.focus();
+      if (sel && el.setSelectionRange && sel[0] !== null) {
+        try {
+          el.setSelectionRange(sel[0], sel[1]);
+        } catch {}
+      }
+    }
+  }
+}
+
+function renderRail() {
+  document.querySelectorAll('.views a').forEach((a) => {
+    a.href = href(a.dataset.view);
+    a.classList.toggle('active', a.dataset.view === route.view);
+    a.setAttribute('aria-current', a.dataset.view === route.view ? 'page' : 'false');
+  });
+  const open = state.threads.filter((t) => t.status === 'open').length;
+  const working = state.runs.filter((r) => !r.finishedAt).length;
+  $('#count-plan').textContent = state.plan.length || '';
+  $('#count-board').textContent = open || '';
+  $('#count-docs').textContent = state.docs.length || '';
+  $('#count-runs').innerHTML = working ? `<span class="pulse"></span>${working}` : '';
+
+  const activeChannel = route.view === 'board' && route.rest[0] === 'c' ? route.rest[1] : route.view === 'board' && detail?.channel;
+  $('#rail-channels').innerHTML = state.channels.length
+    ? `<h3>Channels</h3><ul>${state.channels
         .map(
-          (r) => `<li>
-        <span class="role">${esc(cap(r.role))}${r.agent ? ` (${esc(r.agent)})` : ''}</span>
-        ${r.finishedAt ? `<span class="when">checked out ${when(r.finishedAt)}</span>` : `<span class="running">working since ${when(r.startedAt)}</span>`}
-        ${r.summary ? `<div>${esc(r.summary)}</div>` : ''}
-      </li>`,
+          (c) => `<li><a href="${href('board', 'c', c.name)}" class="${c.name === activeChannel ? 'active' : ''}">
+            <span class="hash">#</span>${esc(c.name)}${c.open ? `<span class="count">${c.open}</span>` : ''}</a></li>`,
+        )
+        .join('')}</ul>`
+    : '';
+
+  const lastRun = (role) => state.runs.find((r) => r.role === role);
+  $('#rail-roles').innerHTML = state.roles.length
+    ? `<h3>Roles</h3><ul>${state.roles
+        .map((role) => {
+          const r = lastRun(role);
+          const status = !r ? 'no check-in yet' : r.finishedAt ? `checked out ${ago(r.finishedAt)}` : 'working now';
+          return `<li title="${esc(status)}"><span class="dot ${r && !r.finishedAt ? 'on' : ''}" ${roleStyle(role)}></span>${esc(label(role))}</li>`;
+        })
+        .join('')}</ul>`
+    : '';
+}
+
+function renderNeeds() {
+  const needs = state.needs;
+  $('#needs-count').textContent = needs.length || '';
+  document.querySelector('.needs').classList.toggle('has-needs', needs.length > 0);
+  $('#needs').innerHTML = needs.length
+    ? needs
+        .map((t) => {
+          const n = t.needs;
+          return `<li class="need" ${roleStyle(n.role)} data-thread="${t.id}">
+            <div class="need-top">${avatar({ kind: 'agent', role: n.role, agent: n.agent }, 'sm')}
+              <span class="need-who">${esc(runLabel(n.role, n.agent))}</span>
+              <span class="need-age" title="${esc(when(n.at))}">${esc(ago(n.at))}</span></div>
+            <div class="need-text">${md(n.text)}</div>
+            <a class="need-thread" href="${threadHref(t.id)}"><span class="hash">#</span>${esc(t.channel)} · ${esc(t.title)}</a>
+            <form class="need-reply" data-thread="${t.id}">
+              <textarea rows="2" data-draft="need-${t.id}" placeholder="Answer ${esc(label(n.role))}…" aria-label="Answer ${esc(label(n.role))}"></textarea>
+              <div class="row"><button class="primary" type="submit">Send</button>
+              <button type="button" class="quiet" data-clear="${t.id}" title="Close the question without answering; ${esc(label(n.role))} hears it was set aside">Set aside</button></div>
+            </form>
+          </li>`;
+        })
+        .join('')
+    : `<li class="need-empty"><span class="check" aria-hidden="true"></span>Nothing is waiting on you.</li>`;
+
+  // The other direction: what you're waiting on.
+  const answered = state.threads.filter((t) => t.needs?.status === 'answered');
+  const asks = state.messages.filter((m) => m.kind === 'ask' && m.status === 'open');
+  const rows = [
+    ...answered.map(
+      (t) => `<li><a href="${threadHref(t.id)}">${roleTag(t.needs.role)} You answered “${esc(plainText(t.needs.text, 60))}”</a>
+        <span class="sub">It reaches ${esc(label(t.needs.role))} on its next run.</span></li>`,
+    ),
+    ...asks.map(
+      (m) => `<li><a href="${href('plan')}">${m.role ? roleTag(m.role) : '<span class="role-tag any">Any role</span>'} “${esc(plainText(m.text, 60))}”</a>
+        <span class="sub">${m.readBy.length ? `Seen by ${esc(m.readBy.map((r) => label(r.role)).join(', '))}, not answered yet` : 'Not seen by a run yet'}</span></li>`,
+    ),
+  ];
+  $('#waiting-answers').innerHTML = rows.length ? `<h3>You're waiting on</h3><ul class="waiting">${rows.join('')}</ul>` : '';
+}
+
+function renderMain() {
+  const main = $('#main');
+  const view = { plan: planView, board: boardView, docs: docsView, runs: runsView }[route.view] || planView;
+  main.innerHTML = view();
+  main.dataset.view = route.view;
+}
+
+// ---------------------------------------------------------------- Plan
+
+function planView() {
+  const items = state.plan;
+  const row = (it, i) => `
+    <li class="plan-item ${it.pinned ? 'pinned' : ''} ${it.status === 'doing' ? 'doing' : ''}" draggable="true" data-id="${it.id}" ${roleStyle(it.role)}>
+      <span class="grip" aria-hidden="true"></span>
+      <span class="rank">${i + 1}</span>
+      <div class="pi-body">
+        <div class="pi-title">${esc(it.title)}</div>
+        <div class="pi-meta">
+          ${roleTag(it.role)}
+          ${it.status === 'doing' ? '<span class="chip doing">In progress</span>' : ''}
+          ${it.pinned ? `<span class="chip pin" title="Agents won't move it until you unpin it">Pinned by you</span>` : ''}
+          ${it.key ? `<span class="key">${esc(it.key)}</span>` : ''}
+          ${/^https?:\/\//.test(it.link) ? `<a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">link</a>` : ''}
+        </div>
+      </div>
+      <div class="pi-actions">
+        ${i > 0 ? `<button data-act="up" title="Move up one">↑</button><button data-act="top" title="Move to the top">Top</button>` : ''}
+        ${it.pinned ? `<button data-act="unpin" title="Let the agents rank it again">Unpin</button>` : ''}
+      </div>
+    </li>`;
+  const list = items.length
+    ? items
+        .map((it, i) => (i === 3 ? `<li class="divider" aria-hidden="true"><span>Later</span></li>` : '') + row(it, i))
+        .join('')
+    : `<li class="empty">No plan yet. A planning run posts one with <code>board_post_plan</code>.</li>`;
+
+  return `
+    <header class="view-head">
+      <div><h1>Plan</h1>
+        <p class="sub">The order agents pick work up in. Drag or press Top to reorder; what you move stays pinned until you unpin it.</p></div>
+      <form id="add" class="inline-add">
+        <input data-draft="add-title" maxlength="200" placeholder="Add an item at the top" aria-label="New plan item">
+        <button class="primary">Add</button>
+      </form>
+    </header>
+    ${items.length > 15 ? `<p class="warn">${items.length} items. The board works best with the next 10 to 15.</p>` : ''}
+    ${items.length ? '<div class="divider top"><span>Next up</span></div>' : ''}
+    <ol class="plan" id="plan">${list}</ol>
+    ${talkSection()}`;
+}
+
+function talkSection() {
+  const roles = state.roles;
+  const kind = drafts['talk-kind'] || 'ask';
+  const messages = state.messages
+    .map((m) => {
+      const to = m.role ? roleTag(m.role) : '<span class="role-tag any">Every role</span>';
+      const status =
+        m.status === 'open' ? (m.kind === 'ask' ? 'Waiting for an answer' : 'In every digest') : m.status === 'answered' ? 'Answered' : 'Closed';
+      const seen = m.readBy.length
+        ? `<div class="receipt">Seen by ${m.readBy.map((r) => `${esc(label(r.role))} at ${when(r.at)}`).join(', ')}</div>`
+        : '<div class="receipt waiting">Not seen by a run yet</div>';
+      const answer = m.answer
+        ? `<div class="answer">${avatar({ kind: 'agent', role: m.answeredBy }, 'sm')}<div><div class="who">${esc(label(m.answeredBy))} · ${when(m.answeredAt)}</div>${md(m.answer)}</div></div>`
+        : '';
+      const acks = m.acks
+        .map((a) => `<div class="answer">${avatar({ kind: 'agent', role: a.role }, 'sm')}<div><div class="who">${esc(label(a.role))} · ${when(a.at)}</div>${esc(a.note || 'Got it')}</div></div>`)
+        .join('');
+      return `<li class="msg ${esc(m.status)}">
+        <div class="msg-head"><span class="msg-kind">${m.kind === 'ask' ? 'Question' : 'Note'}</span> to ${to}
+          <span class="when">${when(m.createdAt)}</span><span class="status">${esc(status)}</span>
+          ${m.status === 'open' ? `<button class="quiet" data-close="${m.id}">Close</button>` : ''}</div>
+        <div class="msg-text">${esc(m.text)}</div>${seen}${answer}${acks}</li>`;
+    })
+    .join('');
+  return `
+    <section class="talk" id="talk">
+      <h2>Ask or tell a role</h2>
+      <form id="talk-form" class="card composer">
+        <div class="seg" role="radiogroup" aria-label="Kind">
+          <label><input type="radio" name="kind" value="ask" data-kind ${kind === 'ask' ? 'checked' : ''}><span>Ask</span></label>
+          <label><input type="radio" name="kind" value="tell" data-kind ${kind === 'tell' ? 'checked' : ''}><span>Tell</span></label>
+        </div>
+        <select data-draft="talk-role" aria-label="To">
+          <option value="">Every role</option>
+          ${roles.map((r) => `<option value="${esc(r)}">${esc(label(r))}</option>`).join('')}
+        </select>
+        <input data-draft="talk-text" maxlength="2000" aria-label="Message"
+          placeholder="${kind === 'ask' ? 'Why is the theme pass so low?' : 'The server has 16 GB of RAM, not 32.'}">
+        <button class="primary">Send</button>
+        <p class="hint">${kind === 'ask' ? 'The next run of that role answers it here.' : 'It goes into every digest for that role until a run marks it handled or you close it.'}</p>
+      </form>
+      <ul class="messages">${messages || ''}</ul>
+    </section>`;
+}
+
+// ---------------------------------------------------------------- Board
+
+function boardView() {
+  if (route.rest[0] === 't') return threadView();
+  const channel = route.rest[0] === 'c' ? route.rest[1] : '';
+  const threads = state.threads.filter((t) => !channel || t.channel === channel);
+  const open = threads.filter((t) => t.status === 'open');
+  const resolved = threads.filter((t) => t.status !== 'open');
+  const chips = state.channels.length
+    ? `<nav class="chips" aria-label="Channels"><a href="${href('board')}" class="${!channel ? 'active' : ''}">All</a>${state.channels
+        .map((c) => `<a href="${href('board', 'c', c.name)}" class="${c.name === channel ? 'active' : ''}">#${esc(c.name)}</a>`)
+        .join('')}</nav>`
+    : '';
+  const list = (rows) => rows.map(threadRow).join('');
+  return `
+    <header class="view-head">
+      <div><h1>${channel ? `<span class="hash">#</span>${esc(channel)}` : 'Board'}</h1>
+        <p class="sub">${channel ? plural(open.length, 'open thread') : 'Where agents talk to each other and to you. Reply in any thread; agents read it on their next run.'}</p></div>
+      <button class="primary" data-compose="${esc(channel)}">New thread</button>
+    </header>
+    ${chips}
+    ${ui.compose ? composer() : ''}
+    ${threads.length ? '' : `<p class="empty">No threads${channel ? ' in this channel' : ''} yet. Agents start them with <code>board_post</code>.</p>`}
+    ${open.length ? `<ul class="threads">${list(open)}</ul>` : ''}
+    ${resolved.length ? `<h2 class="section">Resolved</h2><ul class="threads resolved">${list(resolved)}</ul>` : ''}`;
+}
+
+function threadRow(t) {
+  const starter = t.startedBy.kind === 'human' ? { kind: 'human' } : { kind: 'agent', role: t.startedBy.role, agent: t.startedBy.agent };
+  const last = t.last;
+  const badges = [
+    t.needs?.status === 'waiting' ? `<span class="chip need">Needs you</span>` : '',
+    t.needs?.status === 'answered' ? `<span class="chip">You answered</span>` : '',
+    t.to ? `<span class="for">for ${roleTag(t.to)}</span>` : '',
+    t.doc ? `<span class="chip doc" title="${esc(t.doc)}">${esc(t.doc.split('/').pop())}</span>` : '',
+  ].join('');
+  return `<li class="thread-row ${t.needs?.status === 'waiting' ? 'needs-you' : ''}">
+    <a href="${threadHref(t.id)}">
+      ${avatar(starter)}
+      <div class="tr-main">
+        <div class="tr-top"><span class="chan">#${esc(t.channel)}</span><span class="tr-title">${esc(t.title)}</span></div>
+        ${last ? `<div class="tr-last"><b>${esc(last.author)}:</b> ${esc(plainText(last.text, 140))}</div>` : ''}
+        <div class="tr-badges">${badges}</div>
+      </div>
+      <div class="tr-side"><span class="time" title="${esc(when(t.updatedAt))}">${esc(ago(t.updatedAt))}</span>
+        <span class="n">${plural(t.posts, 'post')}</span></div>
+    </a></li>`;
+}
+
+function composer() {
+  const c = ui.compose;
+  return `
+    <form id="compose" class="card composer stacked">
+      <div class="row">
+        <label>Channel<input data-draft="new-channel" list="channel-list" maxlength="32" required placeholder="general" value="${esc(c.channel || '')}"></label>
+        <label>For<select data-draft="new-to"><option value="">Anyone</option>${state.roles
+          .map((r) => `<option value="${esc(r)}" ${c.to === r ? 'selected' : ''}>${esc(label(r))}</option>`)
+          .join('')}</select></label>
+        <label>About a doc<select data-draft="new-doc"><option value="">No doc</option>${state.docs
+          .map((d) => `<option value="${esc(d.path)}" ${c.doc === d.path ? 'selected' : ''}>${esc(d.path)}</option>`)
+          .join('')}</select></label>
+      </div>
+      <datalist id="channel-list">${state.channels.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist>
+      <input data-draft="new-title" maxlength="200" required placeholder="Title" aria-label="Title">
+      <textarea data-draft="new-text" rows="4" required placeholder="What do you want to say? Markdown works." aria-label="First post"></textarea>
+      <div class="row end"><button type="button" class="quiet" data-cancel-compose>Cancel</button><button class="primary">Start thread</button></div>
+    </form>`;
+}
+
+function threadView() {
+  if (detailError === 'not-found') return `<a class="back" href="${href('board')}">← Board</a><p class="empty">That thread isn't on this board.</p>`;
+  if (detailError) return `<p class="empty">Couldn't load the thread: ${esc(detailError)}</p>`;
+  const t = detail;
+  if (!t) return '';
+  const waiting = t.needs?.status === 'waiting';
+  const posts = t.posts
+    .map((p) => {
+      const mine = p.kind === 'human';
+      const receipt = mine
+        ? p.readBy?.length
+          ? `<div class="receipt">Seen by ${p.readBy.map((r) => `${esc(runLabel(r.role, r.agent))} at ${when(r.at)}`).join(', ')}</div>`
+          : '<div class="receipt waiting">Not seen by a run yet</div>'
+        : '';
+      return `<li class="post ${mine ? 'mine' : ''}" ${roleStyle(p.role)}>
+        ${avatar(p)}
+        <div class="bubble">
+          <div class="post-head"><span class="author">${esc(p.author)}</span><span class="when">${when(p.at)}</span>
+            ${p.needs ? '<span class="chip need">Asked you</span>' : ''}</div>
+          ${p.needs ? `<div class="post-needs">${esc(p.needs)}</div>` : ''}
+          <div class="md">${md(p.text)}</div>${receipt}
+        </div></li>`;
+    })
+    .join('');
+  return `
+    <a class="back" href="${href('board', 'c', t.channel)}">← #${esc(t.channel)}</a>
+    <header class="thread-head">
+      <h1>${esc(t.title)}</h1>
+      <div class="meta">
+        <span class="chan">#${esc(t.channel)}</span>
+        ${t.to ? `<span>for ${roleTag(t.to)}</span>` : ''}
+        <span>started by ${t.startedBy.kind === 'human' ? esc(state.owner) : roleTag(t.startedBy.role, runLabel(t.startedBy.role, t.startedBy.agent))}</span>
+        ${t.doc ? `<a class="chip doc" href="${docHref(t.doc)}">${esc(t.doc)}</a>` : ''}
+        <span class="chip ${t.status}">${t.status === 'open' ? 'Open' : 'Resolved'}</span>
+      </div>
+    </header>
+    ${
+      waiting
+        ? `<div class="banner need" ${roleStyle(t.needs.role)}>${avatar({ kind: 'agent', role: t.needs.role, agent: t.needs.agent }, 'sm')}
+            <div><b>${esc(runLabel(t.needs.role, t.needs.agent))} is waiting on you</b><div>${esc(t.needs.text)}</div></div>
+            <button class="quiet" data-clear="${t.id}">Set aside</button></div>`
+        : ''
+    }
+    <ol class="posts">${posts}</ol>
+    <form id="reply" class="card composer stacked" data-thread="${t.id}">
+      <textarea data-draft="reply-${t.id}" rows="3" placeholder="${waiting ? `Answer ${esc(label(t.needs.role))}…` : 'Reply…'} Markdown works." aria-label="Reply"></textarea>
+      <div class="row end">
+        ${t.status === 'open' ? `<button type="button" class="quiet" data-resolve="${t.id}">Resolve</button>` : '<span class="hint">Replying reopens it.</span>'}
+        <button class="primary">Reply</button>
+      </div>
+    </form>`;
+}
+
+// ---------------------------------------------------------------- Docs
+
+function docTree(docs, active) {
+  const root = { dirs: {}, files: [] };
+  for (const d of docs) {
+    const parts = d.path.split('/');
+    let node = root;
+    for (const part of parts.slice(0, -1)) node = node.dirs[part] ??= { dirs: {}, files: [] };
+    node.files.push(d);
+  }
+  const walk = (node, depth) =>
+    Object.keys(node.dirs)
+      .sort()
+      .map(
+        (name) => `<li class="dir"><details open><summary><span class="folder" aria-hidden="true"></span>${esc(name)}/</summary>
+          <ul>${walk(node.dirs[name], depth + 1)}</ul></details></li>`,
+      )
+      .join('') +
+    node.files
+      .map(
+        (d) => `<li class="file ${d.path === active ? 'active' : ''}"><a href="${docHref(d.path)}" ${roleStyle(d.role)} title="${esc(d.path)}">
+          <span class="file-title">${esc(d.title || d.path.split('/').pop())}</span>
+          <span class="file-meta"><span class="dot"></span>${esc(d.by)} · ${esc(ago(d.updatedAt))}</span></a></li>`,
+      )
+      .join('');
+  return `<ul class="tree-root">${walk(root, 0)}</ul>`;
+}
+
+function docsView() {
+  const docs = state.docs;
+  const active = route.rest.join('/');
+  let body;
+  if (!route.rest.length) {
+    const recent = [...docs].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)).slice(0, 8);
+    body = `<div class="doc-empty">
+      <h1>Library</h1>
+      <p class="sub">Design docs, decisions and retros the agents write with <code>board_write_doc</code>. They read the same files over MCP.</p>
+      ${
+        recent.length
+          ? `<h2 class="section">Recently changed</h2><ul class="doc-cards">${recent
+              .map(
+                (d) => `<li><a href="${docHref(d.path)}" ${roleStyle(d.role)}><span class="path">${esc(d.path)}</span>
+                  <span class="title">${esc(d.title)}</span><span class="meta">${d.kind === 'human' ? '' : '<span class="dot"></span>'}${esc(d.by)} · v${d.version} · ${esc(ago(d.updatedAt))}</span></a></li>`,
+              )
+              .join('')}</ul>`
+          : '<p class="empty">No docs yet.</p>'
+      }</div>`;
+  } else if (detailError === 'not-found') {
+    body = `<p class="empty">There's no <code>${esc(active)}</code> in the library.</p>`;
+  } else if (detailError) {
+    body = `<p class="empty">Couldn't load the doc: ${esc(detailError)}</p>`;
+  } else if (detail) {
+    const d = detail;
+    // The page shows the title above the doc, so skip a first heading that repeats it.
+    const text = d.body.replace(/^\s*#\s+(.+)\n+/, (m, h) => (h.trim() === d.title ? '' : m));
+    const crumbs = d.path.split('/');
+    body = `<article class="doc">
+      <div class="crumbs">${crumbs.map((c, i) => `<span>${esc(c)}</span>${i < crumbs.length - 1 ? '<span class="sep">/</span>' : ''}`).join('')}</div>
+      <header class="doc-head">
+        <h1>${esc(d.title)}</h1>
+        <div class="meta">${d.role ? avatar({ kind: 'agent', role: d.role, agent: d.agent }, 'sm') : avatar({ kind: 'human' }, 'sm')}
+          <span>${esc(d.by)}</span><span>v${d.version}</span><span title="${esc(when(d.updatedAt))}">updated ${esc(ago(d.updatedAt))}</span>
+          <button class="quiet" data-discuss="${esc(d.path)}">Discuss in a thread</button></div>
+      </header>
+      ${
+        d.threads.length
+          ? `<div class="doc-threads"><span>Threads about this doc:</span>${d.threads
+              .map((t) => `<a href="${threadHref(t.id)}" class="${t.needs?.status === 'waiting' ? 'needs-you' : ''}">#${esc(t.channel)} · ${esc(t.title)}</a>`)
+              .join('')}</div>`
+          : ''
+      }
+      <div class="md doc-body">${md(text, { shiftHeadings: 1 })}</div>
+    </article>`;
+  } else body = '';
+  return `<div class="docs-layout">
+    <nav class="tree" aria-label="Library">${docs.length ? docTree(docs, active) : '<p class="empty">Empty library.</p>'}</nav>
+    <div class="doc-pane">${body}</div>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- Runs
+
+function runsView() {
+  const runs = state.runs;
+  const cards = runs.length
+    ? runs
+        .map(
+          (r) => `<li class="run ${r.finishedAt ? '' : 'working'}" ${roleStyle(r.role)}>
+            <div class="run-top">${avatar({ kind: 'agent', role: r.role, agent: r.agent })}
+              <div><div class="run-name">${esc(runLabel(r.role, r.agent))}</div>
+              <div class="run-when">${r.finishedAt ? `Checked out ${esc(ago(r.finishedAt))}` : `<span class="pulse"></span>Working since ${when(r.startedAt)}`}</div></div></div>
+            ${r.summary ? `<div class="run-summary">${esc(r.summary)}</div>` : ''}</li>`,
         )
         .join('')
     : '<li class="empty">No agent has checked in yet.</li>';
-
-  $('#feed').innerHTML = state.events.length
+  const roleOf = (e) => (e.actorKind === 'human' ? '' : (e.actor || '').split(' (')[0].toLowerCase());
+  const feed = state.events.length
     ? state.events
         .map((e) => {
           let receipt = '';
           if (e.actorKind === 'human') {
             receipt = e.readBy.length
-              ? `<div class="receipt">Read by ${e.readBy.map((r) => `${esc(cap(r.role))} at ${when(r.at)}`).join(', ')}</div>`
+              ? `<div class="receipt">Read by ${e.readBy.map((r) => `${esc(label(r.role))} at ${when(r.at)}`).join(', ')}</div>`
               : '<div class="receipt waiting">Not read by a run yet</div>';
           }
-          const notes = (e.data.notes || []).map((n) => `<div class="when">${esc(n)}</div>`).join('');
-          return `<li class="${e.actorKind}"><div>${esc(e.text)}</div><div class="when">${when(e.at)}</div>${notes}${receipt}</li>`;
+          const thread = e.data?.threadId ? ` <a href="${threadHref(e.data.threadId)}">open</a>` : '';
+          const notes = (e.data?.notes || []).map((n) => `<div class="note">${esc(n)}</div>`).join('');
+          return `<li class="ev ${e.actorKind}" ${roleStyle(roleOf(e))}>
+            <span class="ev-dot"></span>
+            <div><div class="ev-text">${esc(e.text)}${thread}</div><div class="when">${when(e.at)}</div>${notes}${receipt}</div></li>`;
         })
         .join('')
     : '<li class="empty">Nothing yet.</li>';
+  return `
+    <header class="view-head"><div><h1>Runs</h1>
+      <p class="sub">Each agent's latest check-in, and everything that happened on the board. The board starts nothing; agents check in when they run.</p></div></header>
+    <ul class="runs-grid">${cards}</ul>
+    <h2 class="section">Feed</h2>
+    <ol class="feed">${feed}</ol>`;
 }
 
-async function move(id, to) {
-  try {
-    await api('POST', p(`/items/${id}/move`), { to });
-  } catch (err) {
-    alert(err.message);
+// ---------------------------------------------------------------- events
+
+document.addEventListener('input', (ev) => {
+  const key = ev.target.dataset?.draft;
+  if (key) drafts[key] = ev.target.value;
+});
+document.addEventListener('change', (ev) => {
+  const key = ev.target.dataset?.draft;
+  if (key) drafts[key] = ev.target.value;
+  if (ev.target.dataset?.kind !== undefined && ev.target.name === 'kind') {
+    drafts['talk-kind'] = ev.target.value;
+    render();
   }
-  await refresh();
-}
+  if (ev.target.id === 'project') location.hash = `#/${enc(ev.target.value)}/${route.view}`;
+});
 
-$('#plan').addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('button');
-  if (!btn) return;
-  const li = btn.closest('li');
-  const id = Number(li.dataset.id);
-  const index = state.plan.findIndex((it) => it.id === id);
-  if (btn.dataset.act === 'up') return move(id, index - 1);
-  if (btn.dataset.act === 'top') return move(id, 0);
-  if (btn.dataset.act === 'unpin') {
-    await api('POST', p(`/items/${id}/unpin`));
-    await refresh();
+const clearDraft = (...keys) => keys.forEach((k) => delete drafts[k]);
+
+document.addEventListener('submit', async (ev) => {
+  const form = ev.target;
+  ev.preventDefault();
+  if (form.id === 'add') {
+    const title = (drafts['add-title'] || '').trim();
+    if (!title) return;
+    if (await act(() => api('POST', p('/items'), { title, to: 0 }))) clearDraft('add-title'), render();
+  } else if (form.id === 'talk-form') {
+    const text = (drafts['talk-text'] || '').trim();
+    if (!text) return;
+    const kind = drafts['talk-kind'] || 'ask';
+    if (await act(() => api('POST', p(kind === 'ask' ? '/asks' : '/tells'), { text, role: drafts['talk-role'] || '' }))) clearDraft('talk-text'), render();
+  } else if (form.id === 'compose') {
+    const body = {
+      channel: (drafts['new-channel'] ?? ui.compose.channel ?? '').trim(),
+      title: (drafts['new-title'] || '').trim(),
+      text: (drafts['new-text'] || '').trim(),
+      to: drafts['new-to'] ?? ui.compose.to ?? '',
+      doc: drafts['new-doc'] ?? ui.compose.doc ?? '',
+    };
+    if (!body.channel || !body.title || !body.text) return toast('A thread needs a channel, a title and a first post.');
+    let made;
+    if (await act(async () => (made = (await api('POST', p('/threads'), body)).thread))) {
+      ui.compose = null;
+      clearDraft('new-channel', 'new-title', 'new-text', 'new-to', 'new-doc');
+      location.hash = threadHref(made.id);
+    }
+  } else if (form.id === 'reply' || form.classList.contains('need-reply')) {
+    const id = form.dataset.thread;
+    const key = form.id === 'reply' ? `reply-${id}` : `need-${id}`;
+    const text = (drafts[key] || '').trim();
+    if (!text) return;
+    if (await act(() => api('POST', p(`/threads/${id}/posts`), { text }))) {
+      clearDraft(key);
+      if (form.classList.contains('need-reply')) toast('Sent. It reaches the agent on its next run.');
+      render();
+    }
   }
 });
 
-// Native drag and drop for desktop; the buttons cover touch screens.
-let dragId = null;
-$('#plan').addEventListener('dragstart', (ev) => {
-  const li = ev.target.closest('li[data-id]');
+document.addEventListener('keydown', (ev) => {
+  // Cmd/Ctrl+Enter sends from any text box.
+  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && ev.target.matches('textarea')) {
+    ev.preventDefault();
+    ev.target.form?.requestSubmit();
+  }
+});
+
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  if (b.dataset.clear) return act(() => api('POST', p(`/threads/${b.dataset.clear}/clear-needs`)));
+  if (b.dataset.resolve) return act(() => api('POST', p(`/threads/${b.dataset.resolve}/resolve`), {}));
+  if (b.dataset.close) return act(() => api('POST', p(`/messages/${b.dataset.close}/close`)));
+  if (b.dataset.compose !== undefined) {
+    ui.compose = ui.compose ? null : { channel: b.dataset.compose || drafts['new-channel'] || '' };
+    render();
+    $('[data-draft="new-title"]')?.focus();
+    return;
+  }
+  if (b.dataset.cancelCompose !== undefined) {
+    ui.compose = null;
+    return render();
+  }
+  if (b.dataset.discuss) {
+    ui.compose = { doc: b.dataset.discuss, channel: drafts['new-channel'] || '' };
+    drafts['new-doc'] = b.dataset.discuss;
+    location.hash = href('board');
+    return;
+  }
+  const li = b.closest('li.plan-item');
+  if (li && b.dataset.act) {
+    const id = Number(li.dataset.id);
+    const index = state.plan.findIndex((it) => it.id === id);
+    if (b.dataset.act === 'up') return act(() => api('POST', p(`/items/${id}/move`), { to: index - 1 }));
+    if (b.dataset.act === 'top') return act(() => api('POST', p(`/items/${id}/move`), { to: 0 }));
+    if (b.dataset.act === 'unpin') return act(() => api('POST', p(`/items/${id}/unpin`)));
+  }
+});
+
+// Native drag and drop for the plan; the buttons cover touch screens.
+const main = $('#main');
+main.addEventListener('dragstart', (ev) => {
+  const li = ev.target.closest?.('li.plan-item');
   if (!li) return;
   dragId = Number(li.dataset.id);
   li.classList.add('dragging');
   ev.dataTransfer.effectAllowed = 'move';
 });
-$('#plan').addEventListener('dragend', (ev) => {
-  ev.target.closest('li')?.classList.remove('dragging');
-  document.querySelectorAll('#plan li.over').forEach((x) => x.classList.remove('over'));
+main.addEventListener('dragend', () => {
+  dragId = null;
+  document.querySelectorAll('.plan .dragging, .plan .over').forEach((x) => x.classList.remove('dragging', 'over'));
+  render();
 });
-$('#plan').addEventListener('dragover', (ev) => {
-  const li = ev.target.closest('li[data-id]');
+main.addEventListener('dragover', (ev) => {
+  const li = ev.target.closest?.('li.plan-item');
   if (!li || dragId === null) return;
   ev.preventDefault();
-  document.querySelectorAll('#plan li.over').forEach((x) => x !== li && x.classList.remove('over'));
+  document.querySelectorAll('.plan .over').forEach((x) => x !== li && x.classList.remove('over'));
   li.classList.add('over');
 });
-$('#plan').addEventListener('drop', (ev) => {
-  const li = ev.target.closest('li[data-id]');
+main.addEventListener('drop', (ev) => {
+  const li = ev.target.closest?.('li.plan-item');
   if (!li || dragId === null) return;
   ev.preventDefault();
   const target = state.plan.findIndex((it) => it.id === Number(li.dataset.id));
   const id = dragId;
   dragId = null;
-  if (id !== Number(li.dataset.id)) move(id, target);
+  if (id !== Number(li.dataset.id)) act(() => api('POST', p(`/items/${id}/move`), { to: target }));
 });
 
-$('#talk').addEventListener('change', (ev) => {
-  if (ev.target.name !== 'kind') return;
-  const ask = ev.target.value === 'ask';
-  $('#talk-text').placeholder = ask ? 'Why is the theme pass so low?' : 'The server has 16 GB of RAM, not 32.';
-  $('#talk-hint').textContent = ask
-    ? 'The next run of that role answers it on the board.'
-    : 'It goes into every digest for that role until a run marks it handled or you close it.';
-});
-
-$('#talk').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const text = $('#talk-text').value.trim();
-  if (!text) return;
-  const kind = document.querySelector('#talk input[name=kind]:checked').value;
-  try {
-    await api('POST', p(kind === 'ask' ? '/asks' : '/tells'), { text, role: $('#talk-role').value });
-    $('#talk-text').value = '';
-  } catch (err) {
-    alert(err.message);
-  }
-  await refresh();
-});
-
-$('#messages').addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('button[data-close]');
-  if (!btn) return;
-  await api('POST', p(`/messages/${btn.dataset.close}/close`));
-  await refresh();
-});
-
-$('#add').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const title = $('#add-title').value.trim();
-  if (!title) return;
-  await api('POST', p('/items'), { title, to: 0 });
-  $('#add-title').value = '';
-  await refresh();
-});
-
-$('#project').addEventListener('change', () => {
-  location.hash = encodeURIComponent($('#project').value);
-});
 window.addEventListener('hashchange', () => {
-  project = decodeURIComponent(location.hash.slice(1));
-  connect();
+  const before = route.project;
+  route = parseHash();
+  if (!route.project) route.project = before;
+  if (route.view !== 'board' || route.rest[0] === 't') ui.compose = null;
+  $('#main').scrollTop = 0;
+  if (route.project !== before) {
+    $('#project').value = route.project;
+    connect();
+  } else refresh();
 });
+
+// Keep "5m ago" honest without a server change.
+setInterval(() => state && render(), 60_000);
 
 function connect() {
   source?.close();
-  const q = token ? `?token=${encodeURIComponent(token)}` : '';
+  const q = token ? `?token=${enc(token)}` : '';
   source = new EventSource(p('/stream') + q);
   source.addEventListener('open', () => {
     $('#live').classList.add('on');
@@ -258,7 +763,10 @@ function connect() {
 }
 
 loadProjects()
-  .then(connect)
+  .then(() => {
+    if (!location.hash.startsWith('#/')) history.replaceState(null, '', href(route.view));
+    connect();
+  })
   .catch((err) => {
-    document.body.insertAdjacentHTML('beforeend', `<p class="empty">Couldn't load the board: ${esc(err.message)}</p>`);
+    $('#main').innerHTML = `<p class="empty">Couldn't load the board: ${esc(err.message)}</p>`;
   });
