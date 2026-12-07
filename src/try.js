@@ -27,6 +27,8 @@ server.listen(port, '127.0.0.1', async () => {
   try {
     await agents.seed(async (text, role) => store.humanMessage(project, 'ask', { text, role }), {
       ownerNote: async (text, category) => store.remember(project, { text, category }),
+      ownerDeclare: async (t) => store.declareType(project, t),
+      ownerItem: async (it) => store.putNode(project, it),
     });
   } catch (err) {
     console.error('Loading the sample data failed:', err);

@@ -99,7 +99,7 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
     // Agent side: any agent key (or the owner) acts as the role it declares.
     if (r === 'POST /runs') {
       const b = await body();
-      ctx.role = normRole(b.role);
+      ctx.role = normRole(b.role) || 'session';
       ctx.agent = String(b.name ?? '').trim().slice(0, 40);
       return reply(201, store.startRun(project, b.role, { agent: b.name }));
     }
@@ -139,7 +139,11 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
     if ((x = rest.match(/^\/threads\/(\d+)$/)) && method === 'GET') return ok({ thread: store.thread(project, Number(x[1])) });
     if (r === 'GET /needs') return ok({ needs: store.needs(project) });
     if (r === 'GET /docs') return ok({ docs: store.docs(project) });
-    if ((x = rest.match(/^\/docs\/(.+)$/)) && method === 'GET') return ok({ doc: store.doc(project, decodeURIComponent(x[1])) });
+    if ((x = rest.match(/^\/docs\/(.+)$/)) && method === 'GET') {
+      const v = query?.get('version');
+      if (v) return ok({ doc: store.docVersion(project, decodeURIComponent(x[1]), v) });
+      return ok({ doc: store.doc(project, decodeURIComponent(x[1])) });
+    }
     if (r === 'POST /threads') {
       const b = await body();
       author(ctx, project, b, who);
@@ -190,7 +194,7 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
       const recordOnly = b.record_only ?? b.recordOnly;
       return ok({
         node: store.putNode(project, {
-          runId: b.run || undefined, path: decodeURIComponent(x[1]), title: b.title, kind: b.kind, status: b.status, summary: b.summary,
+          runId: b.run || undefined, path: decodeURIComponent(x[1]), title: b.title, kind: b.kind, status: b.status, fields: b.fields, summary: b.summary,
           recordOnly: recordOnly === undefined ? undefined : recordOnly === true,
         }),
       });
@@ -221,6 +225,33 @@ export function createBoardServer({ store, token, auth, mcp = false, origins = [
     if ((x = rest.match(/^\/categories\/([^/]+)\/(accept|decline)$/)) && method === 'POST') {
       needOwner(who);
       return ok({ category: store.decideCategory(project, decodeURIComponent(x[1]), x[2] === 'accept') });
+    }
+    // Declared types and links. Agents propose types; the owner declares,
+    // accepts and declines them. Anyone links; agents can't remove the owner's links.
+    if (r === 'GET /types') return ok({ item: store.types(project, 'item'), link: store.types(project, 'link') });
+    if (r === 'POST /types') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return reply(201, { type: store.declareType(project, { ...b, runId: b.run || undefined }) });
+    }
+    if ((x = rest.match(/^\/types\/([^/]+)\/([^/]+)\/(accept|decline)$/)) && method === 'POST') {
+      needOwner(who);
+      return ok({ type: store.decideType(project, decodeURIComponent(x[1]), decodeURIComponent(x[2]), x[3] === 'accept') });
+    }
+    if (r === 'GET /links') {
+      const ref = query?.get('ref');
+      if (!ref) throw new BoardError(400, 'ref is required, like ?ref=lantern/LAN-1 or ?ref=thread:5');
+      return ok({ links: store.linksFor(project, ref) });
+    }
+    if (r === 'POST /links') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return reply(201, { link: store.addLink(project, { runId: b.run || undefined, from: b.from, type: b.type, to: b.to, note: b.note }) });
+    }
+    if ((x = rest.match(/^\/links\/(\d+)\/remove$/)) && method === 'POST') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return ok({ link: store.removeLink(project, Number(x[1]), { runId: b.run || undefined }) });
     }
     if (r === 'GET /search') {
       const kinds = String(query?.get('kinds') || '').split(',').map((k) => k.trim()).filter(Boolean);

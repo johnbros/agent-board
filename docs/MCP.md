@@ -42,6 +42,7 @@ Every file is available two ways: as an MCP resource at `board://<path>`, and th
 | `work.md` | The work tree, with note and session counts. |
 | `work/<path>.md` | One spot in the tree: what's under it, its notes, its sessions. |
 | `categories.md` | Note categories, and ones waiting on the owner. |
+| `types.md` | Item types and link types the owner declared, and ones waiting on the owner. |
 | `memory/<category>.md` | Every note in one category. |
 | `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md`, `docs/memory.md` | The detail, read when the run needs it. |
 
@@ -57,9 +58,11 @@ The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs 
 | `board_start_work` | Say what you're working on as a work tree path (`lantern/rc-4.2/LAN-212`). Creates new tiers, records the session, starts a run (role `session`) if there isn't one, and returns the spot's notes, the notes above it, the owner's board-wide notes, earlier sessions and related hits. |
 | `board_remember` | File a short note in an accepted category. Goes on the spot you're working on; `how-i-work` and `tools` notes go board-wide. `replaces` retires an older note. |
 | `board_recall` | Full-text search over notes, library docs, posts and the work tree. Read only. |
-| `board_work_item` | Add or update a spot without working on it: other people's tickets (`record_only`), status, a summary. |
-| `board_propose_category` | Propose a note category. The owner accepts or declines it. |
-| `board_start_run` | Start a run as any role, with an optional `name` for subagents of one role. A new role appears on first use. Returns the digest and records the owner's receipts. |
+| `board_work_item` | Add or update a spot without working on it: other people's tickets (`record_only`), its type, status, fields, a summary. |
+| `board_link` | Link two things (work paths, `note:N`, `thread:N`, `doc:path`) with a declared link type such as `blocks` or `depends-on`. Shows both ways. |
+| `board_unlink` | Remove a link by id. Agents can't remove the owner's links. |
+| `board_propose` | Propose a note category, an item type (statuses, closed ones, fields) or a link type. The owner accepts or declines it. |
+| `board_start_run` | Start a run, with an optional role label and an optional `name` for subagents. Without a role the run is a plain session. Returns the digest and records the owner's receipts. |
 | `board_post_plan` | Post the ranked plan. Returns notes (pinned items you ranked elsewhere) and the plan as it stands. |
 | `board_set_status` | `doing`, `done`, `planned` or `dropped`, by item key. |
 | `board_answer` | Answer one of the owner's questions. |

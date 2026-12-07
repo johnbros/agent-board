@@ -530,3 +530,32 @@ a.doclink code { color: var(--accent); }
 .hit-snip mark, .note-card mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
 .count .pending { color: var(--need); font-weight: 700; }
 @media (max-width: 760px) { .cats li { grid-template-columns: 1fr; gap: 2px; } }
+
+/* Declared types and links. */
+.chip-select { width: auto; padding: 2px 8px; font-size: 12.5px; border-radius: 999px; background: var(--sunk); }
+.chip-select.open { color: var(--ok); }
+.statuses { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 0 6px; }
+.statuses .sep { color: var(--faint); }
+.proposals li.closed { opacity: 0.6; background: var(--sunk); border-color: var(--line); }
+.types-pane .proposals li:not(:has(button.primary)) { background: var(--panel); border-color: var(--line); }
+.type-form { display: grid; gap: 8px; margin: 4px 0 22px; }
+.type-form .row, .link-form .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.type-form .row > input, .type-form .row > select { flex: 1 1 200px; }
+.type-form .row.end { justify-content: flex-end; }
+.node-fields dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: center; margin: 0 0 8px; }
+.node-fields dt { color: var(--muted); font-size: 13px; }
+.node-fields dd { margin: 0; display: flex; gap: 8px; align-items: center; }
+.node-fields dd input, .node-fields dd select { max-width: 320px; }
+.node-fields .row.end { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.links { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; }
+.links .link { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.links .link.blocking { border-color: var(--need-line); background: var(--need-bg); }
+.links .link.closed a { text-decoration: line-through; color: var(--muted); }
+.link-label { font-size: 12px; font-weight: 650; color: var(--muted); min-width: 80px; }
+.links .link button.icon { margin-left: auto; padding: 0 6px; }
+.link-form { margin: 0 0 18px; }
+.link-form input { flex: 1 1 240px; }
+.thread-links { margin: 0 0 12px; }
+.versions { margin-top: 18px; color: var(--muted); }
+.versions ul { list-style: none; padding: 0; display: grid; gap: 6px; }
+.version-body:not(:empty) { border-left: 3px solid var(--line); padding-left: 12px; margin-top: 6px; color: var(--text); }

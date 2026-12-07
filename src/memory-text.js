@@ -7,10 +7,14 @@ export function workContextText(ctx, { owner = 'the owner', via = 'mcp' } = {}) 
   const note = (n) => `- [${n.id}] (${n.category}${n.on && n.on !== w.path ? `, on ${n.on}` : ''}; ${n.by}, ${n.updatedAt.slice(0, 10)}) ${n.title ? `**${oneLine(n.title)}**: ` : ''}${oneLine(n.text)}`;
   const lines = [`# Working on ${w.path}${w.title !== w.name ? `: ${oneLine(w.title)}` : ''}`, ''];
   if (ctx.chain.length) lines.push(`Under: ${ctx.chain.map((c) => (c.title !== c.name ? `${c.name} (${oneLine(c.title)})` : c.name)).join(' > ')}`);
-  const facts = [w.kind && `kind: ${w.kind}`, `status: ${w.status}`, w.recordOnly && 'record only: someone else is working on this'].filter(Boolean);
+  const facts = [w.kind && `type: ${w.kind}`, `status: ${w.status}${w.closed ? ' (closed)' : ''}`, w.recordOnly && 'record only: someone else is working on this'].filter(Boolean);
   lines.push(facts.join(', '));
+  lines.push(...fieldLines(w));
   if (w.summary) lines.push('', w.summary);
   lines.push('');
+  if (ctx.blockedBy?.length) {
+    lines.push('## Held up by', ...ctx.blockedBy.map((l) => `- ${linkLine(l)}`), 'Check these before going far; they may change what you build.', '');
+  }
   if (ctx.board.length) {
     lines.push(`## What ${owner} wants every session to know`, ...ctx.board.map(note), '');
   }
@@ -22,6 +26,8 @@ export function workContextText(ctx, { owner = 'the owner', via = 'mcp' } = {}) 
   if (ctx.children.length) {
     lines.push(`## Under ${w.name}`, ...ctx.children.map((c) => `- ${c.path}${c.title !== c.name ? `: ${oneLine(c.title)}` : ''} (${c.status}${c.recordOnly ? ', record only' : ''})`), '');
   }
+  const others = (ctx.links || []).filter((l) => !l.blocking);
+  if (others.length) lines.push('## Linked', ...others.map((l) => `- ${linkLine(l)}`), '');
   if (ctx.related.length) {
     lines.push('## Related elsewhere on the board', ...ctx.related.map((h) => `- ${hitLine(h)}`), '');
   }
@@ -59,7 +65,7 @@ export function workTreeText(tree) {
     '# Work tree',
     '',
     ...tree.map((n) => {
-      const tags = [n.status !== 'open' && n.status, n.recordOnly && 'record only', n.notes && `${n.notes} note${n.notes === 1 ? '' : 's'}`, n.sessions && `${n.sessions} session${n.sessions === 1 ? '' : 's'}`]
+      const tags = [n.kind, n.status !== 'open' && n.status, n.recordOnly && 'record only', n.notes && `${n.notes} note${n.notes === 1 ? '' : 's'}`, n.sessions && `${n.sessions} session${n.sessions === 1 ? '' : 's'}`]
         .filter(Boolean)
         .join(', ');
       return `${'  '.repeat(n.depth)}- ${n.name}${n.title !== n.name ? `: ${oneLine(n.title)}` : ''}${tags ? ` (${tags})` : ''}`;
@@ -73,10 +79,12 @@ export function nodeText(n) {
   const lines = [`# ${n.path}${n.title !== n.name ? `: ${oneLine(n.title)}` : ''}`, ''];
   if (n.chain.length) lines.push(`- under: ${n.chain.map((c) => c.path).join(' > ')}`);
   lines.push(`- status: ${n.status}`);
-  if (n.kind) lines.push(`- kind: ${n.kind}`);
+  if (n.kind) lines.push(`- type: ${n.kind}${n.spec ? ` (statuses: ${[...n.spec.statuses, 'archived'].join(', ')})` : ''}`);
+  for (const f of fieldLines(n)) lines.push(f);
   if (n.recordOnly) lines.push('- record only: someone else is working on this; kept so the tree is complete');
   if (n.summary) lines.push('', n.summary);
   lines.push('');
+  if (n.links?.length) lines.push('## Links', ...n.links.map((l) => `- ${linkLine(l)}`), '');
   if (n.children.length) lines.push('## Under it', ...n.children.map((c) => `- ${c.path}${c.title !== c.name ? `: ${oneLine(c.title)}` : ''} (${c.status}${c.recordOnly ? ', record only' : ''})`), '');
   const lasting = n.notes.filter((x) => x.lifespan === 'lasting');
   const working = n.notes.filter((x) => x.lifespan === 'working');
@@ -106,7 +114,7 @@ export function categoriesText(cats) {
   const lines = ['# Note categories', '', 'File notes in one of these with board_remember.', '', ...accepted.map(line)];
   if (proposed.length) lines.push('', '## Waiting on the owner', ...proposed.map((c) => `- ${c.name}: ${c.description} (proposed by ${c.proposedBy}${c.reason ? `: ${oneLine(c.reason)}` : ''})`));
   if (declined.length) lines.push('', '## Declined; do not propose again', ...declined.map((c) => `- ${c.name}: ${c.description}`));
-  lines.push('', 'If none fits and the same kind of note keeps coming up, propose one with board_propose_category. Read docs/memory.md first.');
+  lines.push('', 'If none fits and the same kind of note keeps coming up, propose one with board_propose. Read docs/memory.md first.');
   return lines.join('\n');
 }
 
@@ -127,4 +135,56 @@ function oneLine(s) {
 
 function clip(s, n) {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+function fieldLines(w) {
+  return Object.entries(w.fields || {}).map(([k, v]) => `- ${k}: ${oneLine(String(v))}`);
+}
+
+/** Where a link's other end reads at, for an agent. */
+export function refPath(o) {
+  if (o.kind === 'work') return `work/${o.path}.md`;
+  if (o.kind === 'note') return `note ${o.id}`;
+  if (o.kind === 'thread') return `threads/${o.id}.md`;
+  if (o.kind === 'doc') return `library/${o.path}`;
+  return o.ref;
+}
+
+/** One link from this end: "blocked by work/lantern/LAN-219.md "title" (doing) [link 3]". */
+export function linkLine(l) {
+  const o = l.other;
+  const state = o.kind === 'work' ? ` (${o.status}${o.open === false ? ', closed' : ''})` : o.kind === 'thread' && o.ask ? ` (ask, ${o.open ? 'waiting on the owner' : 'answered'})` : '';
+  return `${l.label} ${refPath(o)} "${oneLine(o.title)}"${state}${l.note ? `: ${oneLine(l.note)}` : ''} [link ${l.id}]`;
+}
+
+/** Item types and link types, for an agent choosing or proposing one. */
+export function typesText(itemTypes, linkTypes) {
+  const item = (t) => {
+    const s = t.spec;
+    const fields = s.fields?.length ? `; fields: ${s.fields.map((f) => `${f.name} (${f.type}${f.choices ? `: ${f.choices.join('|')}` : ''})`).join(', ')}` : '';
+    return `- **${t.name}**: ${t.description} Statuses: ${s.statuses.join(' > ')} (closed: ${s.closed.join(', ')})${fields}.`;
+  };
+  const link = (t) => `- **${t.name}** / ${t.spec.inverse}: ${t.description}${t.spec.blocking ? ` Holds up the ${t.spec.blocking === 'to' ? 'other end' : 'end it starts from'} until that is done.` : ''}`;
+  const section = (title, rows, fn) => {
+    const ok = rows.filter((t) => t.status === 'accepted');
+    const prop = rows.filter((t) => t.status === 'proposed');
+    const out = [`## ${title}`, ...(ok.length ? ok.map(fn) : ['None declared.'])];
+    if (prop.length) out.push('', `Waiting on the owner: ${prop.map((t) => `${t.name} (by ${t.proposedBy})`).join(', ')}`);
+    const dec = rows.filter((t) => t.status === 'declined');
+    if (dec.length) out.push('', `Declined or switched off; do not propose again: ${dec.map((t) => t.name).join(', ')}`);
+    return out;
+  };
+  return [
+    '# Types on this board',
+    '',
+    'The board assumes no workflow. These are the kinds of work items and links this board has declared; the board enforces them.',
+    '',
+    ...section('Item types', itemTypes, item),
+    'Items with no type are open, done or archived. Any item can be archived.',
+    '',
+    ...section('Link types', linkTypes, link),
+    '',
+    'Link with board_link, like from "lantern/LAN-237", type "depends-on", to "lantern/LAN-219". Ends can be work paths, note:12, thread:5 or doc:design/gate.md.',
+    'If none fits and the same need keeps coming up, propose one with board_propose. Read docs/memory.md first.',
+  ].join('\n');
 }

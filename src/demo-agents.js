@@ -54,6 +54,22 @@ export function workPath(it) {
   const seg = String(it.key).replace(/[^\p{L}\p{N}._-]+/gu, '-').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\.\.+/g, '.').slice(0, 64);
   return `lantern/${seg || 'item'}`;
 }
+// One way to organize, as an example: the board itself assumes none of it.
+const EXAMPLE_TYPES = [
+  {
+    family: 'item', name: 'release', description: 'A version that ships together.',
+    statuses: ['planned', 'cutting', 'shipped'], closed: ['shipped'], fields: [{ name: 'ships', type: 'date' }],
+  },
+  {
+    family: 'item', name: 'ticket', description: 'One piece of work in the tracker.',
+    statuses: ['todo', 'doing', 'in-review', 'done', 'wont-do'], closed: ['done', 'wont-do'],
+    fields: [{ name: 'pr', type: 'url' }, { name: 'size', type: 'choice', choices: ['small', 'medium', 'large'] }],
+  },
+  {
+    family: 'item', name: 'investigation', description: 'Digging into something to come back to.',
+    statuses: ['open', 'parked', 'closed'], closed: ['closed'],
+  },
+];
 const COPY_QUESTION = 'Should a copied notebook start private, or keep the sharing of the one it came from?';
 
 export class DemoAgents {
@@ -70,6 +86,8 @@ export class DemoAgents {
     this.story = { done: new Set(), threads: {}, corpus: 71, retroRuns: 0 };
     // Threads where some role is waiting on the owner: id -> role.
     this.waitingOn = new Map();
+    // The example item types this board has declared.
+    this.kinds = new Set();
     // Threads this side knows are resolved; agents don't post there (it would reopen them).
     this.closed = new Set();
     this.pending = [];
@@ -143,9 +161,17 @@ export class DemoAgents {
   }
 
   /** The morning try mode opens with. ownerAsk is the human's part. */
-  async seed(ownerAsk, { ownerNote } = {}) {
+  async seed(ownerAsk, { ownerNote, ownerDeclare, ownerItem } = {}) {
     if (ownerNote) {
       await ownerNote('Keep pull requests to one concern each, and say in the description what you did not test.', 'how-i-work');
+    }
+    if (ownerDeclare) for (const t of EXAMPLE_TYPES) {
+      await ownerDeclare(t);
+      this.kinds.add(t.name);
+    }
+    if (ownerItem) {
+      const ships = new Date(this.today().getTime() + 11 * 864e5).toLocaleDateString('en-CA');
+      await ownerItem({ path: 'lantern/rc-4.2', title: 'Release 4.2', kind: 'release', status: 'cutting', fields: { ships } });
     }
     await this.run('planning', { items: SEED_PLAN });
     await ownerAsk('Why is gate work above the theme pass?', 'planning');
@@ -159,6 +185,11 @@ export class DemoAgents {
     await this.run('search');
     // The rotation carries on with Retro, then Planning again.
     this.turn = ROTATION.findIndex((r) => r.role === 'retro');
+  }
+
+  /** The example item type for a work path, if this board declared it. */
+  kindFor(path) {
+    return path.includes('/LAN-') && this.kinds.has('ticket') ? 'ticket' : undefined;
   }
 
   once(beat) {
@@ -175,6 +206,8 @@ export class DemoAgents {
   async hydrate(mcp) {
     if (this.hydrated) return;
     this.hydrated = true;
+    const types = await mcp.read('types.md').catch(() => '');
+    for (const t of EXAMPLE_TYPES) if (types.includes(`**${t.name}**`)) this.kinds.add(t.name);
     const lines = [];
     for (const ch of ['planning', 'dev', 'search', 'retro']) {
       try {
@@ -311,7 +344,10 @@ export class DemoAgents {
     const doing = plan.find((it) => it.status === 'doing' && it.key === this.working.get(name));
     // The gate can't finish while QA waits on the owner about copies.
     const gateBlocked = name === 'gate' && doing?.key === SEED_PLAN[0].key && this.waitingOn.has(this.story.threads.gate);
-    if (doing) await mcp.call('board_start_work', { on: workPath(doing), title: doing.title });
+    if (doing) {
+      await mcp.call('board_start_work', { on: workPath(doing), title: doing.title, kind: this.kindFor(workPath(doing)) });
+      if (this.kindFor(workPath(doing))) await mcp.call('board_work_item', { path: workPath(doing), status: 'doing' });
+    }
     if (doing && !gateBlocked) {
       await mcp.call('board_set_status', { key: doing.key, status: 'done', note: 'finished (demo)' });
       await mcp.call('board_work_item', { path: workPath(doing), status: 'done', summary: `Finished and merged by Dev (${name}). (demo)` });
@@ -327,7 +363,8 @@ export class DemoAgents {
       const next = plan.find((it) => it.status === 'planned' && mine(it));
       if (!next) out.push('found no dev work');
       else {
-        await mcp.call('board_start_work', { on: workPath(next), title: next.title, kind: workPath(next).includes('/LAN-') ? 'ticket' : 'task' });
+        await mcp.call('board_start_work', { on: workPath(next), title: next.title, kind: this.kindFor(workPath(next)) });
+        if (this.kindFor(workPath(next))) await mcp.call('board_work_item', { path: workPath(next), status: 'doing' });
         await mcp.call('board_set_status', { key: next.key, status: 'doing' });
         this.working.set(name, next.key);
         out.push(`picked up "${clip(next.title)}" (#${plan.indexOf(next) + 1})`);
@@ -367,10 +404,12 @@ export class DemoAgents {
           `The reasoning is in \`library/${CONFLICTS_DOC}\`. Say so here if that’s wrong; otherwise I build it next run. (demo)`,
       });
       this.remember(id, 'dev', 'editor', 'inline');
-      await mcp.call('board_remember', {
+      const noted = await mcp.call('board_remember', {
         category: 'decision',
         text: `Sync conflicts show as a marker on the paragraph plus a list under the editor, not pop-ups: pop-ups interrupt typing. See \`library/${CONFLICTS_DOC}\`. (demo)`,
       });
+      const noteId = Number(noted.match(/\[(\d+)\]/)?.[1]);
+      if (noteId && id) await mcp.call('board_link', { from: `note:${noteId}`, type: 'decided-in', to: `thread:${id}` });
       out.push('recorded decision 0012 on sync conflicts');
     }
     return out;
@@ -408,8 +447,11 @@ export class DemoAgents {
         ].join('\n'),
         needs_you: COPY_QUESTION,
       }, 'qa');
-      await mcp.call('board_work_item', { path: 'lantern/rc-4.2/LAN-230', title: 'Export a notebook to PDF', kind: 'ticket', record_only: true, summary: 'Dana’s ticket. In the same release, so it’s here for the record. (demo)' });
-      await mcp.call('board_propose_category', {
+      await mcp.call('board_work_item', { path: 'lantern/rc-4.2/LAN-230', title: 'Export a notebook to PDF', kind: this.kindFor('lantern/rc-4.2/LAN-230'), record_only: true, summary: 'Dana’s ticket. In the same release, so it’s here for the record. (demo)' });
+      // The copy step can't be built until the owner answers, and start work on the ticket says so.
+      await mcp.call('board_link', { from: 'lantern/rc-4.2/LAN-212', type: 'depends-on', to: `ask:${gate.id}`, note: 'The copy step waits on who can see a copy. (demo)' });
+      await mcp.call('board_propose', {
+        what: 'category',
         name: 'test-data',
         description: 'Test accounts, sample notebooks and fixtures, and where to find them.',
         reason: 'Every QA run starts by hunting for a shared notebook with two members. (demo)',
@@ -443,7 +485,7 @@ export class DemoAgents {
         ].join('\n'),
       });
       this.remember(id, 'search', '', 'corpus');
-      await mcp.call('board_start_work', { on: 'lantern/search-recall', title: 'Raise search recall toward 80%' });
+      await mcp.call('board_start_work', { on: 'lantern/search-recall', title: 'Raise search recall toward 80%', kind: this.kinds.has('investigation') ? 'investigation' : undefined });
       await mcp.call('board_remember', {
         category: 'tools',
         text: 'Search recall is measured with `npm run eval:recall`, against the 412 queries in `eval/queries.json`. (demo)',

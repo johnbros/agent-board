@@ -103,7 +103,7 @@ test('bad input is rejected', () => {
   assert.throws(() => s.pushPlan('x', { items: [{ key: 'a' }] }), /needs a key and a title/);
   assert.throws(() => s.pushPlan('x', { items: items('a', 'a') }), /duplicate key/);
   assert.throws(() => s.setStatus('x', 'nope', 'done'), /No item/);
-  assert.throws(() => s.startRun('x', ''), /role is required/);
+  assert.equal(s.startRun('x', '').run.role, 'session', 'a run with no role is a session');
   s.pushPlan('x', { items: items('a') });
   assert.throws(() => s.setStatus('x', 'a', 'finished'), /status must be/);
 });

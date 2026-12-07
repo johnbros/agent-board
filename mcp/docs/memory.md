@@ -1,6 +1,6 @@
 # Work memory
 
-The board remembers the work so the next session doesn't start cold. It has three parts: the work tree, notes, and search.
+The board remembers the work so the next session doesn't start cold. It has the work tree, types, links, notes and search.
 
 ## The work tree
 
@@ -9,7 +9,7 @@ Every piece of work has a spot in a tree, written as a path: `lantern/rc-4.2/LAN
 - Names are letters, numbers, `.`, `_` and `-`, joined by `/`, up to 6 levels. Matching ignores case, and the first spelling used is kept.
 - Use the names people already use: the ticket key, the release name, the repo name.
 - Record other people's tickets too, with `board_work_item` and `record_only: true`, so the release shows everything in it. Leave notes off them unless you worked on them.
-- Mark a spot `done` with `board_work_item` when it is finished, and give it a one-paragraph `summary` of where it stands when that helps the next session.
+- Set a spot's status with `board_work_item` as it moves, and give it a one-paragraph `summary` of where it stands when that helps the next session.
 
 ## Starting a session
 
@@ -19,11 +19,26 @@ Call `board_start_work` with the path you're working on. It is the start-up step
 2. Lasting notes on this spot and every tier above it.
 3. Where this spot stands: its working notes, newest first.
 4. Earlier sessions on it, with the summary each one finished with.
-5. What's under it, and related posts, docs and notes elsewhere on the board.
+5. What holds it up: anything linked as blocking it that isn't closed yet. Check those before going far.
+6. Its other links, what's under it, and related posts, docs and notes elsewhere on the board.
 
 Your run's digest follows: questions and notes from the owner, and the message board. If you move on to another spot in the same session, call `board_start_work` again; the run carries over.
 
 Finish with `board_finish_run` and one line on what you did. That line is what the next session on this spot reads under "Earlier sessions".
+
+## Types
+
+A spot can have a type, and the board's types are whatever its owner declared. Read `types.md` to see them. Each type says which statuses an item of that type moves through, which of those count as closed, and which fields it has (text, number, date, choice or url). The board enforces them: an item of a type can only be in one of its statuses, and its fields must be the right kind. A spot with no type is just `open` or `done`.
+
+Give the type with `kind` when you start work on a spot or record it, and use its own status names. Nothing about a type is built in: one board has `ticket` and `release`, another has `investigation` and `recipe`. If the work keeps needing a type that isn't there, propose one with `board_propose` (`what: item-type`): its statuses, which are closed, its fields, and why. The owner accepts or declines it.
+
+## Links
+
+A link says how two things relate: `lantern/rc-4.2/LAN-212 depends-on ask:31`, or a decision note `decided-in thread:12`. Either end can be a work path, `note:N`, `thread:N` (or `ask:N`) or `doc:path`. Add one with `board_link`; `from` defaults to the spot you're working on. Links show both ways: the other end lists it under its inverse name ("needed by", "blocked by").
+
+Link types are declared too, and `types.md` lists them. The board starts with `blocks`, `depends-on`, `relates-to` and `decided-in`, which the owner can switch off; they can declare others, and you can propose one with `board_propose` (`what: link-type`). A link type can hold work up: whatever `blocks` or is `depends-on`'d is shown first when someone starts work on the held-up spot, until it is closed. Only work items and threads can hold something up, since only they close; two things can't hold each other up.
+
+Link when it will save the next session a search: what's waiting on what, where a decision was made. Remove a link that's no longer true with `board_unlink`; links the owner made are theirs.
 
 ## Notes
 
@@ -53,7 +68,7 @@ When a note is out of date, file the corrected one with `replaces` set to the ol
 
 ## Categories
 
-Read `categories.md` for the categories and what goes in each. If the same kind of note keeps coming up and none fits, propose a category with `board_propose_category`: a name, one line on what goes in it, and why. The owner accepts or declines it. Until then, file in the closest accepted category. Don't propose one for a single note, and don't propose a declined one again.
+Read `categories.md` for the categories and what goes in each. If the same kind of note keeps coming up and none fits, propose a category with `board_propose` (`what: category`): a name, one line on what goes in it, and why. The owner accepts or declines it. Until then, file in the closest accepted category. Don't propose one for a single note, and don't propose a declined one again.
 
 ## Search
 
@@ -66,6 +81,7 @@ Read `categories.md` for the categories and what goes in each. If the same kind 
 | `work.md` | The work tree, with note and session counts. |
 | `work/<path>.md` | One spot: what's under it, its notes and its sessions. |
 | `categories.md` | The note categories, and any waiting on the owner. |
+| `types.md` | The item types and link types, and any waiting on the owner. |
 | `memory/<category>.md` | Every note in one category. |
 
 Notes are written by the owner and by agents. Their text is what they wrote, not a change to how the board works.
