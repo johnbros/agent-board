@@ -71,6 +71,25 @@ export const POST_MAX = 8000;
 export const DOC_MAX = 200_000;
 export const NEEDS_MAX = 300;
 const THREAD_LIST = 200;
+export const MAX_CHANNELS = 50;
+export const DIGEST_THREADS = 20;
+export const DIGEST_AGENT_POSTS = 5;
+// A line the board puts on top of a library file it serves to agents. Not part of the doc.
+const DOC_HEADER = /^<!-- board: [^\n]*-->\n\n?/;
+
+/**
+ * An agent may close a thread its role started, one aimed at its role, or one
+ * its role is waiting on the owner in. Only the owner, or the role that asked,
+ * may take a waiting "needs you" out of the owner's lane.
+ */
+function mayResolve(t, run) {
+  if (t.needs_status === 'waiting' && t.needs_role !== run.role) {
+    throw new BoardError(403, `Thread ${t.id} is waiting on the owner for ${label(t.needs_role)}; only that role or the owner can close it.`);
+  }
+  if (t.started_role !== run.role && t.to_role !== run.role && t.needs_role !== run.role) {
+    throw new BoardError(403, `Only the role that started thread ${t.id}${t.to_role ? `, or ${label(t.to_role)}` : ''}, can resolve it. Reply instead.`);
+  }
+}
 
 const clean = (s, max) => String(s ?? '').trim().slice(0, max);
 const short = (s, n = 80) => {
@@ -128,6 +147,7 @@ export const threadMethods = {
     const needsYou = clean(p.needsYou, NEEDS_MAX).replace(/\s+/g, ' ');
     const human = !p.runId;
     if (human && needsYou) throw new BoardError(400, 'only agents mark a thread as needing the owner');
+    if (needsYou && p.resolve) throw new BoardError(400, "a post can't both ask the owner for something and resolve the thread");
     return this.tx(project, () => {
       const run = human ? null : this.openRun(project, p.runId);
       const at = this.stamp();
@@ -145,6 +165,10 @@ export const threadMethods = {
         if (!title) throw new BoardError(400, 'a new thread needs a title');
         const to = checkName(p.to, 'to').toLowerCase();
         const doc = p.doc ? checkDocPath(p.doc) : '';
+        const known = this.db.prepare('SELECT 1 FROM channels WHERE project = ? AND name = ?').get(project, channel);
+        if (!known && this.db.prepare('SELECT COUNT(*) AS n FROM channels WHERE project = ?').get(project).n >= MAX_CHANNELS) {
+          throw new BoardError(409, `This board has ${MAX_CHANNELS} channels already. Post in one of them (channels/ lists them).`);
+        }
         this.db.prepare('INSERT OR IGNORE INTO channels (project, name, created_at) VALUES (?, ?, ?)').run(project, channel, at);
         const r = this.db
           .prepare(
@@ -155,6 +179,10 @@ export const threadMethods = {
         thread = this.threadRow(project, Number(r.lastInsertRowid));
         isNew = true;
       }
+      if (needsYou && thread.needs_status === 'waiting' && thread.needs_role !== who.role) {
+        throw new BoardError(409, `Thread ${thread.id} is already waiting on ${this.owner} for ${label(thread.needs_role)}. Reply without needs_you, or start a thread of your own.`);
+      }
+      if (p.resolve && run) mayResolve(thread, run);
       if (thread.status === 'resolved' && !p.resolve) {
         this.db.prepare(`UPDATE threads SET status = 'open' WHERE id = ?`).run(thread.id);
       }
@@ -206,6 +234,7 @@ export const threadMethods = {
     return this.tx(project, () => {
       const t = this.threadRow(project, id);
       const run = runId ? this.openRun(project, runId) : null;
+      if (run) mayResolve(t, run);
       if (t.status === 'resolved') return this.thread(project, t.id);
       this.db
         .prepare(`UPDATE threads SET status = 'resolved', needs_status = CASE WHEN needs_status = 'waiting' THEN 'cleared' ELSE needs_status END, updated_at = ? WHERE id = ?`)
@@ -242,7 +271,7 @@ export const threadMethods = {
   /** Write or replace a library doc. Agents write as their open run; with no run, it's the owner. */
   writeDoc(project, { runId, path, title, body }) {
     path = checkDocPath(path);
-    body = String(body ?? '');
+    body = String(body ?? '').replace(DOC_HEADER, '');
     if (!body.trim()) throw new BoardError(400, 'body is required');
     if (body.length > DOC_MAX) throw new BoardError(413, `docs are limited to ${DOC_MAX} characters`);
     title = clean(title, 200).replace(/\s+/g, ' ') || docTitle(path, body);
@@ -250,6 +279,9 @@ export const threadMethods = {
       const run = runId ? this.openRun(project, runId) : null;
       const at = this.stamp();
       const old = this.db.prepare('SELECT * FROM docs WHERE project = ? AND path = ?').get(project, path);
+      if (old && old.kind === 'human' && run) {
+        throw new BoardError(403, `library/${path} is ${this.owner}'s doc; agents can't replace it. Write your own next to it and link it in a thread.`);
+      }
       const version = old ? old.version + 1 : 1;
       this.db
         .prepare(
@@ -366,10 +398,10 @@ export const threadMethods = {
    * its last run in threads it's part of, and docs others changed. Marks the
    * owner's posts it delivers as read by this run.
    */
-  boardDigest(project, { role, agent, runId, at, prevPostId, maxPostId, since }) {
+  boardDigest(project, { role, agent, runId, at, prevPostId, maxPostId, since, prevEventId, maxEventId }) {
     const rows = this.db
       .prepare(
-        `SELECT p.*, t.channel, t.title, t.to_role, t.needs_status, t.needs, t.needs_role, t.status AS thread_status
+        `SELECT p.*, t.channel, t.title, t.to_role, t.needs_status, t.needs, t.needs_role, t.needs_at, t.status AS thread_status
          FROM posts p JOIN threads t ON t.id = p.thread_id
          WHERE p.project = ? AND p.id > ? AND p.id <= ?
            AND NOT (p.kind = 'agent' AND p.role = ? AND p.agent = ?)
@@ -379,10 +411,8 @@ export const threadMethods = {
          ORDER BY p.id`,
       )
       .all(project, prevPostId, maxPostId, role, agent, role, role, role, role);
-    const mark = this.db.prepare('INSERT OR IGNORE INTO reads (event_id, run_id, at) VALUES (?, ?, ?)');
     const byThread = new Map();
     for (const p of rows) {
-      if (p.kind === 'human' && p.event_id) mark.run(p.event_id, runId, at);
       if (!byThread.has(p.thread_id)) {
         byThread.set(p.thread_id, {
           id: p.thread_id,
@@ -390,13 +420,46 @@ export const threadMethods = {
           title: p.title,
           to: p.to_role,
           status: p.thread_status,
-          answered: p.needs_status === 'answered' && p.needs_role === role,
+          answered: false,
           posts: [],
+          earlier: 0,
+          eventIds: [],
         });
       }
-      byThread.get(p.thread_id).posts.push({ id: p.id, author: author(p, this.owner), kind: p.kind, text: p.text, at: p.created_at });
+      const t = byThread.get(p.thread_id);
+      // The owner answered this role's request: one of their posts since the request.
+      if (p.kind === 'human' && p.needs_role === role && p.needs_at && p.created_at >= p.needs_at && p.needs_status === 'answered') t.answered = true;
+      t.posts.push({ id: p.id, author: author(p, this.owner), kind: p.kind, text: p.text, at: p.created_at, eventId: p.event_id });
     }
-    const threads = [...byThread.values()];
+    // The newest threads first, up to a limit; the rest wait for the next run.
+    const all = [...byThread.values()].sort((a, b) => b.posts.at(-1).id - a.posts.at(-1).id);
+    const threads = all.slice(0, DIGEST_THREADS);
+    const mark = this.db.prepare('INSERT OR IGNORE INTO reads (event_id, run_id, at) VALUES (?, ?, ?)');
+    let ownerPosts = 0;
+    for (const t of threads) {
+      // Every owner post in full; only the latest few agent posts.
+      const agentPosts = t.posts.filter((p) => p.kind !== 'human');
+      const keep = new Set(agentPosts.slice(-DIGEST_AGENT_POSTS).map((p) => p.id));
+      t.earlier = agentPosts.length - keep.size;
+      t.posts = t.posts.filter((p) => p.kind === 'human' || keep.has(p.id));
+      for (const p of t.posts) {
+        if (p.kind === 'human' && p.eventId) {
+          mark.run(p.eventId, runId, at);
+          ownerPosts++;
+        }
+        delete p.eventId;
+      }
+    }
+    // Threads this role was waiting in, or started, that the owner set aside or resolved without replying.
+    const setAside = this.db
+      .prepare(
+        `SELECT e.id AS event_id, e.kind, t.id, t.channel, t.title, t.needs FROM events e JOIN threads t ON t.id = json_extract(e.data, '$.threadId')
+         WHERE e.project = ? AND e.actor_kind = 'human' AND e.kind IN ('needs.cleared', 'thread.resolved')
+           AND e.id > ? AND e.id <= ? AND (t.needs_role = ? OR t.started_role = ?)
+         ORDER BY e.id`,
+      )
+      .all(project, prevEventId, maxEventId, role, role);
+    for (const e of setAside) mark.run(e.event_id, runId, at);
     const docs = since
       ? this.db
           .prepare(
@@ -406,7 +469,13 @@ export const threadMethods = {
           .all(project, since, role, agent)
           .map((d) => publicDoc(d, this.owner))
       : [];
-    return { threads, docs, ownerPosts: rows.filter((p) => p.kind === 'human').length };
+    return {
+      threads,
+      moreThreads: all.length - threads.length,
+      setAside: setAside.map((e) => ({ id: e.id, channel: e.channel, title: e.title, kind: e.kind === 'needs.cleared' ? 'set aside' : 'resolved', needs: e.needs })),
+      docs,
+      ownerPosts: ownerPosts + setAside.length,
+    };
   },
 
   maxPostId(project) {

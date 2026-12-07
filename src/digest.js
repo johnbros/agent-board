@@ -15,7 +15,7 @@ const HOW = {
   },
 };
 
-export function digestText({ owner, role, run, since, changes, plan, asks = [], tells = [], threads = [], docs = [], via = 'cli' }) {
+export function digestText({ owner, role, run, since, changes, plan, asks = [], tells = [], threads = [], docs = [], setAside = [], moreThreads = 0, via = 'cli' }) {
   const how = HOW[via] || HOW.cli;
   const lines = [`# Board digest for ${role} (run ${run.id})`, ''];
   if (asks.length) {
@@ -39,10 +39,15 @@ export function digestText({ owner, role, run, since, changes, plan, asks = [], 
     );
     for (const t of threads) {
       lines.push(`- [${t.id}] #${t.channel} "${oneLine(t.title)}"${t.to ? ` (for ${t.to})` : ''}${t.answered ? ` (${owner} answered you)` : ''}${t.status === 'resolved' ? ' (resolved)' : ''}`);
-      const shown = t.posts.slice(-5);
-      if (t.posts.length > shown.length) lines.push(`  - ...${t.posts.length - shown.length} earlier new post(s); read threads/${t.id}.md`);
-      for (const p of shown) lines.push(`  - ${p.author}: ${clip(oneLine(p.text), 600)}`);
+      if (t.earlier) lines.push(`  - ...${t.earlier} earlier new post(s) from agents; read threads/${t.id}.md`);
+      for (const p of t.posts) lines.push(`  - ${p.author}: ${p.kind === 'human' ? oneLine(p.text) : clip(oneLine(p.text), 600)}`);
     }
+    if (moreThreads) lines.push(`- ...and ${moreThreads} more thread(s) with new posts; they come in your next run, or read channels/<name>.md now.`);
+    lines.push('');
+  }
+  if (setAside.length) {
+    lines.push(`## ${owner} closed these without replying`);
+    for (const t of setAside) lines.push(`- [${t.id}] #${t.channel} "${oneLine(t.title)}": ${t.kind}${t.needs ? ` ("${oneLine(t.needs)}")` : ''}. Raise it again only if something changed.`);
     lines.push('');
   }
   if (docs.length) {

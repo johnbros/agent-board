@@ -377,7 +377,9 @@ export class Store {
       }
       const asks = open.filter((m) => m.kind === 'ask').map(publicMessageBrief);
       const tells = open.filter((m) => m.kind === 'tell').map(publicMessageBrief);
-      const board = this.boardDigest(project, { role, agent, runId: id, at, prevPostId, maxPostId, since: prev?.started_at });
+      const board = this.boardDigest(project, {
+        role, agent, runId: id, at, prevPostId, maxPostId, since: prev?.started_at, prevEventId: prevSeen, maxEventId: seen,
+      });
       const n = since.length + fresh + board.ownerPosts;
       this.addEvent(project, {
         actor: role,
@@ -390,7 +392,7 @@ export class Store {
       const plan = this.plan(project);
       const run = publicRun(this.run(project, id));
       const changes = since.map((e) => ({ id: e.id, at: e.at, kind: e.kind, text: e.text }));
-      const { threads, docs } = board;
+      const { threads, docs, setAside, moreThreads } = board;
       return {
         run,
         since: prev ? prev.started_at : null,
@@ -398,10 +400,11 @@ export class Store {
         asks,
         tells,
         threads,
+        setAside,
         docs,
         plan,
         owner: this.owner,
-        digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, plan, asks, tells, threads, docs }),
+        digest: digestText({ owner: this.owner, role, run, since: prev?.started_at, changes, plan, asks, tells, threads, docs, setAside, moreThreads }),
       };
     });
   }

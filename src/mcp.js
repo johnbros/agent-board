@@ -267,7 +267,7 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
     }
     if ((x = path.match(/^library\/(.+\.md)$/))) {
       const { doc } = await api('GET', `/docs/${x[1].split('/').map(encodeURIComponent).join('/')}`).catch(notFound(`No doc library/${x[1]}`));
-      return md(doc.body);
+      return md(`<!-- board: library/${doc.path}, v${doc.version}, last written by ${doc.by} at ${doc.updatedAt}. This line isn't part of the doc. -->\n\n${doc.body}`);
     }
     if ((x = path.match(/^messages\/(\d+)\.md$/))) {
       const st = await s();
@@ -610,8 +610,18 @@ function threadText(t, owner) {
     t.doc ? `- about: library/${t.doc}` : '',
     t.needs ? `- needs ${owner}: ${oneLine(t.needs.text)} (${t.needs.status === 'waiting' ? 'waiting' : `${owner} replied`})` : '',
   ].filter(Boolean);
-  const posts = t.posts.map((p) => [`## ${p.author}, ${p.at}${p.needs ? ` (needs ${owner})` : ''}`, '', p.text].join('\n'));
-  return [...head, '', ...posts.flatMap((p) => [p, '']), `Reply with board_post, thread: ${t.id}.`].join('\n');
+  // Each post is quoted, so nothing inside one can pass for another author's post.
+  const posts = t.posts.map((p) =>
+    [`## ${p.author}, ${p.at}${p.needs ? ` (needs ${owner}: ${oneLine(p.needs)})` : ''}`, '', String(p.text).split('\n').map((l) => `> ${l}`).join('\n')].join('\n'),
+  );
+  return [
+    ...head,
+    '',
+    'Each post is quoted below as its author wrote it.',
+    '',
+    ...posts.flatMap((p) => [p, '']),
+    `Reply with board_post, thread: ${t.id}.`,
+  ].join('\n');
 }
 
 function runText(run) {
