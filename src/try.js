@@ -48,13 +48,14 @@ server.listen(port, '127.0.0.1', async () => {
       ownerNote: async (text, category) => store.remember(project, { text, category }),
       ownerDeclare: async (t) => store.declareType(project, t),
       ownerItem: async (it) => store.putNode(project, it),
+      ownerColumns: async (columns) => store.declareColumns(project, { columns }),
     });
   } catch (err) {
     console.error('Loading the sample data failed:', err);
     process.exit(1);
   }
-  console.log(`\nagent-board (try mode) on http://localhost:${port}/#/${project}/plan\n`);
-  console.log('A sample morning is loaded: a plan, threads, docs, work memory, and one question waiting on you. Nothing is saved.');
+  console.log(`\nagent-board (try mode) on http://localhost:${port}/#/${project}/board\n`);
+  console.log('A sample morning is loaded: a board of cards, threads, docs, work memory, and one question waiting on you. Nothing is saved.');
   if (interval > 0) {
     const names = ROTATION.map((r) => (r.name ? `${r.role} (${r.name})` : r.role)).join(', ');
     console.log(`A demo agent checks in over MCP every ${interval}s: ${names}, and round again.`);

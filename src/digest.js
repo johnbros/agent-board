@@ -7,15 +7,17 @@ const HOW = {
     reply: 'Reply with: board post --thread <id> "your reply".',
     answer: 'Answer each with: board answer <id> "your answer".',
     ack: 'Acknowledge with: board ack <id> --note "what you did". Add --handled once it no longer needs repeating',
+    move: 'Move a card with: board move <path> <column>.',
   },
   mcp: {
     reply: 'Reply with board_post and the thread id.',
     answer: 'Answer each with the board_answer tool and its id.',
     ack: 'Acknowledge each with the board_ack tool and a note on what you did. Set handled: true once it no longer needs repeating',
+    move: 'Move a card with board_move.',
   },
 };
 
-export function digestText({ owner, role, run, since, changes, plan, asks = [], tells = [], threads = [], docs = [], setAside = [], moreThreads = 0, via = 'cli' }) {
+export function digestText({ owner, role, run, since, changes, kanban, asks = [], tells = [], threads = [], docs = [], setAside = [], moreThreads = 0, via = 'cli' }) {
   const how = HOW[via] || HOW.cli;
   const lines = [`# Board digest for ${role} (run ${run.id})`, ''];
   if (asks.length) {
@@ -59,26 +61,37 @@ export function digestText({ owner, role, run, since, changes, plan, asks = [], 
     lines.push(`## ${owner}'s changes since ${since ? `your last run (${since})` : 'the start'}`);
     for (const c of changes) lines.push(`- ${c.text}`);
   } else {
-    lines.push(`No plan changes from ${owner} since ${since ? `your last run (${since})` : 'the start'}.`);
+    lines.push(`No board changes from ${owner} since ${since ? `your last run (${since})` : 'the start'}.`);
   }
-  lines.push('', '## Current plan (top first)');
-  lines.push(...planLines(plan, owner));
-  lines.push(
-    '',
-    `Items pinned by ${owner} are their call: keep them where they are. Rank everything else as you see fit.`,
-  );
+  lines.push('', '## The board', ...kanbanLines(kanban, { brief: true }));
+  lines.push('', `${how.move} Read docs/kanban.md for how columns and statuses go together.`);
   return lines.join('\n');
 }
 
-/** One numbered line per plan item, the same way everywhere. */
-export function planLines(plan, owner = 'the owner') {
-  if (!plan.length) return ['(empty)'];
-  return plan.map((it, i) => {
-    const tags = [it.pinned ? `pinned by ${owner}` : '', it.status === 'doing' ? 'in progress' : '', it.role ? `role: ${it.role}` : '']
+/**
+ * The board as text: each column top first, then the backlog. brief: open
+ * columns in full (up to 10 cards each), done columns and the backlog as counts
+ * plus the top few.
+ */
+export function kanbanLines(k, { brief = false } = {}) {
+  if (!k) return ['(no board)'];
+  const card = (c) => {
+    const tags = [c.kind, c.status, c.blockedBy?.length ? `blocked by ${c.blockedBy.map((b) => b.title).join(', ')}` : '', c.recordOnly ? 'record only' : '']
       .filter(Boolean)
       .join(', ');
-    return `${i + 1}. ${it.title} [${it.key}]${tags ? ` (${tags})` : ''}`;
-  });
+    return `  - ${c.path}${c.title !== c.name ? `: ${oneLine(c.title)}` : ''}${tags ? ` (${tags})` : ''}`;
+  };
+  const out = [];
+  const place = (p, keep) => {
+    const n = p.cards.length;
+    out.push(`- **${p.title}** [${p.name}]${p.done ? ' (done)' : ''}: ${n} card${n === 1 ? '' : 's'}${p.wip ? `, limit ${p.wip}${n > p.wip ? ', over the limit' : ''}` : ''}`);
+    for (const c of p.cards.slice(0, keep)) out.push(card(c));
+    if (n > keep) out.push(`  - ...and ${n - keep} more`);
+  };
+  for (const c of k.columns) place(c, brief ? (c.done ? 3 : 10) : 200);
+  place(k.backlog, brief ? 5 : 200);
+  if (k.starter) out.push('', '(This board uses the starter columns; the owner can declare their own.)');
+  return out;
 }
 
 function clip(s, n) {

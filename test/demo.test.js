@@ -25,7 +25,7 @@ async function boot() {
   return { store, server, agents, close: () => (server.close(), rmSync(dir, { recursive: true, force: true })) };
 }
 
-test('demo agents check in over MCP with an agent key: answer, acknowledge, keep pins, move work along', async () => {
+test('demo agents check in over MCP with an agent key: answer, acknowledge, leave your moves, move cards along', async () => {
   const b = await boot();
   const s = b.store;
   try {
@@ -33,8 +33,13 @@ test('demo agents check in over MCP with an agent key: answer, acknowledge, keep
       ownerNote: async (text, category) => s.remember('demo', { text, category }),
       ownerDeclare: async (t) => s.declareType('demo', t),
       ownerItem: async (it) => s.putNode('demo', it),
+      ownerColumns: async (columns) => s.declareColumns('demo', { columns }),
     });
-    assert.equal(s.plan('demo').length, 8);
+    const col = (name) => (name === 'backlog' ? s.kanban('demo').backlog : s.kanban('demo').columns.find((c) => c.name === name)).cards.map((c) => c.path);
+    assert.deepEqual(s.kanban('demo').columns.map((c) => c.name), ['todo', 'doing', 'in-review', 'done']);
+    assert.deepEqual(col('doing'), ['lantern/rc-4.2/LAN-212', 'lantern/rc-4.2/LAN-219'], 'both dev agents picked up a card');
+    assert.deepEqual(col('todo'), ['lantern/search-recall']);
+    assert.equal(col('backlog').length, 5);
     // The morning leaves a work tree and notes behind, the way real sessions would.
     const tree = s.workTree('demo').map((n) => n.path);
     for (const p of ['lantern', 'lantern/rc-4.2', 'lantern/rc-4.2/LAN-212', 'lantern/rc-4.2/LAN-219', 'lantern/rc-4.2/LAN-230', 'lantern/search-recall']) assert.ok(tree.includes(p), p);
@@ -56,42 +61,43 @@ test('demo agents check in over MCP with an agent key: answer, acknowledge, keep
     assert.ok(s.linksOf('demo', `work:${s.nodeRow('demo', 'lantern/rc-4.2/LAN-212').id}`).length === 1);
     assert.equal(s.types('demo', 'link').find((t) => t.name === 'decided-in').uses, 1);
     assert.equal(s.messages('demo')[0].status, 'answered');
-    assert.equal(s.plan('demo')[0].status, 'doing');
-    const last = s.plan('demo').at(-1);
-    s.humanMove('demo', last.id, 0);
+    // You move the last backlog card to the top of To do.
+    const last = col('backlog').at(-1);
+    s.moveCard('demo', { path: last, to: 'todo', position: 0 });
     const ask = s.humanMessage('demo', 'ask', { text: 'What next?', role: 'planning' });
     const tell = s.humanMessage('demo', 'tell', { text: 'Be careful with memory.' });
 
     const planning = await b.agents.run('planning');
     assert.match(planning, /answered "What next\?"/i);
-    assert.match(planning, /kept your 1 pinned item/);
-    assert.equal(s.plan('demo')[0].key, last.key, 'pin held');
+    assert.match(planning, /left the 1 card you moved where you put it/);
+    assert.match(planning, /from the backlog to To do/);
+    assert.equal(col('todo')[0], last, 'your move held');
     assert.equal(s.messages('demo').find((m) => m.id === ask.id).status, 'answered');
 
-    // The gate waits on the owner's answer on copies; editor finishes its item, then takes your pin.
+    // The gate waits on the owner's answer on copies; editor moves its card to review, then takes yours.
     assert.match(await b.agents.run('dev', { name: 'gate' }), /kept at/i);
-    assert.match(await b.agents.run('dev', { name: 'editor' }), /finished/i);
+    assert.match(await b.agents.run('dev', { name: 'editor' }), /to In review/i);
+    assert.equal(s.node('demo', 'lantern/rc-4.2/LAN-219').status, 'in-review', 'the ticket status followed the column');
     assert.match(await b.agents.run('dev', { name: 'editor' }), /picked up/i);
-    assert.equal(s.plan('demo')[0].status, 'doing', 'the dev agent takes your pinned item at #1 first');
-    assert.match(await b.agents.run('qa'), /looked over/i);
+    assert.ok(col('doing').includes(last), 'the dev agent takes the card you put at the top first');
+    assert.match(await b.agents.run('qa'), /moved it to Done/i);
+    assert.equal(s.node('demo', 'lantern/rc-4.2/LAN-219').status, 'done');
     assert.equal(s.messages('demo').find((m) => m.id === tell.id).acks.length, 5);
 
     // Named agents of one role show apart, in the feed and in check-ins.
     const state = s.state('demo');
-    assert.ok(state.events.some((e) => e.text.startsWith('Dev (editor) picked') || e.text.startsWith('Dev (editor) marked')));
+    assert.ok(state.events.some((e) => e.text.startsWith('Dev (editor) moved')));
+    assert.ok(s.cardHistory('demo', 'lantern/rc-4.2/LAN-219').some((m) => m.by === 'QA' && m.to === 'done'));
     assert.ok(state.runs.some((r) => r.role === 'dev' && r.agent === 'gate'));
     assert.ok(state.runs.some((r) => r.role === 'dev' && r.agent === 'editor'));
 
-    // Planning keeps re-ranking different pairs.
-    const orders = new Set();
-    for (let i = 0; i < 4; i++) {
-      await b.agents.run('planning');
-      orders.add(s.plan('demo').map((it) => it.key).join(','));
-    }
-    assert.equal(orders.size, 4);
+    // Planning keeps the backlog going with new ideas.
+    const before = col('backlog').length + col('todo').length;
+    await b.agents.run('planning');
+    assert.equal(col('backlog').length + col('todo').length, before + 1);
 
     for (let i = 0; i < 12; i++) await b.agents.next();
-    assert.ok(s.plan('demo').length <= 13);
+    assert.ok(col('done').length >= 2, 'work keeps moving to Done');
     // Every session was closed again.
     assert.equal(b.server.mcpSessions.size, 0);
     // And all of it went through the agent key.
@@ -151,7 +157,7 @@ test('readDigest finds threads, the owner and set-aside questions', () => {
     '## John closed these without replying',
     '- [9] #qa "Old": needs set aside ("x"). Raise it again only if something changed.',
     '',
-    'Items pinned by John are their call: keep them where they are.',
+    "## John's changes since your last run",
   ].join('\n'));
   assert.equal(d.owner, 'John');
   assert.deepEqual(d.setAside, [9]);

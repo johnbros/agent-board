@@ -14,7 +14,7 @@ Usage:
                           Make a token and print it once. The owner key can do
                           everything. An agent key is for every agent you run:
                           they read the board and act as whatever role they say
-                          they are, but can't reorder, pin, ask or tell.
+                          they are, but can't set columns, ask or tell.
   board-token rotate <name>
                           Replace a token's secret, keeping its scope. The old one stops working.
   board-token remove <name>

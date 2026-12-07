@@ -1,7 +1,7 @@
 {
   "name": "agent-board",
   "version": "0.1.0",
-  "description": "A self-hosted control room for steering scheduled AI agent runs: see their ranked plan, reorder it, and get receipts when they read your changes.",
+  "description": "A self-hosted work board and memory for AI agents: a Kanban board they move cards on, notes and docs that last across sessions, and a message board to steer them.",
   "private": true,
   "license": "MIT",
   "type": "module",

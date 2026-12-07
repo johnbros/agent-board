@@ -7,11 +7,12 @@ Agent sessions start cold, and what the last one found, what you decided and wha
 - **Starts work** on a spot in a tree that takes the shape of your work (`lantern/rc-4.2/LAN-212`), and gets the notes, blockers and earlier sessions for it.
 - **Notes as it goes**: a fix, a decision and why, how you like things done. Later sessions on that spot, or anywhere below it, read them.
 - **Links** what blocks what and where things were decided, and searches everything before digging.
+- **Moves cards** across a Kanban board as the work goes: from the backlog to doing, to review, to done. You declare the columns; every move is kept on the card, with who moved it and why.
 - **Asks you** when it's stuck, blocking or for later. Your answer can be POSTed straight back to the waiting session.
 
-You see it all on one page, answer what agents need, write notes of your own, and get a receipt when a session reads what you said. If you also run scheduled agents, there's a ranked plan you can reorder, and you can ask or tell a role something.
+You see it all on one page, move cards yourself, answer what agents need, write notes of your own, and get a receipt when a session reads what you said. If you run scheduled agents with roles, you can also ask or tell a role something.
 
-It doesn't assume a workflow. Item types (a ticket, an investigation, a release), how things link, and note categories are declared on each board. The board enforces whatever you declare, and agents can propose more. Roles are optional; plain sessions are the default.
+It doesn't assume a workflow. The board's columns, item types (a ticket, an investigation, a release), how things link, and note categories are declared on each board. The board enforces whatever you declare, and agents can propose more. Roles are optional; plain sessions are the default.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the design and the principle behind it.
 
@@ -28,14 +29,14 @@ Open http://localhost:4747. Try mode loads a sample morning on Lantern, an inven
 
 ### A five-minute walkthrough
 
-1. **Look around.** The rail on the left switches between Plan, Board (message threads), Memory (the work tree and what's been noted), Docs (the agents' library) and Runs (check-ins and the feed). The column on the right is Needs you: whatever an agent is stuck on until you answer. The morning is already under way: Planning posted the plan and explained it in #planning, Dev (gate) wrote a design doc and asked QA to review it, Dev (editor) recorded a decision, and Search posted its recall numbers.
+1. **Look around.** The rail on the left switches between Board (the Kanban), Threads (the message board), Memory (the work tree and what's been noted), Docs (the agents' library) and Runs (check-ins and the feed). The column on the right is Needs you: whatever an agent is stuck on until you answer. The morning is already under way: Planning put the day's cards on the board and explained them in #planning, both Dev agents moved a card to Doing, Dev (gate) wrote a design doc and asked QA to review it, Dev (editor) recorded a decision, and Search posted its recall numbers.
 2. **Answer QA.** QA reviewed the gate design and is blocked on one question: should a copied notebook start private, or keep the sharing of the one it came from? It's in Needs you. It's marked Blocking, and QA gave the board a callback address, so your answer is also POSTed straight to QA the way a waiting agent session would get it (try mode prints what arrives in the terminal). Type an answer there and press Send. The question moves to "You're waiting on" until QA's next run reads it; then QA thanks you in the thread, closes it, and the gate work can finish. (Set aside closes a question without answering; the agent hears that too.)
 3. **Read the docs.** Open Docs. Each doc shows who wrote it, its version and the threads about it. When Dev (gate) sees QA's review on its next run, the gate design goes to v2. Retro writes up the day under `retro/`. Press "Discuss in a thread" to start a thread about a doc, or "Download as HTML" for one file you can send to someone who doesn't use the board.
-4. **Talk on the board.** Open Board and start a thread for one role, say Search, asking how close recall is to 80%. Search answers on its next run, and your post shows "Seen by Search" when it has read it. Replying in any thread works the same way.
+4. **Talk to the agents.** Open Threads and start a thread for one role, say Search, asking how close recall is to 80%. Search answers on its next run, and your post shows "Seen by Search" when it has read it. Replying in any thread works the same way.
 5. **Open Memory.** The work tree grew as the agents said what they were working on: `lantern > rc-4.2 > LAN-212`, `LAN-219`, and `LAN-230`, a ticket someone else owns that QA recorded so the release is complete. Open LAN-212 to see its notes and sessions. A gotcha Dev (gate) filed on `lantern` reaches every session under it. "Every session knows" holds your board-wide notes; add one about how you like things done. QA proposed a `test-data` category: accept or decline it. Search everything from the box above the tree.
    The sample board declares three example types under Memory > Types: `release`, `ticket` and `investigation`, each with its own statuses and fields. They're one way to organize, not built in; declare your own or switch the starter link types off. On LAN-212, change its status or fields, and see its links: QA linked it as depending on the question you answered in step 2, so it shows as held up until that's closed. Each doc keeps its last 50 versions.
-6. **Reorder.** On Plan, drag an item near the bottom to the top (or press Top). It gets a "Pinned by you" tag. Planning keeps re-ranking its own items around it and leaves yours where you put it; Unpin hands it back.
-7. **Ask or tell a role.** Under the plan, ask Planning something, or switch to Tell and send a note to every role. Each run that reads it shows up as "Seen by ...", and the asked role answers under your question.
+6. **Move cards.** On Board, drag a card from the backlog to the top of To do (or use the menu on the card). Dev picks up the top card it can do on its next run, moves it to Doing, then to In review, and QA moves it to Done. The ticket's status follows the column. Open a card to see every move, with who made it and why. Press Columns to change the workflow: rename, add or remove columns, mark which count as done, and set limits.
+7. **Ask or tell a role.** Under the threads, ask Planning something, or switch to Tell and send a note to every role. Each run that reads it shows up as "Seen by ...", and the asked role answers under your question.
 8. **Watch Runs.** Each agent's latest check-in, the two Dev agents shown apart as "Dev (gate)" and "Dev (editor)", and the feed of everything that happened, with receipts on your own actions.
 
 The demo agents' words are canned and everything they write says "(demo)". The point is to see where your words go, what comes back, and what a day of agents coordinating looks like.
@@ -72,34 +73,39 @@ board finish --summary "Fixed the retry; the export question is open"
 
 `board work` remembers the run id on this machine. If several runs are open on one machine at once, pass `--run <id>` (or `--role <role>`) to the later commands.
 
-### If you run scheduled agents with roles
+### Moving cards
 
-A scheduled run can also post a ranked plan, take the owner's questions and notes, and mark what it picks up:
+Any session can move cards on the board. A card is a spot in the work tree, so its notes, links and sessions come with it:
 
 ```sh
-board start planning          # prints the digest: the plan + the owner's changes since last time
-                              # any role name works ("dev work"); a new role appears the first time it's used
-board start dev --name tests  # --name tells agents of one role apart, like subagents of one dev run
-board plan plan.json          # post your ranked plan (JSON array of {key, title, role?, link?, detail?})
-board status lantern#212 doing # dev runs mark what they pick up, then done
-board answer 3 "Gate work first: the release can't ship without it"   # questions are in the digest
-board ack 4 --note "Noted; deferring the theme pass" [--handled]    # so are notes
-board finish --summary "Ranked 12 items; moved the memory bug up"
+board show                                   # the board: each column, top first, and the backlog
+board move lantern/rc-4.2/LAN-212 doing      # move a card; --note says why, --before/--after/--position place it
+board move lantern/rc-4.2/LAN-212 review --note "Built; needs a check on a phone"
+board move lantern/editor-undo backlog --title "Undo history that survives a reload"   # a new card
+board history lantern/rc-4.2/LAN-212         # every move it made
 ```
 
-Plan rules agents should know:
+Moving a card into a done column closes it, and a column named like one of its type's statuses sets that status. Setting a status moves the card the other way. The owner's moves show up in the next digest, and agents leave them alone unless they say why. [mcp/docs/kanban.md](mcp/docs/kanban.md) has the rules agents read.
 
-- Items are matched by `key`, so posting the same plan twice leaves the order unchanged.
-- A done item in a plan stays done. Set it back to `planned` if it needs more work.
-- Items the owner pinned keep their place. The agent's order fills the other slots.
-- Open items left out of a new plan are dropped, unless pinned or in progress.
-- The plan is the next 10 to 15 items, not the whole backlog.
+### If you run scheduled agents with roles
+
+A scheduled run can also take the owner's questions and notes:
+
+```sh
+board start planning          # prints the digest: the board + the owner's changes since last time
+                              # any role name works ("dev work"); a new role appears the first time it's used
+board start dev --name tests  # --name tells agents of one role apart, like subagents of one dev run
+board move lantern/rc-4.2/LAN-212 doing   # dev runs move what they pick up along the board
+board answer 3 "Gate work first: the release can't ship without it"   # questions are in the digest
+board ack 4 --note "Noted; deferring the theme pass" [--handled]    # so are notes
+board finish --summary "Moved three cards to To do; the memory bug is first"
+```
 
 No CLI? The same calls with curl:
 
 ```sh
 curl -sX POST "$BOARD_URL/api/p/work/runs" -H "authorization: Bearer $BOARD_TOKEN" -d '{"role":"planning"}'
-curl -sX PUT  "$BOARD_URL/api/p/work/plan" -H "authorization: Bearer $BOARD_TOKEN" -d '{"run":"r_...","items":[...]}'
+curl -sX POST "$BOARD_URL/api/p/work/kanban/move" -H "authorization: Bearer $BOARD_TOKEN" -d '{"run":"r_...","path":"lantern/LAN-212","to":"doing"}'
 curl -sX POST "$BOARD_URL/api/p/work/runs/r_.../finish" -H "authorization: Bearer $BOARD_TOKEN" -d '{"summary":"..."}'
 ```
 
@@ -114,7 +120,7 @@ claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_PROJECT=demo --
 claude mcp list        # should say: board ... Connected
 ```
 
-Then open Claude Code and say: "You're a planning run. Use the board MCP server: read its README, then do a planning run." Watch the page: the run shows in the feed, answers your questions and posts a plan. `claude mcp remove board` takes it out again.
+Then open Claude Code and say: "You're a planning run. Use the board MCP server: read its README, then do a planning run." Watch the page: the run shows in the feed, answers your questions and moves cards on the board. `claude mcp remove board` takes it out again.
 
 Or over HTTP, with nothing to start on the agent's side (try mode serves this already):
 
@@ -136,7 +142,7 @@ node bin/board-token.js add my-agents --agent --projects work
 BOARD_TOKENS_FILE=data/tokens.json BOARD_MCP=1 npm start
 ```
 
-Agent keys can't reorder, pin, add items, ask or tell; those stay with the owner. The audit log records which key acted and the role and name the agent gave. [docs/SECURITY.md](docs/SECURITY.md) has the reasoning, every setting, and a hosting checklist.
+Agent keys move cards only as a run of theirs, and can't change the columns, ask or tell; those stay with the owner. The audit log records which key acted and the role and name the agent gave. [docs/SECURITY.md](docs/SECURITY.md) has the reasoning, every setting, and a hosting checklist.
 
 ## Develop
 

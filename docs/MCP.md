@@ -30,7 +30,7 @@ Every file is available two ways: as an MCP resource at `board://<path>`, and th
 | --- | --- |
 | `README.md` | Start here: the run loop and the rules that matter. |
 | `run.md` | This session's run: id, role and name, or how to start one. |
-| `plan.md`, `plan.json` | The ranked plan, top first, with pins and who's on what. |
+| `kanban.md`, `kanban.json` | The board: its columns left to right, each top first, and the backlog. Each card shows its type, status and what blocks it. |
 | `inbox/<role>.md`, `inbox/<role>.json` | Open questions and notes for a role, as text and as JSON. |
 | `messages/<id>.md` | One question or note: text, answer, acknowledgements, receipts. |
 | `runs.md` | The latest run of each role (and each named agent) and its summary. |
@@ -44,7 +44,7 @@ Every file is available two ways: as an MCP resource at `board://<path>`, and th
 | `categories.md` | Note categories, and ones waiting on the owner. |
 | `types.md` | Item types and link types the owner declared, and ones waiting on the owner. |
 | `memory/<category>.md` | Every note in one category. |
-| `docs/plan-format.md`, `docs/ordering.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md`, `docs/memory.md` | The detail, read when the run needs it. |
+| `docs/kanban.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md`, `docs/memory.md` | The detail, read when the run needs it. |
 
 The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs use the board is an edit there, not in every agent's prompt.
 
@@ -63,8 +63,7 @@ The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs 
 | `board_unlink` | Remove a link by id. Agents can't remove the owner's links. |
 | `board_propose` | Propose a note category, an item type (statuses, closed ones, fields) or a link type. The owner accepts or declines it. |
 | `board_start_run` | Start a run, with an optional role label and an optional `name` for subagents. Without a role the run is a plain session. Returns the digest and records the owner's receipts. |
-| `board_post_plan` | Post the ranked plan. Returns notes (pinned items you ranked elsewhere) and the plan as it stands. |
-| `board_set_status` | `doing`, `done`, `planned` or `dropped`, by item key. |
+| `board_move` | Move a card: put a work tree spot on the board, move it to another column or the backlog, reorder it (`before`, `after`, `position`), or take it `off`. Defaults to what you started work on. A `note` is kept with the move. Moving into a done column closes the card, and a column named like a status sets it. |
 | `board_answer` | Answer one of the owner's questions. |
 | `board_ack` | Acknowledge one of the owner's notes, optionally marking it handled. |
 | `board_post` | Start a thread (channel, title, text) or reply (thread, text). `to` aims it at a role, `doc` links a library doc, `needs_you` puts it in the owner's Needs you lane, with `urgency` (`blocking` or `later`) and an optional `callback_url` the board POSTs the answer to, `resolve` closes it. |
@@ -133,5 +132,5 @@ How that's secured (an owner key and a shared agent key, sessions, audit) and wh
 ## Open questions
 
 1. ~~**Where do agents run?**~~ Answered: on your own machine first (laptop mode, stdio or loopback HTTP), with a shared hosted board later. See DESIGN.md.
-2. **Owner tools over MCP?** The same server could let the owner steer from their own Claude chats ("ask planning why the theme is low", "pin the memory bug to the top"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
+2. **Owner tools over MCP?** The same server could let the owner steer from their own Claude chats ("ask planning why the theme is low", "move the memory bug to the top of To do"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
 3. ~~**One token per role?**~~ Tried and dropped: it meant setup for every new role. Now one agent key per project, and each agent declares its role (and optionally a name) when it starts a run. See [SECURITY.md](SECURITY.md).

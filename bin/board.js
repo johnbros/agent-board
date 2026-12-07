@@ -5,19 +5,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boardApi } from '../src/client.js';
 import { searchText } from '../src/memory-text.js';
+import { kanbanLines } from '../src/digest.js';
 
 const HELP = `board: talk to an agent-board server
 
 Usage:
   board start [role] [--name x]   Start a run, as "session" or any role; a new role appears on first
                                   use, and --name tells agents of one role apart. Prints
-                                  the digest (the plan plus the owner's changes since
+                                  the digest (the board plus the owner's changes since
                                   this role's last run) and marks those changes as read.
-  board plan [file|-]             Post your ranked plan (JSON array of
-                                  {key, title, role?, link?, detail?}). Reads stdin if no file.
-  board show [--json]             Print the current plan.
-  board status <key> <status>     Set an item's status: planned, doing, done, dropped.
-         [--note "text"]
+  board show [--json]             Print the board: its columns and the backlog.
+  board move <path> <column>      Move a card on the board, like board move lantern/LAN-212 review.
+         [--note "text"]          <column> can also be backlog, or off to take it off the board.
+         [--before p|--after p]   Put it next to another card, or at --position (0 is the top).
+         [--title t]              A title, if the spot isn't in the work tree yet.
+  board history <path>            Print a card's moves.
   board answer <id> "text"        Answer a question the owner asked (ids are in the digest).
   board ack <id> [--note "text"]  Acknowledge a note from the owner. Add --handled when
          [--handled]              it no longer needs to be in digests.
@@ -96,12 +98,8 @@ async function currentRun({ required = false } = {}) {
   return undefined;
 }
 
-function printPlan(plan) {
-  if (!plan.length) return console.log('(plan is empty)');
-  plan.forEach((it, i) => {
-    const tags = [it.pinned ? 'pinned' : '', it.status === 'doing' ? 'in progress' : '', it.role].filter(Boolean);
-    console.log(`${i + 1}. ${it.title} [${it.key}]${tags.length ? ` (${tags.join(', ')})` : ''}`);
-  });
+function printBoard(k) {
+  console.log(kanbanLines(k).join('\n'));
 }
 
 async function readStdin() {
@@ -123,35 +121,35 @@ async function main() {
     return;
   }
 
-  if (cmd === 'plan') {
-    const src = args[1] && args[1] !== '-' ? await readFile(args[1], 'utf8') : await readStdin();
-    const parsed = JSON.parse(src);
-    const items = Array.isArray(parsed) ? parsed : parsed.items;
-    const out = await api('PUT', '/plan', { run: await currentRun(), role: opts.role, items });
-    if (opts.json) return console.log(JSON.stringify(out, null, 2));
-    for (const n of out.notes) console.log(`note: ${n}`);
-    printPlan(out.plan);
-    return;
-  }
-
   if (cmd === 'show') {
-    const out = await api('GET', '/plan');
+    const out = await api('GET', '/kanban');
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
-    printPlan(out.plan);
+    printBoard(out);
     return;
   }
 
-  if (cmd === 'status') {
-    const [, key, status] = args;
-    if (!key || !status) throw new Error('usage: board status <key> <planned|doing|done|dropped>');
-    const out = await api('POST', `/items/by-key/${encodeURIComponent(key)}/status`, {
-      status,
-      note: opts.note,
+  if (cmd === 'move') {
+    const [, path, to] = args;
+    if (!path || !to) throw new Error('usage: board move <path> <column|backlog|off> [--note "text"]');
+    const position = opts.position === undefined ? undefined : Number(opts.position);
+    const out = await api('POST', '/kanban/move', {
       run: await currentRun(),
-      role: opts.role,
+      path, to, note: opts.note, title: opts.title, before: opts.before, after: opts.after, position,
     });
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
-    console.log(`${out.item.title}: ${out.item.status}`);
+    const c = out.card;
+    console.log(`${c.path} is ${c.column === null ? 'off the board' : `in ${c.column === 'backlog' ? 'the backlog' : c.column}`} (status ${c.status}).`);
+    if (out.warning) console.log(`note: ${out.warning}`);
+    return;
+  }
+
+  if (cmd === 'history') {
+    const path = args[1];
+    if (!path) throw new Error('usage: board history <path>');
+    const out = await api('GET', `/kanban/history?path=${encodeURIComponent(path)}`);
+    if (opts.json) return console.log(JSON.stringify(out, null, 2));
+    if (!out.moves.length) return console.log('(no moves yet)');
+    for (const m of out.moves) console.log(`${m.at}  ${m.text}`);
     return;
   }
 

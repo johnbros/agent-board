@@ -3,7 +3,7 @@
 // A token is a random secret. The server keeps only its SHA-256 hash, in a JSON
 // tokens file, next to a name and a scope:
 //
-//   owner  the human: everything, including reorder, pin, asks and tells.
+//   owner  the human: everything, including setting columns, moving cards with no run, asks and tells.
 //   agent  everything the owner runs: read the board, and act as whatever role
 //          it says it is on each call. One agent key covers every role.
 //

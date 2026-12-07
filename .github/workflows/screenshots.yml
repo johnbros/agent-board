@@ -1,0 +1,25 @@
+name: screenshots
+# Renders the page in headless Chromium when a pull request touches it, so a
+# change can be checked by eye. The PNGs are the run's "screenshots" artifact.
+on:
+  pull_request:
+    paths: ['public/**', 'src/try.js', 'src/demo-agents.js', 'scripts/screenshots.mjs']
+  workflow_dispatch:
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: npm i --no-save playwright@1
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/screenshots.mjs screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots/
+          retention-days: 14

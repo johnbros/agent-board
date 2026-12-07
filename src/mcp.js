@@ -9,7 +9,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
-import { digestText, planLines } from './digest.js';
+import { digestText, kanbanLines } from './digest.js';
 import { workTreeText, nodeText, categoryText, categoriesText, searchText, typesText } from './memory-text.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -26,7 +26,6 @@ export const INSTRUCTIONS =
   'what you are working on to get its notes, file what a later session would want with board_remember, search with ' +
   'board_recall, and finish with board_finish_run.';
 
-const STATUSES = ['planned', 'doing', 'done', 'dropped'];
 // Notes in these categories are about the owner, not one piece of work.
 
 export const TOOLS = [
@@ -34,11 +33,11 @@ export const TOOLS = [
     name: 'board_read',
     title: 'Read the board',
     description:
-      'Read a file on the board, or list a folder. Start with README.md. Paths include plan.md, inbox/<role>.md, ' +
+      'Read a file on the board, or list a folder. Start with README.md. Paths include kanban.md, inbox/<role>.md, ' +
       'needs.md, channels/<name>.md, threads/<id>.md, library/... and docs/... An empty path lists the top. Reading changes nothing.',
     inputSchema: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'A file or folder, like "plan.md" or "inbox". Empty for the top.' } },
+      properties: { path: { type: 'string', description: 'A file or folder, like "kanban.md" or "inbox". Empty for the top.' } },
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
@@ -176,8 +175,8 @@ export const TOOLS = [
     name: 'board_start_run',
     title: 'Start a run',
     description:
-      "Start your run and get your digest: the owner's questions and notes for you, their plan changes since your " +
-      "last run, and the plan. It records the owner's read receipt. The role is an optional label; without one you " +
+      "Start your run and get your digest: the owner's questions and notes for you, their board changes since your " +
+      "last run, and the board. It records the owner's read receipt. The role is an optional label; without one you " +
       'are a "session". board_start_work starts one for you.',
     inputSchema: {
       type: 'object',
@@ -192,45 +191,23 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
-    name: 'board_post_plan',
-    title: 'Post the ranked plan',
+    name: 'board_move',
+    title: 'Move a card on the board',
     description:
-      "Post your ranked plan, top first: the next 10-15 items. Items match by key; the owner's pins keep their " +
-      'place. Read docs/plan-format.md and docs/ordering.md first.',
+      'Put a spot in the work tree on the board, move it to another column, reorder it, or take it off ("off"). Columns ' +
+      'are the board\'s own (kanban.md lists them), plus "backlog". Moving into a done column closes it. Read docs/kanban.md.',
     inputSchema: {
       type: 'object',
       properties: {
-        items: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              key: { type: 'string' },
-              title: { type: 'string' },
-              role: { type: 'string' },
-              link: { type: 'string' },
-              detail: { type: 'string' },
-            },
-            required: ['key', 'title'],
-          },
-        },
+        path: { type: 'string', description: 'The card, as a work tree path like "lantern/rc-4.2/LAN-212". Default: what you started work on.' },
+        to: { type: 'string', description: 'A column name from kanban.md, "backlog", or "off" to take it off the board.' },
+        before: { type: 'string', description: 'Optional: the path of a card in that column to sit above.' },
+        after: { type: 'string', description: 'Optional: the path of a card in that column to sit below.' },
+        position: { type: 'integer', description: 'Optional: 0 for the top. Default: the bottom.' },
+        title: { type: 'string', description: 'Optional: a title, if the spot is new to the tree.' },
+        note: { type: 'string', description: 'Optional: one line on why, kept with the move.' },
       },
-      required: ['items'],
-    },
-    annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
-  },
-  {
-    name: 'board_set_status',
-    title: 'Mark progress on an item',
-    description: 'Set a plan item\'s status by key: "doing" when you pick it up, "done" when it\'s finished, "planned" to reopen, "dropped" to drop.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        key: { type: 'string' },
-        status: { type: 'string', enum: STATUSES },
-        note: { type: 'string', description: 'Optional one line for the feed.' },
-      },
-      required: ['key', 'status'],
+      required: ['to'],
     },
     annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -357,8 +334,8 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
     return [
       ...docs.filter(([p]) => p === 'README.md'),
       ['run.md', 'Your run: its id and role, or how to start one.'],
-      ['plan.md', 'The ranked plan, top first.'],
-      ['plan.json', 'The ranked plan as JSON.'],
+      ['kanban.md', `The board: ${s.kanban.columns.map((c) => `${c.title} (${c.count})`).join(', ')}, and the backlog (${s.kanban.backlog.cards.length}).`],
+      ['kanban.json', 'The board as JSON.'],
       ['runs.md', 'The latest run of each role (and each named agent).'],
       ['feed.md', 'Recent activity, with receipts.'],
       ...s.roles.flatMap((r) => [
@@ -386,11 +363,8 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
     const s = () => state();
     let x;
     if (path === 'run.md') return md(runText(current));
-    if (path === 'plan.md') {
-      const st = await s();
-      return md(['# Plan (top first)', '', ...planLines(st.plan, st.owner)].join('\n'));
-    }
-    if (path === 'plan.json') return { text: JSON.stringify((await s()).plan, null, 2), mimeType: 'application/json' };
+    if (path === 'kanban.md') return md(kanbanText(await api('GET', '/kanban')));
+    if (path === 'kanban.json') return { text: JSON.stringify(await api('GET', '/kanban'), null, 2), mimeType: 'application/json' };
     if (path === 'runs.md') return md(runsText(await s()));
     if (path === 'feed.md') return md(feedText(await s()));
     if ((x = path.match(/^inbox\/([^/]+)\.md$/))) return md(inboxText(await s(), decode(x[1]).toLowerCase()));
@@ -559,17 +533,18 @@ export function createMcpServer({ api, run = '', docsDir = DOCS_DIR }) {
       current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
       return digestText({ ...out, owner: out.owner || 'the owner', role: out.run.role, via: 'mcp' });
     },
-    async board_post_plan({ items }) {
-      if (!Array.isArray(items)) throw new ToolError('items must be an array of {key, title, ...}');
-      const out = await api('PUT', '/plan', { run: needRun(), items });
-      const owner = (await state()).owner;
-      return [...out.notes.map((n) => `Note: ${n}`), ...(out.notes.length ? [''] : []), '# Plan now', ...planLines(out.plan, owner)].join('\n');
-    },
-    async board_set_status({ key, status, note }) {
-      wantString('key', key);
-      if (!STATUSES.includes(status)) throw new ToolError(`status must be one of ${STATUSES.join(', ')}`);
-      const out = await api('POST', `/items/by-key/${encodeURIComponent(key)}/status`, { status, note, run: needRun() });
-      return `${out.item.title} [${out.item.key}]: ${out.item.status}`;
+    async board_move({ path, to, before, after, position, title, note }) {
+      wantString('to', to);
+      for (const [k, v] of Object.entries({ path, before, after, title, note }))
+        if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
+      if (position !== undefined && position !== null && (!Number.isInteger(position) || position < 0)) throw new ToolError('position is 0 for the top, 1 for the next...');
+      const run = needRun();
+      const card = (path ?? current.work ?? '').trim().replace(/^work\//, '').replace(/\.md$/, '');
+      if (!card) throw new ToolError('Say which card (path), or call board_start_work first so it defaults to that.');
+      const out = await api('POST', '/kanban/move', { run, path: card, to, before, after, position, title, note });
+      const c = out.card;
+      const where = c.column === null ? 'off the board' : `in ${c.column === 'backlog' ? 'the backlog' : c.column}`;
+      return [`${c.path} is ${where} (status ${c.status}).`, out.warning ? `Note: ${out.warning}` : ''].filter(Boolean).join('\n');
     },
     async board_answer({ id, text }) {
       wantId(id);
@@ -800,8 +775,7 @@ const DOC_DESCRIPTIONS = {
   'docs/message-board.md': 'Channels, threads, and how to tell the owner you are blocked.',
   'docs/library.md': 'Where docs go in the library and how to write them.',
   'README.md': 'Start here: how a run uses the board.',
-  'docs/plan-format.md': 'What a plan item looks like.',
-  'docs/ordering.md': "How your plan merges with the owner's pins.",
+  'docs/kanban.md': 'The board: columns, the backlog, moving cards, and how columns and statuses go together.',
   'docs/asks-and-tells.md': 'How questions and notes move, and who closes them.',
   'docs/memory.md': 'The work tree, notes, categories and search: what to note and where.',
 };
@@ -817,6 +791,16 @@ const folderDescription = (f) =>
     work: 'The work tree: one file per spot, with its notes and sessions.',
     memory: 'Notes, one file per category.',
   })[f] || 'Folder.';
+
+function kanbanText(k) {
+  return [
+    '# The board',
+    '',
+    'Columns left to right, each top first, then the backlog. Move cards with board_move; docs/kanban.md has the rules.',
+    '',
+    ...kanbanLines(k),
+  ].join('\n');
+}
 
 function needsText(st) {
   const waiting = st.needs.filter((t) => t.needs.status === 'waiting');

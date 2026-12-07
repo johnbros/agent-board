@@ -17,7 +17,7 @@ async function boot(token) {
   return { store, server, url };
 }
 
-test('CLI round trip: start, plan, human move, receipt', async () => {
+test('CLI round trip: start, move, owner move, receipt, history', async () => {
   const { server, url } = await boot('secret');
   const env = { ...process.env, BOARD_URL: url, BOARD_TOKEN: 'secret', BOARD_PROJECT: `t${Date.now()}` };
   const board = (...a) => run(process.execPath, ['--disable-warning=ExperimentalWarning', cli, ...a], { env });
@@ -26,38 +26,38 @@ test('CLI round trip: start, plan, human move, receipt', async () => {
     assert.match(out.stdout, /BOARD_RUN=r_/);
     const runId = out.stdout.match(/BOARD_RUN=(\S+)/)[1];
 
-    const plan = JSON.stringify([
-      { key: 'a', title: 'First' },
-      { key: 'b', title: 'Second' },
-    ]);
-    const child = execFile(process.execPath, ['--disable-warning=ExperimentalWarning', cli, 'plan', '-', '--run', runId], { env });
-    child.stdin.end(plan);
-    const planOut = await new Promise((resolve, reject) => {
-      let s = '';
-      child.stdout.on('data', (d) => (s += d));
-      child.on('exit', (code) => (code === 0 ? resolve(s) : reject(new Error(`exit ${code}`))));
-    });
-    assert.match(planOut, /1\. First/);
-
-    out = await board('finish', '--run', runId, '--summary', 'posted 2');
+    out = await board('move', 'app/a', 'todo', '--title', 'First', '--run', runId);
+    assert.match(out.stdout, /app\/a is in todo \(status open\)/);
+    out = await board('move', 'app/b', 'todo', '--title', 'Second', '--run', runId);
+    out = await board('finish', '--run', runId, '--summary', 'put 2 cards up');
     assert.match(out.stdout, /Finished planning/);
 
-    // Human moves "Second" to the top over HTTP.
+    // The owner moves "Second" to the top over HTTP.
     const auth = { authorization: 'Bearer secret', 'content-type': 'application/json' };
-    const state = await (await fetch(`${url}/api/p/${env.BOARD_PROJECT}/state`, { headers: auth })).json();
-    const second = state.plan.find((it) => it.key === 'b');
-    const res = await fetch(`${url}/api/p/${env.BOARD_PROJECT}/items/${second.id}/move`, {
+    const res = await fetch(`${url}/api/p/${env.BOARD_PROJECT}/kanban/move`, {
       method: 'POST',
       headers: auth,
-      body: JSON.stringify({ to: 0 }),
+      body: JSON.stringify({ path: 'app/b', to: 'todo', position: 0, note: 'this first' }),
     });
     assert.equal(res.status, 200);
 
     out = await board('start', 'planning');
-    assert.match(out.stdout, /John moved "Second" from #2 to #1/);
+    assert.match(out.stdout, /John reordered b "Second" in To do: this first/);
 
     out = await board('show');
-    assert.match(out.stdout, /1\. Second \[b\] \(pinned\)/);
+    assert.match(out.stdout, /\*\*To do\*\* \[todo\]: 2 cards/);
+    assert.ok(out.stdout.indexOf('app/b') < out.stdout.indexOf('app/a'), out.stdout);
+    out = await board('history', 'app/b');
+    assert.match(out.stdout, /John reordered/);
+
+    // Only the owner sets the columns.
+    const cols = await fetch(`${url}/api/p/${env.BOARD_PROJECT}/kanban/columns`, {
+      method: 'PUT',
+      headers: auth,
+      body: JSON.stringify({ columns: ['todo', 'doing', 'review', 'done'] }),
+    });
+    assert.equal(cols.status, 200);
+    assert.deepEqual((await cols.json()).columns.map((c) => c.name), ['todo', 'doing', 'review', 'done']);
 
     // Two open runs: finish needs to be told which one.
     await board('start', 'dev');
@@ -90,7 +90,7 @@ test('stream pings when the project changes', async () => {
     const res = await fetch(`${url}/api/p/demo/stream`);
     const reader = res.body.getReader();
     await reader.read(); // retry line
-    store.pushPlan('demo', { role: 'planning', items: [{ key: 'a', title: 'A' }] });
+    store.moveCard('demo', { path: 'a', title: 'A', to: 'todo' });
     const { value } = await reader.read();
     assert.match(new TextDecoder().decode(value), /event: change/);
     await reader.cancel();
@@ -103,11 +103,11 @@ test('stream pings when the project changes', async () => {
 test('bad requests get clear errors', async () => {
   const { server, url } = await boot();
   try {
-    let res = await fetch(`${url}/api/p/demo/plan`, { method: 'PUT', body: '{not json' });
+    let res = await fetch(`${url}/api/p/demo/kanban/move`, { method: 'POST', body: '{not json' });
     assert.equal(res.status, 400);
-    res = await fetch(`${url}/api/p/demo/plan`, { method: 'PUT', body: JSON.stringify({ items: [{ key: 'a' }] }) });
+    res = await fetch(`${url}/api/p/demo/kanban/move`, { method: 'POST', body: JSON.stringify({ path: 'a' }) });
     assert.equal(res.status, 400);
-    assert.match((await res.json()).error, /key and a title/);
+    assert.match((await res.json()).error, /to is required/);
     res = await fetch(`${url}/api/p/bad%20name/state`);
     assert.equal(res.status, 400);
     res = await fetch(`${url}/api/p/%E0/state`);

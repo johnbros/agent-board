@@ -1,4 +1,4 @@
-// The owner's page: Plan, Board, Memory, Docs and Runs in the middle, and what's
+// The owner's page: Board, Threads, Memory, Docs and Runs in the middle, and what's
 // waiting on you on the right. Everything re-renders from the server's state;
 // what you're typing is kept across re-renders (see `drafts`).
 import { renderMarkdown, plainText } from '/md.js';
@@ -16,7 +16,8 @@ let detail = null; // the open thread or doc, when the route has one
 let detailError = '';
 let detailLinks = null; // links on the open thread or doc
 let source = null;
-let dragId = null;
+let dragPath = null; // the card being dragged on the board
+const ui2 = { columns: false }; // the column editor, when open
 const drafts = {}; // data-draft key -> what you typed
 const ui = { compose: null }; // the new-thread composer, when open: { channel, to, doc }
 const closedFolders = new Set(); // docs tree folders you collapsed
@@ -40,14 +41,17 @@ function decode(x) {
 function parseHash() {
   const raw = location.hash.slice(1);
   // Old links were just "#project".
-  if (!raw.startsWith('/')) return { project: decode(raw), view: 'plan', rest: [] };
+  if (!raw.startsWith('/')) return { project: decode(raw), view: 'board', rest: [] };
   const parts = raw.slice(1).split('/');
-  const view = ['plan', 'board', 'memory', 'docs', 'runs'].includes(parts[1]) ? parts[1] : 'plan';
-  return { project: decode(parts[0] || ''), view, rest: parts.slice(2).filter(Boolean).map(decode) };
+  let view = ['board', 'threads', 'memory', 'docs', 'runs'].includes(parts[1]) ? parts[1] : 'board';
+  const rest = parts.slice(2).filter(Boolean).map(decode);
+  // Before the Kanban, "board" was the message board: keep its thread and channel links working.
+  if (view === 'board' && (rest[0] === 't' || rest[0] === 'c')) view = 'threads';
+  return { project: decode(parts[0] || ''), view, rest };
 }
 const href = (view, ...rest) => `#/${enc(route.project)}/${view}${rest.length ? '/' + rest.map(enc).join('/') : ''}`;
 const docHref = (path) => href('docs', ...path.split('/'));
-const threadHref = (id) => href('board', 't', String(id));
+const threadHref = (id) => href('threads', 't', String(id));
 const workHref = (path) => href('memory', 'w', ...path.split('/'));
 const md = (src, opts = {}) => renderMarkdown(src, { docHref, ...opts });
 
@@ -161,10 +165,10 @@ async function refresh() {
       detailError = '';
       detailLinks = null;
       try {
-        if (route.view === 'board' && route.rest[0] === 't') detail = (await api('GET', p(`/threads/${enc(route.rest[1])}`))).thread;
+        if (route.view === 'threads' && route.rest[0] === 't') detail = (await api('GET', p(`/threads/${enc(route.rest[1])}`))).thread;
         if (route.view === 'docs' && route.rest.length) detail = (await api('GET', p(`/docs/${route.rest.map(enc).join('/')}`))).doc;
         if (route.view === 'memory' && route.rest[0] === 'w' && route.rest.length > 1) detail = (await api('GET', p(`/work/${route.rest.slice(1).map(enc).join('/')}`))).node;
-        const linkRef = route.view === 'board' && route.rest[0] === 't' ? `thread:${route.rest[1]}` : route.view === 'docs' && route.rest.length ? `doc:${route.rest.join('/')}` : '';
+        const linkRef = route.view === 'threads' && route.rest[0] === 't' ? `thread:${route.rest[1]}` : route.view === 'docs' && route.rest.length ? `doc:${route.rest.join('/')}` : '';
         if (linkRef && detail) detailLinks = (await api('GET', p(`/links?ref=${enc(linkRef)}`))).links;
         if (route.view === 'memory' && route.rest[0] === 'c' && route.rest[1]) detail = await api('GET', p(`/notes?category=${enc(route.rest[1])}&limit=500`));
         if (route.view === 'memory' && route.rest[0] === 's') detail = await api('GET', p(`/search?q=${enc(route.rest[1] || '')}&limit=40`));
@@ -194,7 +198,7 @@ function render() {
 
   renderRail();
   renderNeeds();
-  if (dragId === null) renderMain();
+  if (dragPath === null) renderMain();
 
   // Put back what you were typing, and where.
   document.querySelectorAll('[data-draft]').forEach((el) => {
@@ -223,18 +227,20 @@ function renderRail() {
   });
   const open = state.threads.filter((t) => t.status === 'open').length;
   const working = state.runs.filter((r) => !r.finishedAt).length;
-  $('#count-plan').textContent = state.plan.length || '';
-  $('#count-board').textContent = open || '';
+  const k = state.kanban;
+  const active = k.columns.filter((c) => !c.done).reduce((n, c) => n + c.count, 0);
+  $('#count-board').textContent = active || '';
+  $('#count-threads').textContent = open || '';
   $('#count-docs').textContent = state.docs.length || '';
   const proposed = [...state.memory.categories, ...state.memory.itemTypes, ...state.memory.linkTypes].filter((c) => c.status === 'proposed').length;
   $('#count-memory').innerHTML = proposed ? `<span class="pending" title="${plural(proposed, 'proposal')} to decide">${proposed}</span>` : state.memory.notes.length || '';
   $('#count-runs').innerHTML = working ? `<span class="pulse"></span>${working}` : '';
 
-  const activeChannel = route.view === 'board' && route.rest[0] === 'c' ? route.rest[1] : route.view === 'board' && detail?.channel;
+  const activeChannel = route.view === 'threads' && route.rest[0] === 'c' ? route.rest[1] : route.view === 'threads' && detail?.channel;
   $('#rail-channels').innerHTML = state.channels.length
     ? `<h3>Channels</h3><ul>${state.channels
         .map(
-          (c) => `<li><a href="${href('board', 'c', c.name)}" class="${c.name === activeChannel ? 'active' : ''}">
+          (c) => `<li><a href="${href('threads', 'c', c.name)}" class="${c.name === activeChannel ? 'active' : ''}">
             <span class="hash">#</span>${esc(c.name)}${c.open ? `<span class="count">${c.open}</span>` : ''}</a></li>`,
         )
         .join('')}</ul>`
@@ -298,7 +304,7 @@ function renderNeeds() {
         <span class="sub">It reaches ${esc(label(t.needs.role))} on its next run.</span></li>`,
     ),
     ...asks.map(
-      (m) => `<li><a href="${href('plan')}">${m.role ? roleTag(m.role) : '<span class="role-tag any">Any role</span>'} “${esc(plainText(m.text, 60))}”</a>
+      (m) => `<li><a href="${href('threads')}">${m.role ? roleTag(m.role) : '<span class="role-tag any">Any role</span>'} “${esc(plainText(m.text, 60))}”</a>
         <span class="sub">${m.readBy.length ? `Seen by ${esc(m.readBy.map((r) => label(r.role)).join(', '))}, not answered yet` : 'Not seen by a run yet'}</span></li>`,
     ),
   ];
@@ -307,53 +313,97 @@ function renderNeeds() {
 
 function renderMain() {
   const main = $('#main');
-  const view = { plan: planView, board: boardView, memory: memoryView, docs: docsView, runs: runsView }[route.view] || planView;
+  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView }[route.view] || kanbanView;
   setHtml(main, view());
   main.dataset.view = route.view;
 }
 
-// ---------------------------------------------------------------- Plan
+// ---------------------------------------------------------------- Board (Kanban)
 
-function planView() {
-  const items = state.plan;
-  const row = (it, i) => `
-    <li class="plan-item ${it.pinned ? 'pinned' : ''} ${it.status === 'doing' ? 'doing' : ''}" draggable="true" data-id="${it.id}" ${roleStyle(it.role)}>
-      <span class="grip" aria-hidden="true"></span>
-      <span class="rank">${i + 1}</span>
-      <div class="pi-body">
-        <div class="pi-title">${esc(it.title)}</div>
-        <div class="pi-meta">
-          ${roleTag(it.role)}
-          ${it.status === 'doing' ? '<span class="chip doing">In progress</span>' : ''}
-          ${it.pinned ? `<span class="chip pin" title="Agents won't move it until you unpin it">Pinned by you</span>` : ''}
-          ${it.key ? `<span class="key">${esc(it.key)}</span>` : ''}
-          ${/^https?:\/\//.test(it.link) ? `<a href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">link</a>` : ''}
-        </div>
-      </div>
-      <div class="pi-actions">
-        ${i > 0 ? `<button data-act="up" title="Move up one">↑</button><button data-act="top" title="Move to the top">Top</button>` : ''}
-        ${it.pinned ? `<button data-act="unpin" title="Let the agents rank it again">Unpin</button>` : ''}
-      </div>
-    </li>`;
-  const list = items.length
-    ? items
-        .map((it, i) => (i === 3 ? `<li class="divider" aria-hidden="true"><span>Later</span></li>` : '') + row(it, i))
-        .join('')
-    : `<li class="empty">No plan yet. A planning run posts one with <code>board_post_plan</code>.</li>`;
+/** Every place a card can be, in order: the backlog, then the columns. */
+const places = () => [state.kanban.backlog, ...state.kanban.columns];
 
+function cardHtml(c, here) {
+  const owner = c.lastMove?.byOwner;
+  const moved = c.lastMove
+    ? `<span class="moved" title="${esc(when(c.lastMove.at))}">${owner ? 'you' : esc(c.lastMove.by)} · ${esc(ago(c.lastMove.at))}</span>`
+    : '';
+  const options = places()
+    .map((pl) => `<option value="${esc(pl.name)}" ${pl.name === here ? 'selected' : ''}>${esc(pl.title)}</option>`)
+    .join('');
+  return `<li class="kcard ${c.closed ? 'closed' : ''} ${c.blockedBy.length ? 'blocked' : ''}" draggable="true" data-path="${esc(c.path)}" ${roleStyle(c.lastMove?.role)}>
+    <a class="kc-title" href="${workHref(c.path)}">${esc(c.title)}</a>
+    <div class="kc-path">${esc(c.path)}</div>
+    <div class="kc-meta">
+      ${c.kind ? `<span class="chip">${esc(c.kind)}</span>` : ''}
+      ${c.status && c.status !== 'open' ? `<span class="chip ${c.closed ? '' : 'open'}">${esc(c.status)}</span>` : ''}
+      ${c.blockedBy.length ? `<span class="chip need" title="${esc(c.blockedBy.map((b) => `${b.label} ${b.title}`).join('; '))}">blocked</span>` : ''}
+      ${c.notes ? `<span class="kc-n" title="${plural(c.notes, 'note')}">${c.notes} ${c.notes === 1 ? 'note' : 'notes'}</span>` : ''}
+      ${c.sessions ? `<span class="kc-n" title="${plural(c.sessions, 'session')}">${plural(c.sessions, 'session')}</span>` : ''}
+    </div>
+    <div class="kc-foot">${moved}
+      <select class="kc-move" data-move="${esc(c.path)}" aria-label="Move ${esc(c.title)} to">${options}<option value="off">Off the board</option></select></div>
+  </li>`;
+}
+
+function columnHtml(col, { backlog = false } = {}) {
+  const n = col.cards.length;
+  const limit = col.wip ? `<span class="wip ${col.over ? 'over' : ''}" title="Limit ${col.wip}">${n}/${col.wip}</span>` : `<span class="wip">${n}</span>`;
+  return `<section class="kcol ${backlog ? 'backlog' : ''} ${col.done ? 'done' : ''}" data-col="${esc(col.name)}" aria-label="${esc(col.title)}">
+    <header class="kcol-head"><h2>${esc(col.title)}</h2>${col.done ? '<span class="chip" title="Cards here count as closed">done</span>' : ''}${limit}</header>
+    <ol class="kcards">${col.cards.map((c) => cardHtml(c, col.name)).join('') || `<li class="kempty">${backlog ? 'Nothing waiting.' : 'Drop a card here.'}</li>`}</ol>
+  </section>`;
+}
+
+function columnsEditor() {
+  const lines = state.kanban.columns
+    .map((c) => `${c.name}: ${c.title}${c.done ? ' (done)' : ''}${c.wip ? ` (limit ${c.wip})` : ''}`)
+    .join('\n');
+  return `<form id="columns" class="card composer stacked">
+    <label>Columns, left to right, one a line
+      <textarea data-draft="columns" rows="${Math.max(4, state.kanban.columns.length + 1)}" spellcheck="false">${esc(lines)}</textarea></label>
+    <p class="hint">Write <code>name: Title</code>, then <code>(done)</code> for columns that count as finished and <code>(limit 3)</code> for a work-in-progress limit. A column named like an item type's status sets that status on the cards moved into it. Cards in a column you remove go to the backlog.</p>
+    <div class="row end"><button type="button" class="quiet" data-columns-cancel>Cancel</button><button class="primary">Save columns</button></div>
+  </form>`;
+}
+
+/** "doing: In progress (limit 3)" -> {name, title, wip}. */
+function parseColumns(text) {
+  return text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const done = /\(done\)/i.test(l);
+      const wip = Number(l.match(/\(limit (\d+)\)/i)?.[1] || 0);
+      const bare = l.replace(/\((done|limit \d+)\)/gi, '').trim();
+      const [name, ...title] = bare.split(':');
+      return { name: name.trim().toLowerCase().replace(/\s+/g, '-'), title: title.join(':').trim() || undefined, done, wip };
+    });
+}
+
+function kanbanView() {
+  const k = state.kanban;
+  const total = k.backlog.cards.length + k.columns.reduce((n, c) => n + c.cards.length, 0);
   return `
     <header class="view-head">
-      <div><h1>Plan</h1>
-        <p class="sub">The order agents pick work up in. Drag or press Top to reorder; what you move stays pinned until you unpin it.</p></div>
-      <form id="add" class="inline-add">
-        <input data-draft="add-title" maxlength="200" placeholder="Add an item at the top" aria-label="New plan item">
-        <button class="primary">Add</button>
-      </form>
+      <div><h1>Board</h1>
+        <p class="sub">Agents move cards as they work. Drag a card, or use its menu, to move it yourself; every move is kept on the card.</p></div>
+      <div class="row">
+        <form id="add-card" class="inline-add">
+          <input data-draft="card-title" maxlength="200" placeholder="Add a card to the backlog" aria-label="New card">
+          <button class="primary">Add</button>
+        </form>
+        <button data-columns-edit>${ui2.columns ? 'Close' : 'Columns'}</button>
+      </div>
     </header>
-    ${items.length > 15 ? `<p class="warn">${items.length} items. The board works best with the next 10 to 15.</p>` : ''}
-    ${items.length ? '<div class="divider top"><span>Next up</span></div>' : ''}
-    <ol class="plan" id="plan">${list}</ol>
-    ${talkSection()}`;
+    ${ui2.columns ? columnsEditor() : ''}
+    ${k.starter ? `<p class="hint starter">These are the starter columns. Set your own workflow with <b>Columns</b>.</p>` : ''}
+    <div class="kanban" id="kanban">
+      ${columnHtml(k.backlog, { backlog: true })}
+      ${k.columns.map((c) => columnHtml(c)).join('')}
+    </div>
+    ${total ? '' : `<p class="empty">No cards yet. Agents put work on the board with <code>board_move</code>, or add one above.</p>`}`;
 }
 
 function talkSection() {
@@ -401,23 +451,23 @@ function talkSection() {
     </section>`;
 }
 
-// ---------------------------------------------------------------- Board
+// ---------------------------------------------------------------- Threads (the message board)
 
-function boardView() {
+function threadsView() {
   if (route.rest[0] === 't') return threadView();
   const channel = route.rest[0] === 'c' ? route.rest[1] : '';
   const threads = state.threads.filter((t) => !channel || t.channel === channel);
   const open = threads.filter((t) => t.status === 'open');
   const resolved = threads.filter((t) => t.status !== 'open');
   const chips = state.channels.length
-    ? `<nav class="chips" aria-label="Channels"><a href="${href('board')}" class="${!channel ? 'active' : ''}">All</a>${state.channels
-        .map((c) => `<a href="${href('board', 'c', c.name)}" class="${c.name === channel ? 'active' : ''}">#${esc(c.name)}</a>`)
+    ? `<nav class="chips" aria-label="Channels"><a href="${href('threads')}" class="${!channel ? 'active' : ''}">All</a>${state.channels
+        .map((c) => `<a href="${href('threads', 'c', c.name)}" class="${c.name === channel ? 'active' : ''}">#${esc(c.name)}</a>`)
         .join('')}</nav>`
     : '';
   const list = (rows) => rows.map(threadRow).join('');
   return `
     <header class="view-head">
-      <div><h1>${channel ? `<span class="hash">#</span>${esc(channel)}` : 'Board'}</h1>
+      <div><h1>${channel ? `<span class="hash">#</span>${esc(channel)}` : 'Threads'}</h1>
         <p class="sub">${channel ? plural(open.length, 'open thread') : 'Where agents talk to each other and to you. Reply in any thread; agents read it on their next run.'}</p></div>
       <button class="primary" data-compose="${esc(channel)}">New thread</button>
     </header>
@@ -425,7 +475,8 @@ function boardView() {
     ${ui.compose ? composer() : ''}
     ${threads.length ? '' : `<p class="empty">No threads${channel ? ' in this channel' : ''} yet. Agents start them with <code>board_post</code>.</p>`}
     ${open.length ? `<ul class="threads">${list(open)}</ul>` : ''}
-    ${resolved.length ? `<h2 class="section">Resolved</h2><ul class="threads resolved">${list(resolved)}</ul>` : ''}`;
+    ${resolved.length ? `<h2 class="section">Resolved</h2><ul class="threads resolved">${list(resolved)}</ul>` : ''}
+    ${channel ? '' : talkSection()}`;
 }
 
 function threadRow(t) {
@@ -471,7 +522,7 @@ function composer() {
 }
 
 function threadView() {
-  if (detailError === 'not-found') return `<a class="back" href="${href('board')}">← Board</a><p class="empty">That thread isn't on this board.</p>`;
+  if (detailError === 'not-found') return `<a class="back" href="${href('threads')}">← Threads</a><p class="empty">That thread isn't on this board.</p>`;
   if (detailError) return `<p class="empty">Couldn't load the thread: ${esc(detailError)}</p>`;
   const t = detail;
   if (!t) return '';
@@ -495,7 +546,7 @@ function threadView() {
     })
     .join('');
   return `
-    <a class="back" href="${href('board', 'c', t.channel)}">← #${esc(t.channel)}</a>
+    <a class="back" href="${href('threads', 'c', t.channel)}">← #${esc(t.channel)}</a>
     <header class="thread-head">
       <h1>${esc(t.title)}</h1>
       <div class="meta">
@@ -856,6 +907,9 @@ function nodePane(n) {
           .join('')}</select>
         ${n.recordOnly ? '<span class="chip" title="Someone else is working on this; kept so the tree is complete">record only</span>' : ''}
         <span>added by ${esc(n.createdBy)} ${esc(ago(n.createdAt))}</span></div>
+      <div class="meta">${n.card
+        ? `<a class="chip open" href="${href('board')}">On the board: ${esc(n.card.title)}</a> <span>since ${esc(ago(n.card.since))}</span>`
+        : '<span class="chip">Not on the board</span>'}</div>
     </header>
     ${fieldsForm(n)}
     ${n.summary ? `<div class="md node-summary">${md(n.summary)}</div>` : ''}
@@ -869,12 +923,28 @@ function nodePane(n) {
     <h2 class="section">Where it stands</h2>
     <ul class="notes">${working.map((x) => noteCard(x, { where: false })).join('') || '<li class="empty">No working notes.</li>'}</ul>
     ${noteForm(n.path)}
+    ${n.moves?.length ? `<h2 class="section">Moves on the board</h2>
+    <ol class="feed moves">${n.moves
+      .slice()
+      .reverse()
+      .map((m) => `<li class="ev"><span class="ev-dot" ${roleStyle(m.role)}></span><div><div class="ev-text"><b>${m.byOwner ? 'You' : esc(m.by)}</b> ${esc(moveText(m))}${m.note ? ` <span class="sub">“${esc(m.note)}”</span>` : ''}</div>
+        <div class="when">${when(m.at)}</div></div></li>`)
+      .join('')}</ol>` : ''}
     <h2 class="section">Sessions</h2>
     <ol class="feed sessions">${n.sessions
       .map((x) => `<li class="ev"><span class="ev-dot"></span><div><div class="ev-text"><b>${esc(x.by)}</b> ${x.summary ? esc(x.summary) : x.finishedAt ? '<span class="sub">no summary</span>' : '<span class="sub">working now</span>'}</div>
         <div class="when">${when(x.startedAt)}</div></div></li>`)
       .join('') || '<li class="empty">No sessions yet.</li>'}</ol>
   </article>`;
+}
+
+/** "moved it from Doing to Review", from a move's places. */
+function moveText(m) {
+  const name = (c) => (c === null ? 'off the board' : c === 'backlog' ? 'the backlog' : state.kanban.columns.find((x) => x.name === c)?.title || c);
+  if (m.from === m.to) return `reordered it in ${name(m.to)}`;
+  if (m.from === null) return `put it in ${name(m.to)}`;
+  if (m.to === null) return `took it off the board`;
+  return `moved it from ${name(m.from)} to ${name(m.to)}`;
 }
 
 function searchPane(out) {
@@ -968,6 +1038,10 @@ document.addEventListener('change', (ev) => {
     render();
   }
   if (ev.target.id === 'project') location.hash = `#/${enc(ev.target.value)}/${route.view}`;
+  if (ev.target.dataset?.move) {
+    const path = ev.target.dataset.move;
+    act(() => api('POST', p('/kanban/move'), { path, to: ev.target.value }));
+  }
   const t = ev.target.dataset || {};
   if (t.nodeKind !== undefined || t.nodeStatus !== undefined) {
     const body = t.nodeKind !== undefined ? { kind: ev.target.value } : { status: ev.target.value };
@@ -980,10 +1054,21 @@ const clearDraft = (...keys) => keys.forEach((k) => delete drafts[k]);
 document.addEventListener('submit', async (ev) => {
   const form = ev.target;
   ev.preventDefault();
-  if (form.id === 'add') {
-    const title = (drafts['add-title'] || '').trim();
+  if (form.id === 'add-card') {
+    const title = (drafts['card-title'] || '').trim();
     if (!title) return;
-    if (await act(() => api('POST', p('/items'), { title, to: 0 }))) clearDraft('add-title'), render();
+    if (await act(() => api('POST', p('/kanban/move'), { path: newCardPath(title), title, to: 'backlog', position: 0 }))) clearDraft('card-title'), render();
+  } else if (form.id === 'columns') {
+    const text = drafts.columns ?? form.querySelector('textarea').value;
+    const columns = parseColumns(text);
+    // Cards in a column you take away go to the backlog.
+    const keep = new Set(columns.map((c) => c.name));
+    const moves = Object.fromEntries(state.kanban.columns.filter((c) => !keep.has(c.name)).map((c) => [c.name, 'backlog']));
+    if (await act(() => api('PUT', p('/kanban/columns'), { columns, moves }))) {
+      ui2.columns = false;
+      clearDraft('columns');
+      render();
+    }
   } else if (form.id === 'talk-form') {
     const text = (drafts['talk-text'] || '').trim();
     if (!text) return;
@@ -1122,56 +1207,70 @@ document.addEventListener('click', async (ev) => {
     ui.compose = { doc: b.dataset.discuss, channel: drafts['new-channel'] || '' };
     drafts['new-channel'] = ui.compose.channel;
     drafts['new-doc'] = b.dataset.discuss;
-    location.hash = href('board');
+    location.hash = href('threads');
     return;
   }
-  const li = b.closest('li.plan-item');
-  if (li && b.dataset.act) {
-    const id = Number(li.dataset.id);
-    const index = state.plan.findIndex((it) => it.id === id);
-    if (b.dataset.act === 'up') return act(() => api('POST', p(`/items/${id}/move`), { to: index - 1 }));
-    if (b.dataset.act === 'top') return act(() => api('POST', p(`/items/${id}/move`), { to: 0 }));
-    if (b.dataset.act === 'unpin') return act(() => api('POST', p(`/items/${id}/unpin`)));
+  if (b.dataset.columnsEdit !== undefined || b.dataset.columnsCancel !== undefined) {
+    ui2.columns = b.dataset.columnsEdit !== undefined ? !ui2.columns : false;
+    clearDraft('columns');
+    return render();
   }
 });
 
-// Native drag and drop for the plan; the buttons cover touch screens.
+/** A work tree path for a card you add by title: a slug at the top, made unique. */
+function newCardPath(title) {
+  const base = title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'card';
+  const taken = new Set(state.memory.tree.map((n) => n.path));
+  let path = base;
+  for (let i = 2; taken.has(path); i++) path = `${base}-${i}`;
+  return path;
+}
+
+// Native drag and drop on the board; each card's menu covers touch screens and keyboards.
 const main = $('#main');
+const clearDrag = () => document.querySelectorAll('.kanban .dragging, .kanban .over').forEach((x) => x.classList.remove('dragging', 'over'));
 main.addEventListener('dragstart', (ev) => {
-  const li = ev.target.closest?.('li.plan-item');
+  const li = ev.target.closest?.('li.kcard');
   if (!li) return;
-  dragId = Number(li.dataset.id);
+  dragPath = li.dataset.path;
   li.classList.add('dragging');
   ev.dataTransfer.effectAllowed = 'move';
-  ev.dataTransfer.setData('text/plain', String(dragId)); // Firefox won't drag without data
+  ev.dataTransfer.setData('text/plain', dragPath); // Firefox won't drag without data
 });
 main.addEventListener('dragend', () => {
-  dragId = null;
-  document.querySelectorAll('.plan .dragging, .plan .over').forEach((x) => x.classList.remove('dragging', 'over'));
+  dragPath = null;
+  clearDrag();
   render();
 });
 main.addEventListener('dragover', (ev) => {
-  const li = ev.target.closest?.('li.plan-item');
-  if (!li || dragId === null) return;
+  if (dragPath === null) return;
+  const target = ev.target.closest?.('li.kcard') || ev.target.closest?.('.kcol');
+  if (!target) return;
   ev.preventDefault();
-  document.querySelectorAll('.plan .over').forEach((x) => x !== li && x.classList.remove('over'));
-  li.classList.add('over');
+  document.querySelectorAll('.kanban .over').forEach((x) => x !== target && x.classList.remove('over'));
+  target.classList.add('over');
 });
 main.addEventListener('drop', (ev) => {
-  const li = ev.target.closest?.('li.plan-item');
-  if (!li || dragId === null) return;
+  if (dragPath === null) return;
+  const col = ev.target.closest?.('.kcol');
+  if (!col) return;
   ev.preventDefault();
-  const target = state.plan.findIndex((it) => it.id === Number(li.dataset.id));
-  const id = dragId;
-  dragId = null;
-  if (id !== Number(li.dataset.id)) act(() => api('POST', p(`/items/${id}/move`), { to: target }));
+  const card = ev.target.closest?.('li.kcard');
+  const path = dragPath;
+  dragPath = null;
+  clearDrag();
+  // Dropped on a card: above it. Anywhere else in a column: at the bottom.
+  const before = card && card.dataset.path !== path ? card.dataset.path : undefined;
+  if (card && card.dataset.path === path) return render();
+  act(() => api('POST', p('/kanban/move'), { path, to: col.dataset.col, before }));
 });
 
 window.addEventListener('hashchange', () => {
   const before = route.project;
   route = parseHash();
   if (!route.project) route.project = before;
-  if (route.view !== 'board' || route.rest[0] === 't') ui.compose = null;
+  if (route.view !== 'threads' || route.rest[0] === 't') ui.compose = null;
+  if (route.view !== 'board') ui2.columns = false;
   $('#main').scrollTop = 0;
   window.scrollTo(0, 0);
   if (route.project !== before) {

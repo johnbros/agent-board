@@ -1,6 +1,6 @@
 # Hosting the board, and keeping it safe
 
-The short version: put the board behind HTTPS, make one owner key for you and one agent key that all of a project's agents share, and turn on MCP over HTTP. Agents say which role they are on each call, so a new role needs no setup. Reordering, pinning, adding items, asks and tells stay with the owner. Every write and every refused call lands in an audit log, with the key and the role and name the agent gave.
+The short version: put the board behind HTTPS, make one owner key for you and one agent key that all of a project's agents share, and turn on MCP over HTTP. Agents say which role they are on each call, so a new role needs no setup. Changing a board's columns, asks and tells stay with the owner; agents move cards only as a run of theirs. Every write and every refused call lands in an audit log, with the key and the role and name the agent gave.
 
 Everything on this page is built and tested except where it says otherwise. Nothing is deployed.
 
@@ -9,7 +9,7 @@ Everything on this page is built and tested except where it says otherwise. Noth
 | Risk | What stops it |
 | --- | --- |
 | A stranger finds the URL | Every API call needs a token (401 without one). A board with no tokens refuses to start on a non-localhost address. |
-| An agent key leaks, or an agent is talked into misbehaving by something it read | Agent keys act only in their projects. They can't reorder, pin, add items, ask, tell, close messages or read the audit log. A per-key rate limit caps runaway loops (shared by every agent using the key). The audit log shows what it did and which role it claimed. |
+| An agent key leaks, or an agent is talked into misbehaving by something it read | Agent keys act only in their projects. They can't change columns, move cards without a run, ask, tell, close messages or read the audit log. A per-key rate limit caps runaway loops (shared by every agent using the key). The audit log shows what it did and which role it claimed. |
 | A website you visit calls the board from your browser | Browser calls are refused unless their Origin is the board itself or one you list. With no tokens set, the board also refuses any Host header that isn't localhost, which stops DNS rebinding. |
 | An old token keeps working | Tokens are revoked or rotated by editing the tokens file; the server notices within a few seconds, including mid-MCP-session. |
 | Secrets sitting on disk | The tokens file keeps only SHA-256 hashes. A token is printed once, when it's made. |
@@ -18,7 +18,7 @@ Not covered: someone with access to the host or the database; a leaked **owner**
 
 Roles are declared, not proven. An agent with the project's key can say it's any role, so a confused or misled agent could answer Planning's question while claiming to be Planning. That's the price of needing no setup per role, and it's the right trade for agents you run yourself: the role keeps your agents organised, the key keeps strangers out. The feed and the audit log show the role each call claimed, so a mix-up is easy to spot. If you ever share a board with agents you don't control, give them their own key limited to their own project.
 
-Agents still shape the plan the ways they always could: posting a ranked plan, and setting an item's status. Closing an item drops its pin (so reopening it doesn't jump it back to the top), and an agent can close and reopen an item. Each of those shows in the feed with the role (and name, if given) that did it. Items you added keep your title and detail whatever an agent posts.
+Agents can still move any card, close and reopen work, and set statuses, because that's how they keep the board current. Each move is kept on the card and shows in the feed with the role (and name, if given) that made it, and your own moves are listed in their next digest with a rule not to undo them without saying why. Moving a card never changes its title.
 
 ## Transport: MCP over Streamable HTTP
 
@@ -38,8 +38,8 @@ The tools inside a session call the board in-process, as whoever made the curren
 
 | Scope | Can | Can't |
 | --- | --- | --- |
-| `owner` (you) | Everything: read, check in as any role, reorder, pin, add, ask, tell, close, read the audit log | |
-| `agent` | Read the board; start a run as any role, with an optional name; post the plan, set status, answer asks and acknowledge tells, as its run's role (or, without a run, a role it names; acknowledging always needs a run) | Anything human-only; read the audit log |
+| `owner` (you) | Everything: read, check in as any role, move cards, set columns, ask, tell, close, read the audit log | |
+| `agent` | Read the board; start a run as any role, with an optional name; move cards, set status, answer asks and acknowledge tells, as its run's role (or, without a run, a role it names; acknowledging always needs a run) | Anything human-only; read the audit log |
 
 One agent key is meant to be shared by every agent in a project: the planning run, the dev run and its subagents, QA. Each says who it is when it starts a run, for example role `Dev Work` and name `tests`. A role is created the first time it's used, so adding a role is just using a new name. Roles are matched without case (`Dev Work` and `dev work` are one role). The name tells agents of one role apart on the page ("Dev work (tests)") and in the audit log; it's optional and not checked. Each named agent gets the owner's changes since its own last run, so every subagent of a role sees them. Roles and names are limited to letters, numbers, spaces, `_ . -` and 40 characters, because other agents read them in their digests.
 
@@ -61,7 +61,7 @@ The scope model above is what an OAuth setup would carry too, so moving later me
 
 ## Human-only actions stay yours
 
-Reorder, pin and unpin, adding items, asks, tells and closing messages all require an `owner` key, on the REST API and anywhere else. The stdio and HTTP MCP servers only expose agent tools, so even an owner key over MCP can't reorder. If you later want to steer from your own Claude chats, that would be separate owner tools behind an owner key.
+Setting columns, moving a card without a run, asks, tells and closing messages all require an `owner` key, on the REST API and anywhere else. The stdio and HTTP MCP servers only expose agent tools, so even an owner key over MCP can't change columns. If you later want to steer from your own Claude chats, that would be separate owner tools behind an owner key.
 
 ## Ask callbacks
 
@@ -77,7 +77,7 @@ An agent that asks the owner something can give a `callback_url`, and the board 
 - **Making keys:** `node bin/board-token.js add alex --owner` (or `add my-agents --agent --projects work`) prints a key once and stores its hash. Run one `board-token` command at a time; two at once can lose an edit. `rotate <name>` replaces it; `remove <name>` revokes it; `list` shows names and scopes, never secrets. The file is written with mode 600.
 - **Where agents keep them:** in the cloud environment's secret settings, as an environment variable such as `BOARD_TOKEN`. Never in a repo; `.mcp.json` can refer to `${BOARD_TOKEN}`.
 - **Tokens in URLs:** only the page's live update stream accepts `?token=`, because browsers' EventSource can't send headers. That owner token can end up in reverse-proxy access logs; turn off query logging for `/api/p/*/stream`, or treat those logs as secret. The MCP endpoint and every other route only accept the `Authorization` header.
-- **The database** holds the plan, messages and audit log, not tokens. Back it up like any private data.
+- **The database** holds the work tree, the board, messages and audit log, not tokens. Back it up like any private data.
 
 ## Rate limits and the audit log
 

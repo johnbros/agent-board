@@ -46,7 +46,7 @@ async function boot(opts = {}) {
   return { t, auth, store, server, url, call, close: () => (server.close(), t.done()) };
 }
 
-test('one agent key acts as whatever role it declares; the owner keeps reorder, pin, asks and tells', async () => {
+test('one agent key acts as whatever role it declares; the owner keeps columns, asks and tells', async () => {
   const b = await boot();
   try {
     // No token, or a wrong one.
@@ -55,14 +55,15 @@ test('one agent key acts as whatever role it declares; the owner keeps reorder, 
     assert.match(r.headers.get('www-authenticate'), /^Bearer realm=/);
     assert.equal((await b.call('nope', 'GET', '/p/p1/state')).status, 401);
 
-    // The dev agent reads, starts a dev run, posts a plan, finishes.
+    // The dev agent reads, starts a dev run, moves cards, finishes.
     assert.equal((await b.call('dev', 'GET', '/p/p1/state')).status, 200);
     r = await b.call('dev', 'POST', '/p/p1/runs', { role: 'dev' });
     assert.equal(r.status, 201);
     const devRun = r.data.run.id;
-    r = await b.call('dev', 'PUT', '/p/p1/plan', { run: devRun, items: [{ key: 'a', title: 'A' }, { key: 'b', title: 'B' }] });
+    r = await b.call('dev', 'POST', '/p/p1/kanban/move', { run: devRun, path: 'a', title: 'A', to: 'todo' });
     assert.equal(r.status, 200);
-    assert.equal((await b.call('dev', 'POST', '/p/p1/items/by-key/a/status', { run: devRun, status: 'doing' })).status, 200);
+    assert.equal((await b.call('dev', 'POST', '/p/p1/kanban/move', { run: devRun, path: 'b', title: 'B', to: 'todo' })).status, 200);
+    assert.equal((await b.call('dev', 'POST', '/p/p1/kanban/move', { run: devRun, path: 'a', to: 'doing' })).status, 200);
 
     // The same key works for any role, new ones included, with optional names.
     r = await b.call('dev', 'POST', '/p/p1/runs', { role: 'Dev Work', name: 'tests' });
@@ -70,22 +71,19 @@ test('one agent key acts as whatever role it declares; the owner keeps reorder, 
     assert.equal(r.data.run.role, 'dev work');
     assert.equal(r.data.run.agent, 'tests');
     const subRun = r.data.run.id;
-    assert.equal((await b.call('dev', 'POST', '/p/p1/items/by-key/b/status', { run: subRun, status: 'doing' })).status, 200);
+    assert.equal((await b.call('dev', 'POST', '/p/p1/kanban/move', { run: subRun, path: 'b', to: 'doing' })).status, 200);
     assert.equal((await b.call('dev', 'POST', `/p/p1/runs/${subRun}/finish`, { summary: 'sub done' })).status, 200);
     const feed = (await b.call('dev', 'GET', '/p/p1/state')).data.events.map((e) => e.text);
-    assert.ok(feed.some((t) => t.startsWith('Dev work (tests) marked "B" doing')), feed.join('\n'));
-    assert.equal((await b.call('dev', 'POST', '/p/p1/items/by-key/a/status', { role: 'dev', status: 'done', run: 'r_missing' })).status, 404);
+    assert.ok(feed.some((t) => t.startsWith('Dev work (tests) moved b "B" from To do to Doing')), feed.join('\n'));
+    assert.equal((await b.call('dev', 'POST', '/p/p1/kanban/move', { path: 'a', to: 'done', run: 'r_missing' })).status, 404);
 
-    // Human-only actions stay the owner's.
-    const plan = (await b.call('own', 'GET', '/p/p1/plan')).data.plan;
-    const second = plan.find((it) => it.key === 'b');
-    r = await b.call('dev', 'POST', `/p/p1/items/${second.id}/move`, { to: 0 });
+    // Human-only actions stay the owner's: moving with no run is the owner moving.
+    r = await b.call('dev', 'POST', '/p/p1/kanban/move', { path: 'b', to: 'todo' });
     assert.equal(r.status, 403);
     assert.match(r.headers.get('www-authenticate'), /insufficient_scope", scope="owner"/);
     for (const [m, path, body] of [
-      ['POST', `/p/p1/items/${second.id}/move`, { to: 0 }],
-      ['POST', `/p/p1/items/${second.id}/unpin`, {}],
-      ['POST', '/p/p1/items', { title: 'Sneaky' }],
+      ['POST', '/p/p1/kanban/move', { path: 'b', to: 'todo' }],
+      ['PUT', '/p/p1/kanban/columns', { columns: ['a', 'b'] }],
       ['POST', '/p/p1/asks', { text: 'Why?' }],
       ['POST', '/p/p1/tells', { text: 'Do X' }],
       ['POST', '/p/p1/messages/1/close', {}],
@@ -93,12 +91,12 @@ test('one agent key acts as whatever role it declares; the owner keeps reorder, 
     ]) {
       assert.equal((await b.call('dev', m, path, body)).status, 403, `${m} ${path}`);
     }
-    assert.equal((await b.call('own', 'POST', `/p/p1/items/${second.id}/move`, { to: 0 })).status, 200);
+    assert.equal((await b.call('own', 'POST', '/p/p1/kanban/move', { path: 'b', to: 'todo' })).status, 200);
     assert.equal((await b.call('legacy', 'POST', '/p/p1/asks', { text: 'Still works?' })).status, 201, 'the old BOARD_TOKEN is an owner');
 
     // Projects: the dev token is for p1 only.
     assert.equal((await b.call('dev', 'GET', '/p/p2/state')).status, 403);
-    await b.call('own', 'POST', '/p/p2/items', { title: 'Elsewhere' });
+    await b.call('own', 'POST', '/p/p2/kanban/move', { path: 'x', title: 'Elsewhere', to: 'todo' });
     assert.deepEqual((await b.call('dev', 'GET', '/projects')).data.projects, ['p1']);
     assert.deepEqual((await b.call('own', 'GET', '/projects')).data.projects, ['p1', 'p2']);
 
@@ -108,10 +106,10 @@ test('one agent key acts as whatever role it declares; the owner keeps reorder, 
     const audit = (await b.call('own', 'GET', '/audit')).data.audit;
     assert.ok(audit.some((a) => a.who === 'my-dev' && a.path === '/runs' && a.status === 201 && a.role === 'dev'));
     assert.ok(audit.some((a) => a.who === 'my-dev' && a.path === '/runs' && a.role === 'dev work' && a.agent === 'tests'));
-    assert.ok(audit.some((a) => a.who === 'my-dev' && a.path === '/items/by-key/b/status' && a.role === 'dev work' && a.agent === 'tests'));
+    assert.ok(audit.some((a) => a.who === 'my-dev' && a.path === '/kanban/move' && a.role === 'dev work' && a.agent === 'tests'));
     assert.ok(audit.some((a) => a.who === 'my-dev' && a.path.endsWith('/move') && a.status === 403));
     assert.ok(audit.some((a) => a.who === '-' && a.status === 401));
-    assert.ok(audit.some((a) => a.who === 'john' && a.method === 'POST' && a.path === '/items'));
+    assert.ok(audit.some((a) => a.who === 'john' && a.method === 'POST' && a.path === '/kanban/move'));
   } finally {
     b.close();
   }
@@ -304,13 +302,13 @@ test('MCP over HTTP: sessions, scopes, protocol checks and revocation', async ()
     assert.match((await dev.tool('board_read', { path: 'README.md' })).text, /board_start_run/);
 
     // Owner-only actions aren't tools at all; an agent key starts runs as any role.
-    assert.ok(!tools.some((n) => /move|pin|ask|tell/.test(n)));
+    assert.ok(!tools.some((n) => /column|^board_(ask|tell)/.test(n)));
     let t = await dev.tool('board_start_run', { role: 'dev', name: 'lead' });
     assert.ok(!t.isError, t.text);
-    assert.ok(!(await dev.tool('board_post_plan', { items: [{ key: 'm', title: 'Via MCP' }] })).isError);
+    assert.ok(!(await dev.tool('board_move', { path: 'm', title: 'Via MCP', to: 'backlog' })).isError);
     assert.match((await dev.tool('board_read', { path: 'run.md' })).text, /role: dev\n- name: lead/);
     const audit = b.store.auditLog();
-    assert.ok(audit.some((a) => a.via === 'mcp' && a.who === 'my-dev' && a.path === '/plan' && a.status === 200 && a.role === 'dev' && a.agent === 'lead'));
+    assert.ok(audit.some((a) => a.via === 'mcp' && a.who === 'my-dev' && a.path === '/kanban/move' && a.status === 200 && a.role === 'dev' && a.agent === 'lead'));
 
     // Two sessions don't share a run.
     const dev2 = await mcpClient(b.url, 'dev');
@@ -403,13 +401,12 @@ test('review fixes: bad URLs, guessing, proxies, streams, owner items, reserved 
     assert.equal((await fetch(`${b.url}/api/p/p1/stream?token=dev`)).status, 429);
     controllers.forEach((c) => c.abort());
 
-    // Agents can't rewrite the owner's own items.
-    const added = (await b.call('own', 'POST', '/p/p1/items', { title: 'My words', detail: 'Mine' })).data.plan[0];
+    // Moving a card doesn't retitle it: an agent can't rewrite the owner's words by moving.
+    await b.call('own', 'POST', '/p/p1/kanban/move', { path: 'mine', title: 'My words', to: 'todo' });
     const run = (await b.call('dev', 'POST', '/p/p1/runs', { role: 'dev' })).data.run.id;
-    await b.call('dev', 'PUT', '/p/p1/plan', { run, items: [{ key: added.key, title: 'Agent words', link: 'https://x.example' }] });
-    const item = (await b.call('own', 'GET', '/p/p1/plan')).data.plan.find((it) => it.key === added.key);
-    assert.equal(item.title, 'My words');
-    assert.equal(item.link, 'https://x.example');
+    assert.equal((await b.call('dev', 'POST', '/p/p1/kanban/move', { run, path: 'mine', title: 'Agent words', to: 'doing' })).status, 200);
+    const k = (await b.call('own', 'GET', '/p/p1/kanban')).data;
+    assert.equal(k.columns.find((c) => c.name === 'doing').cards[0].title, 'My words');
   } finally {
     b.close();
   }

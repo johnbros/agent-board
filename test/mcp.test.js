@@ -44,7 +44,7 @@ test('handshake: initialize, instructions, tools and server/discover fallback', 
     const { tools } = await b.rpc('tools/list');
     assert.deepEqual(
       tools.map((t) => t.name),
-      ['board_read', 'board_start_work', 'board_remember', 'board_recall', 'board_work_item', 'board_link', 'board_unlink', 'board_propose', 'board_start_run', 'board_post_plan', 'board_set_status', 'board_answer', 'board_ack', 'board_post', 'board_write_doc', 'board_finish_run'],
+      ['board_read', 'board_start_work', 'board_remember', 'board_recall', 'board_work_item', 'board_link', 'board_unlink', 'board_propose', 'board_start_run', 'board_move', 'board_answer', 'board_ack', 'board_post', 'board_write_doc', 'board_finish_run'],
     );
     for (const t of TOOLS) assert.ok(t.description.length < 300, `${t.name} keeps its description short; details live in the docs`);
 
@@ -65,7 +65,7 @@ test('the file tree: README first, docs, listings and live views', async () => {
     const { resources } = await b.rpc('resources/list');
     const names = resources.map((r) => r.name);
     assert.equal(names[0], 'README.md');
-    for (const n of ['plan.md', 'plan.json', 'run.md', 'feed.md', 'runs.md', 'inbox/planning.md', 'messages/1.md', 'docs/ordering.md'])
+    for (const n of ['kanban.md', 'kanban.json', 'run.md', 'feed.md', 'runs.md', 'inbox/planning.md', 'messages/1.md', 'docs/kanban.md'])
       assert.ok(names.includes(n), `lists ${n}`);
     assert.ok(resources.every((r) => r.uri === `board://${r.name}` && r.description));
 
@@ -75,7 +75,7 @@ test('the file tree: README first, docs, listings and live views', async () => {
     const top = await b.call('board_read', { path: '' });
     assert.match(top.text, /- README\.md  Start here/);
     assert.match(top.text, /- inbox\/  Open questions/);
-    assert.match((await b.call('board_read', { path: 'docs' })).text, /plan-format\.md/);
+    assert.match((await b.call('board_read', { path: 'docs' })).text, /kanban\.md/);
     assert.match((await b.call('board_read', { path: 'inbox/planning.md' })).text, /\[1\] \(to planning\) Why is the theme low\?/);
     assert.match((await b.call('board_read', { path: 'inbox/dev.md' })).text, /Nothing open/);
     assert.match((await b.call('board_read', { path: '/messages/1.md' })).text, /Question 1 from John/);
@@ -89,13 +89,13 @@ test('the file tree: README first, docs, listings and live views', async () => {
   }
 });
 
-test('a whole run through the tools: start, answer, ack, plan, status, finish', async () => {
+test('a whole run through the tools: start, answer, ack, move cards, finish', async () => {
   const b = await boot();
   try {
     const ask = b.store.humanMessage(b.project, 'ask', { text: 'What first?' });
     const tell = b.store.humanMessage(b.project, 'tell', { text: 'The server has 16 GB.', role: 'planning' });
 
-    const early = await b.call('board_post_plan', { items: [] });
+    const early = await b.call('board_move', { path: 'a', to: 'todo' });
     assert.ok(early.isError);
     assert.match(early.text, /board_start_run/);
 
@@ -112,15 +112,19 @@ test('a whole run through the tools: start, answer, ack, plan, status, finish', 
     assert.match((await b.call('board_answer', { id: ask.id, text: 'The gate.' })).text, /Answered question/);
     assert.match((await b.call('board_ack', { id: tell.id, note: 'Sized tables for it', handled: true })).text, /Handled note/);
 
-    const plan = await b.call('board_post_plan', {
-      items: [
-        { key: 'lantern#1', title: 'Gate', role: 'dev' },
-        { key: 'lantern#2', title: 'Memory' },
-      ],
-    });
-    assert.match(plan.text, /1\. Gate \[lantern#1\] \(role: dev\)/);
-    assert.match((await b.call('board_set_status', { key: 'lantern#1', status: 'doing' })).text, /Gate \[lantern#1\]: doing/);
-    assert.match((await b.call('board_read', { path: 'plan.md' })).text, /in progress/);
+    assert.match((await b.call('board_move', { path: 'lantern/1', title: 'Gate', to: 'backlog' })).text, /lantern\/1 is in the backlog \(status open\)/);
+    await b.call('board_move', { path: 'lantern/2', title: 'Memory', to: 'todo' });
+    // With no path, the card is what this run started work on.
+    await b.call('board_start_work', { on: 'lantern/1' });
+    assert.match((await b.call('board_move', { to: 'doing', note: 'on it' })).text, /lantern\/1 is in doing/);
+    const k = (await b.call('board_read', { path: 'kanban.md' })).text;
+    assert.match(k, /\*\*Doing\*\* \[doing\]: 1 card\n  - lantern\/1: Gate/);
+    assert.match(k, /board_move/);
+    assert.match((await b.call('board_read', { path: 'work/lantern/1.md' })).text, /Moves on the board[\s\S]*on it/);
+    assert.match((await b.call('board_move', { path: 'lantern/1', to: 'done' })).text, /status done/);
+    const bad = await b.call('board_move', { path: 'lantern/1', to: 'review' });
+    assert.ok(bad.isError);
+    assert.match(bad.text, /todo, doing, done/);
 
     const msg = await b.call('board_read', { path: `messages/${ask.id}.md` });
     assert.match(msg.text, /## Answer \(planning, /);
@@ -132,7 +136,7 @@ test('a whole run through the tools: start, answer, ack, plan, status, finish', 
 
     const state = b.store.state(b.project);
     assert.equal(state.messages.find((m) => m.id === ask.id).answeredBy, 'planning');
-    assert.equal(state.plan[0].status, 'doing');
+    assert.deepEqual(state.kanban.columns.find((c) => c.name === 'done').cards.map((c) => c.path), ['lantern/1']);
   } finally {
     b.close();
   }
@@ -142,7 +146,7 @@ test('board errors come back as tool errors, and a dead board says where it look
   const b = await boot();
   try {
     await b.call('board_start_run', { role: 'dev' });
-    const bad = await b.call('board_set_status', { key: 'nope', status: 'done' });
+    const bad = await b.call('board_move', { path: 'nope', to: 'off' });
     assert.ok(bad.isError);
     assert.match(bad.text, /404/);
   } finally {
@@ -208,7 +212,8 @@ test('review fixes: odd roles, docs without a board, stuck finish, bad arguments
     await b.call('board_ack', { id: tell.id, handled: 'false' });
     assert.equal(b.store.messageById(b.project, tell.id).status, 'open', 'only a real true marks it handled');
     assert.match((await b.call('board_answer', { id: 'abc', text: 'x' })).text, /id must be the number/);
-    assert.match((await b.call('board_set_status', { status: 'done' })).text, /key is required/);
+    assert.match((await b.call('board_move', { path: 'a' })).text, /to is required/);
+    assert.match((await b.call('board_move', { path: 'a', to: 'todo', position: -1 })).text, /position is 0/);
 
     b.store.finishRun(b.project, runId, 'finished elsewhere');
     assert.match((await b.call('board_finish_run', { summary: 'again' })).text, /already finished/);

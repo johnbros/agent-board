@@ -439,6 +439,11 @@ export const memoryMethods = {
           data: { path: n.path },
         });
       }
+      // A card on the board follows its status to the matching column.
+      if (changes.includes('status')) {
+        const n = this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(node.id);
+        this.syncCardToStatus(project, n, { by, actor: run ? run.role : this.owner, actorKind: run ? 'agent' : 'human', runId: run?.id });
+      }
       return this.node(project, node.path);
     });
   },
@@ -489,6 +494,8 @@ export const memoryMethods = {
       notes,
       links: this.linksOf(project, `work:${w.id}`),
       sessions: this.nodeSessions(w.id, 20),
+      card: w.col == null ? null : { column: w.col, title: this.placeTitle(project, w.col), since: w.col_at },
+      moves: this.cardHistory(project, w.path),
     };
   },
 
@@ -710,6 +717,7 @@ export const memoryMethods = {
       w = this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(w.id);
       const reopen = existed && this.isClosed(project, w);
       if (reopen) this.db.prepare('UPDATE work_nodes SET status = ?, updated_at = ? WHERE id = ?').run(this.itemSpec(project, w.kind).statuses[0], this.stamp(), w.id);
+      if (reopen) this.syncCardToStatus(project, this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(w.id), { by, actor: run.role, actorKind: 'agent', runId: run.id });
       const earlier = this.db.prepare('SELECT COUNT(*) AS n FROM node_runs WHERE node_id = ?').get(w.id).n;
       this.db.prepare('INSERT OR IGNORE INTO node_runs (run_id, node_id, at) VALUES (?, ?, ?)').run(run.id, w.id, this.stamp());
       this.addEvent(project, {
@@ -753,7 +761,7 @@ export const memoryMethods = {
     const view = this.nodeView(project);
     const links = this.linksOf(project, `work:${w.id}`);
     return {
-      node: { ...view(w), spec: this.itemSpec(project, w.kind) },
+      node: { ...view(w), spec: this.itemSpec(project, w.kind), card: w.col == null ? null : { column: w.col, title: this.placeTitle(project, w.col) } },
       chain: chain.slice(0, -1).map(view),
       blockedBy: links.filter((l) => l.blocking),
       links,
