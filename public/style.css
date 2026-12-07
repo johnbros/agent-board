@@ -139,7 +139,8 @@ button.quiet:hover { color: var(--text); }
   background-position: -11px -11px;
 }
 #main > * { max-width: 920px; }
-#main[data-view='docs'] > * { max-width: none; }
+#main[data-view='docs'] > *, #main[data-view='board'] > * { max-width: none; }
+#main[data-view='board'] .view-head .sub { max-width: 640px; }
 
 /* Rail */
 .rail {
@@ -450,7 +451,7 @@ a.doclink code { color: var(--accent); }
 .file-meta { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--faint); }
 .file-meta .dot, .doc-cards .dot { width: 6px; height: 6px; }
 .doc-pane { min-width: 0; max-width: 780px; }
-.doc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 26px clamp(18px, 3vw, 40px) 36px; }
+article.doc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 26px clamp(18px, 3vw, 40px) 36px; }
 .crumbs { font: 12px var(--mono); color: var(--faint); display: flex; gap: 4px; }
 .doc-head h1 { font-size: 32px; margin-top: 6px; }
 .doc-head .meta button { margin-left: auto; }
@@ -495,7 +496,7 @@ a.doclink code { color: var(--accent); }
 .needs-hint { font-size: 12.5px; color: var(--muted); margin: 4px 0 14px; }
 .need-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 /* Each ask is a note pinned to the side of the desk. */
-.need {
+.need-list > .need {
   position: relative;
   border: 1px solid var(--need-line);
   border-left: 4px solid hsl(var(--h, 30) var(--sat) var(--l-solid));
@@ -504,7 +505,7 @@ a.doclink code { color: var(--accent); }
   box-shadow: var(--shadow);
   padding: 14px 12px 12px;
 }
-.need::before {
+.need-list > .need::before {
   content: '';
   position: absolute;
   top: -5px;
