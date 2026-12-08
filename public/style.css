@@ -487,6 +487,7 @@ article.doc { background: var(--panel); border: 1px solid var(--line); border-ra
 .crumbs { font: 12px var(--mono); color: var(--faint); display: flex; gap: 4px; }
 .doc-head h1 { font-size: 32px; margin-top: 6px; }
 .doc-head .meta button { margin-left: auto; }
+.doc-head .meta button + button { margin-left: 0; }
 .doc-threads { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 14px 0 0; padding: 10px 12px; background: var(--sunk); border-radius: 10px; font-size: 13px; color: var(--muted); }
 .doc-threads a.needs-you { color: var(--need); font-weight: 600; }
 .doc-body { margin-top: 18px; font-size: 15px; line-height: 1.65; border-top: 1px solid var(--line); padding-top: 8px; }
