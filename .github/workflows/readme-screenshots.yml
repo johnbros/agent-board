@@ -6,8 +6,9 @@ name: readme-screenshots
 #
 # The branch's own code runs in the first job, which can only read. The second
 # job, which can write, runs none of it: it checks the branch out, drops the
-# images in and pushes. A push made by this workflow does not start CI, so the
-# next ordinary push to the branch runs the checks.
+# images in and pushes. Checks started by this workflow's push come out as
+# failed runs with no jobs, and GitHub mails the repo's owner about each, so
+# the commit says [skip ci]. The next ordinary push to the branch runs them.
 on:
   workflow_dispatch:
     inputs:
@@ -78,5 +79,5 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A docs/screenshots
           if git diff --cached --quiet; then echo 'No changes.'; exit 0; fi
-          git commit -m 'Update README screenshots'
+          git commit -m 'Update README screenshots [skip ci]'
           git push origin "HEAD:refs/heads/$BRANCH"
