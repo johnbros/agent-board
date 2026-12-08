@@ -1,7 +1,7 @@
 import { CallbackSender, callbackHosts } from './callbacks.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { mkdirSync } from 'node:fs';
+import { accessSync, constants as fsConstants, mkdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, BoardError, checkName } from './store.js';
@@ -736,6 +736,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const dataDir = opts.dataDir || join(here, '..', 'data');
   const dbPath = opts.db || join(dataDir, 'board.db');
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
+  if (dbPath !== ':memory:') {
+    try {
+      accessSync(dirname(dbPath), fsConstants.W_OK);
+    } catch {
+      console.error(`The board can't write to ${dirname(dbPath)}, where its database goes. Give that folder to the user the board runs as` +
+        (process.env.BOARD_DATA === '/data' ? ' (in Docker, uid 1000: `sudo chown -R 1000:1000 data` next to docker-compose.yml).' : '.'));
+      process.exit(1);
+    }
+  }
   const store = new Store(dbPath, { callbackHosts: callbackHosts(opts.callbackHosts, { host: opts.host, hosted: site.hosted }) });
   if (opts.legacy.owner && !store.setting('owner_name')) store.setSetting('owner_name', opts.legacy.owner);
   // The command line reads this to print sign-in links.

@@ -1,0 +1,40 @@
+# agent-board on a server, with Docker. docs/HOSTING.md walks through it.
+#
+#   echo BOARD_URL=https://board.example.com > .env
+#   mkdir -p data && sudo chown 1000:1000 data
+#   docker compose up -d
+#   docker compose exec board npm run signin -- <your name>
+#
+# The board listens on 127.0.0.1:4747 of this machine only. Point a Cloudflare
+# tunnel, Caddy or Tailscale on the same machine at http://127.0.0.1:4747.
+services:
+  board:
+    image: ghcr.io/johnbros/agent-board:${BOARD_VERSION:-latest}
+    # With no published image to pull (or with `docker compose up --build`),
+    # compose builds one from this clone.
+    build: .
+    restart: unless-stopped
+    # Host networking, so the board sees its front door as this machine
+    # (127.0.0.1), exactly as it does without Docker: it binds 127.0.0.1 only,
+    # and reads the visitor's address from the front door's X-Forwarded-For.
+    # Publishing a port instead would make every visitor look like Docker's
+    # bridge address. Linux only; on a laptop, use `npm start`.
+    network_mode: host
+    environment:
+      BOARD_URL: ${BOARD_URL:?Set BOARD_URL to the board's address, like https://board.example.com, in .env next to this file}
+      PORT: ${BOARD_PORT:-4747}
+    # Anything else from docs/SECURITY.md (BOARD_CALLBACK_HOSTS, BOARD_RATE_LIMIT)
+    # goes in .env too.
+    env_file:
+      - path: .env
+        required: false
+    # Everything the board knows: board.db and its WAL files. Back this folder up.
+    volumes:
+      - ./data:/data
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

@@ -1,0 +1,80 @@
+name: docker
+# Publishes the board's image to ghcr.io/johnbros/agent-board when a release is
+# published (tags: the release's version, major.minor, and latest), so a server
+# updates with `docker compose pull && docker compose up -d`. Run it from the
+# Actions tab to publish the default branch as `edge`.
+#
+# On a pull request that touches the image, it builds it for this machine only
+# and checks that it starts, answers /healthz and makes a sign-in link. Nothing
+# is pushed from a pull request.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker-compose.yml
+      - .github/workflows/docker.yml
+permissions:
+  contents: read
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t "$IMAGE:latest" .
+      - name: Start it the way docker-compose.yml does, and sign in
+        env:
+          BOARD_URL: https://board.example.com
+        run: |
+          mkdir data && sudo chown 1000:1000 data
+          docker compose up -d --no-build
+          for i in $(seq 30); do curl -sf http://127.0.0.1:4747/healthz && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4747/api/projects)" = 401
+          docker compose exec -T board npm run -s signin -- ci | grep -q '^https://board.example.com/signin#'
+      - if: failure()
+        run: docker compose logs
+  publish:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+            type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
