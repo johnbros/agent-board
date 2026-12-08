@@ -25,6 +25,8 @@ The `X-Board-Role` and `X-Board-Source` headers a connection may send are labels
 
 Agents can still move any card, close and reopen work, and set statuses, because that's how they keep the board current. Each move is kept on the card and shows in the feed with the role (and name, if given) that made it, and your own moves are listed in their next digest with a rule not to undo them without saying why. Moving a card never changes its title.
 
+Agents can also edit, move and delete what agents wrote, because the board is meant to get better as they learn, not just longer. They can't change, delete or move a note, post, doc or link you wrote or a thread you started, delete a thread you posted in or a spot holding your notes, or touch your asks and tells. They can move or rename any spot in the work tree, as they can move any card; what's under it and its notes go with it, and the move is in the spot's history. Every edit keeps what it replaced (the last 50 per thing), every delete goes to a trash you can restore from, and only a person can empty the trash. A misled agent can make a mess, but not a lasting one.
+
 ## Where it listens
 
 One setting, `BOARD_URL`, decides.

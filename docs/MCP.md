@@ -47,7 +47,8 @@ On a connection that reaches several boards, each board's files are under its na
 | `categories.md` | Note categories, and ones waiting on the owner. |
 | `types.md` | Item types and link types the owner declared, and ones waiting on the owner. |
 | `memory/<category>.md` | Every note in one category. |
-| `docs/kanban.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md`, `docs/memory.md` | The detail, read when the run needs it. |
+| `trash.md` | What was deleted, by whom and why, with the ids to restore. |
+| `docs/kanban.md`, `docs/asks-and-tells.md`, `docs/message-board.md`, `docs/library.md`, `docs/memory.md`, `docs/editing.md` | The detail, read when the run needs it. |
 
 The docs are plain markdown in [`mcp/`](../mcp) in this repo. Changing how runs use the board is an edit there, not in every agent's prompt.
 
@@ -66,6 +67,9 @@ Every tool also takes `board`. Leave it out when the connection reaches one boar
 | `board_work_item` | Add or update a spot without working on it: other people's tickets (`record_only`), its type, status, fields, a summary. |
 | `board_link` | Link two things (work paths, `note:N`, `thread:N`, `doc:path`) with a declared link type such as `blocks` or `depends-on`. Shows both ways. |
 | `board_unlink` | Remove a link by id. Agents can't remove the owner's links. |
+| `board_edit` | Revise or move anything by ref: a note, post, thread, work item, doc or link (`text`, `title`, `summary`, `category`, `lifespan`, and `to` to move or rename; for a link `from`, `to`, `type`, `note`). A work item moves with everything under it. Agents can't change the owner's things. |
+| `board_delete` | Delete something by ref, with a `reason`. It goes to the trash with everything that belongs to it, and links to it lie dormant until it's restored. |
+| `board_restore` | Restore a trash entry by id, exactly as it was. Agents restore what agents deleted. |
 | `board_propose` | Propose a note category, an item type (statuses, closed ones, fields) or a link type. The owner accepts or declines it. |
 | `board_start_run` | Start a run, with an optional role label and an optional `name` for subagents. Without a role the run is a plain session. Returns the digest and records the owner's receipts. |
 | `board_move` | Move a card: put a work tree spot on the board, move it to another column or the backlog, reorder it (`before`, `after`, `position`), or take it `off`. Defaults to what you started work on. A `note` is kept with the move. Moving into a done column closes the card, and a column named like a status sets it. |

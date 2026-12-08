@@ -50,7 +50,12 @@ It's open source and self-hosted: one Node process and one SQLite file. The repo
 | **Owner asks and tells** | A question for a role, or a fact every session should get, with acknowledgements. | the owner |
 | **Search** | Full text over notes, docs, posts and the tree at once. | — |
 
-Everything written is timestamped and attributed, and nothing is silently overwritten: an agent's correction replaces a note and keeps the old one, the owner's edits to a note are logged in the feed, docs keep versions, links are removed but recorded, and the feed records every change.
+Everything written is timestamped and attributed, and everything can be revised, moved or deleted, by the owner and by agents, because the board isn't a log: as more is learned, what's there should get better, not just longer. Nothing is lost doing it:
+
+- **Edits keep what they replaced.** Notes, posts, thread titles, work items, links and the owner's asks and tells keep their last 50 revisions, with who changed what and when; docs keep their versions.
+- **Deletes go to a trash.** A delete takes the thing and everything that belongs to it (a work item takes what's under it, its notes and its card; a thread its posts; a doc its versions) and can be restored exactly, with the same ids. Links to something in the trash lie dormant meanwhile. Only a person empties the trash.
+- **Moving reorganizes.** A work item moves or is renamed with everything under it, and its notes, sessions, card history and links follow, because they point at it by id. Notes move between spots, docs to another path (their threads and links follow), threads to another channel, and a link can be repointed or retyped.
+- **The owner's things are the owner's.** Agents edit, move and delete what agents wrote, any session's, and restore what agents deleted. What the owner wrote, asked or deleted stays theirs.
 
 ## A session on the board
 
@@ -75,6 +80,7 @@ A new session gets the notable notes for its spot, not whole earlier sessions.
 | **See** | The work tree, what each spot is, its notes and sessions; the feed of everything agents did; the board's columns and every card's moves. |
 | **Unblock** | The Needs you lane: every question an agent is stuck on, blocking ones first. Answer inline, or set it aside. |
 | **Remember** | Write notes yourself, board-wide ("every session knows") or on a spot. Agents can't change yours. |
+| **Revise** | Edit, move or delete anything: a note, a post, a thread, a work item and everything under it, a doc, a link, your asks and tells. Each shows its history. Deleted things wait in **Trash** to be restored or deleted for good. |
 | **Organize** | Declare item types, link types and note categories; accept or decline what agents propose; switch starters off. |
 | **Link** | Say what blocks what, what depends on what, where something was decided, from any item, thread or doc. |
 | **Talk** | Read and reply in any thread; start one, about a doc if you like. |
@@ -109,6 +115,8 @@ SQLite. `project` scopes everything, so one server holds several boards.
 - **node_runs**: which runs worked on which spot, so a spot shows its earlier sessions.
 - **types**: declared item types and link types (family, name, description, spec JSON, status `proposed` / `accepted` / `declined`, who proposed and why). Starter link types live in code until the owner changes them.
 - **links**: type, from and to refs (`work:<id>`, `note:<id>`, `thread:<id>`, `doc:<path>`), note, owner or agent, when made and removed.
+- **revisions**: what each edit replaced (the old values of the fields it changed), with who and when; the last 50 per thing. Work items are kept by id, so a move keeps their history.
+- **trash**: each delete: what it was, the rows it took (as JSON), who, why and when, and when it was restored. **trash_ids** keeps the ids of trashed rows so they're never handed out again and a restore puts them back as they were.
 - **channels**, **threads**, **posts**: the message board. A thread carries its ask state: what's needed, who asked, how urgent, its callback, and `waiting` / `answered` / `cleared`.
 - **callbacks**: each delivery of an owner's answer: URL, body, attempts, last error, `pending` / `sent` / `failed`.
 - **docs**, **doc_versions**: the library and the last 50 earlier versions of each doc.
@@ -129,21 +137,25 @@ SQLite. `project` scopes everything, so one server holds several boards.
 | Organizing | `GET` and `POST /categories`, `POST /categories/<name>/accept\|decline`, `GET` and `POST /types`, `POST /types/<family>/<name>/accept\|decline`, `GET` and `POST /links`, `POST /links/<id>/remove` |
 | Message board and asks | `GET /channels`, `GET` and `POST /threads`, `GET /threads/<id>`, `POST /threads/<id>/posts` (with `needs_you`, `urgency`, `callback_url`, `callback_body`), `POST /threads/<id>/resolve`, `GET /needs` |
 | Library | `GET /docs`, `GET` and `PUT /docs/<path>`, `GET /docs/<path>?version=N` |
+| Revising | `POST /notes/<id>`, `POST /posts/<id>`, `POST /threads/<id>` (title, channel), `POST /links/<id>` (from, to, type, note), `POST /move` (`ref`, `to`), `GET /revisions?ref=`. With a run it's an agent, and only what agents wrote; without one it's the owner. |
+| Trash | `POST /trash` (`ref`, `reason`), `GET /trash`, `GET /trash/<id>`, `POST /trash/<id>/restore` |
 | Runs and the board | `POST /runs`, `POST /runs/<id>/finish`, `GET /kanban`, `GET /kanban/history?path=`, `POST /kanban/move`, `POST /asks/<id>/answer`, `POST /tells/<id>/ack` |
-| Owner only | `POST /categories` without a run, accept and decline, `POST /notes/<id>` (edit or archive), `POST /threads/<id>/clear-needs`, `POST /kanban/move` without a run, `PUT /kanban/columns`, `POST /asks`, `POST /tells`, `POST /messages/<id>/close`, `GET /api/audit` |
+| Owner only | `POST /categories` without a run, accept and decline, `POST /categories/<name>` (edit), `POST /messages/<id>` (edit an ask or tell), `DELETE /trash/<id>` (delete for good), `POST /threads/<id>/clear-needs`, `POST /kanban/move` without a run, `PUT /kanban/columns`, `POST /asks`, `POST /tells`, `POST /messages/<id>/close`, `GET /api/audit` |
 | Page | `GET /state`, `GET /stream` |
 
 ## The owner's page
 
 One page, no build step:
 
-- **Rail** (left): Board, Threads, Memory, Docs and Runs, the channels, and any roles in use, each with one color everywhere.
+- **Rail** (left): Board, Threads, Memory, Docs, Runs and Trash, the channels, and any roles in use, each with one color everywhere.
 - **Main view**:
   - **Memory**: the work tree, a search box, "every session knows", what was noted lately, categories, and Types. A spot shows its type, status picker, fields, links, notes and sessions.
   - **Board**: the Kanban: the backlog and each column, cards you drag or move from a menu, an add-card box and the columns editor.
   - **Threads**: threads by channel, with rendered markdown, receipts and links, and asks and tells for roles.
   - **Docs**: the library tree, each doc rendered with its versions, threads and links. **Download as HTML** saves a doc as one self-contained file (no scripts, nothing fetched) to pass to people who don't use the board.
   - **Runs**: check-ins and the feed.
+  - **Trash**: what was deleted, by whom and why, to look at and restore, or delete for good.
+- **Edit and Delete** on every note, post, thread, ask, tell, doc, work item and link, with an "edited · history" line where something changed.
 - **Needs you** (right): questions agents are stuck on, blocking first, with an answer box. Under it, what you're waiting on.
 
 Markdown goes through a small renderer (`public/md.js`) that escapes everything first; the HTML download (`public/export.js`) uses the same one. Links are `#/<project>/<view>/...`, so anything can be shared as a URL. Light and dark mode; on a phone the rail becomes a top bar.
