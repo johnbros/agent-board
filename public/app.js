@@ -54,7 +54,7 @@ function parseHash() {
   // Old links were just "#project".
   if (!raw.startsWith('/')) return { project: decode(raw), view: 'board', rest: [] };
   const parts = raw.slice(1).split('/');
-  let view = ['board', 'threads', 'memory', 'docs', 'runs', 'keys', 'you'].includes(parts[1]) ? parts[1] : 'board';
+  let view = ['board', 'threads', 'memory', 'docs', 'runs', 'trash', 'keys', 'you'].includes(parts[1]) ? parts[1] : 'board';
   const rest = parts.slice(2).filter(Boolean).map(decode);
   // Before the Kanban, "board" was the message board: keep its thread and channel links working.
   if (view === 'board' && (rest[0] === 't' || rest[0] === 'c')) view = 'threads';
@@ -188,6 +188,11 @@ async function refresh() {
         if (route.view === 'keys') detail = await api('GET', '/api/keys');
         if (route.view === 'you' && me?.person) detail = await api('GET', '/api/sessions');
         if (route.view === 'memory' && route.rest[0] === 's') detail = await api('GET', p(`/search?q=${enc(route.rest[1] || '')}&limit=40`));
+        if (route.view === 'trash') {
+          detail = await api('GET', p('/trash'));
+          // The open entry's contents; one restored or purged meanwhile just closes.
+          if (route.rest[0]) detail.entry = await api('GET', p(`/trash/${enc(route.rest[0])}`)).then((x) => x.entry, () => null);
+        }
       } catch (err) {
         detailError = err.status === 404 ? 'not-found' : err.message;
       }
@@ -329,7 +334,7 @@ function renderNeeds() {
 
 function renderMain() {
   const main = $('#main');
-  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView, keys: keysView, you: youView }[route.view] || kanbanView;
+  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView, trash: trashView, keys: keysView, you: youView }[route.view] || kanbanView;
   if (tour.step === null && tour.auto && boardIsEmpty()) tour.step = 0;
   setHtml(main, tourHtml() + nameAsk() + view());
   main.dataset.view = route.view;
@@ -542,11 +547,18 @@ function talkSection() {
       const acks = m.acks
         .map((a) => `<div class="answer">${avatar({ kind: 'agent', role: a.role }, 'sm')}<div><div class="who">${esc(label(a.role))} · ${when(a.at)}</div>${esc(a.note || 'Got it')}</div></div>`)
         .join('');
+      const ref = `message:${m.id}`;
+      const roleOpts = [['', 'Every role'], ...[...new Set([...roles, ...(m.role ? [m.role] : [])])].map((r) => [r, label(r)])];
+      const text =
+        editing.ref === ref
+          ? editForm(ref, [{ name: 'text', label: m.kind === 'ask' ? 'Question' : 'Note', type: 'textarea', rows: 2, value: m.text, max: 2000 }, { name: 'role', label: 'To', type: 'select', value: m.role || '', options: roleOpts }])
+          : `<div class="msg-text">${esc(m.text)}</div>`;
       return `<li class="msg ${esc(m.status)}">
         <div class="msg-head"><span class="msg-kind">${m.kind === 'ask' ? 'Question' : 'Note'}</span> to ${to}
           <span class="when">${when(m.createdAt)}</span><span class="status">${esc(status)}</span>
-          ${m.status === 'open' ? `<button class="quiet" data-close="${m.id}">Close</button>` : ''}</div>
-        <div class="msg-text">${esc(m.text)}</div>${seen}${answer}${acks}</li>`;
+          ${m.status === 'open' ? `<button class="quiet" data-close="${m.id}">Close</button>` : ''}
+          ${editBtn(ref)}${delBtn(ref, `Delete this ${m.kind === 'ask' ? 'question' : 'note'}? You can restore it from Trash.`)}</div>
+        ${text}${m.editedAt ? historyBox(ref) : ''}${seen}${answer}${acks}</li>`;
     })
     .join('');
   return `
@@ -646,8 +658,10 @@ function threadView() {
   const t = detail;
   if (!t) return '';
   const waiting = t.needs?.status === 'waiting';
+  const only = t.posts.length === 1;
   const posts = t.posts
     .map((p) => {
+      const ref = `post:${p.id}`;
       const mine = p.kind === 'human';
       const receipt = mine
         ? p.readBy?.length
@@ -658,23 +672,31 @@ function threadView() {
         ${avatar(p)}
         <div class="bubble">
           <div class="post-head"><span class="author">${esc(p.author)}</span>${p.source ? `<span class="via">via ${esc(p.source)}</span>` : ''}<span class="when">${when(p.at)}</span>
-            ${p.needs ? '<span class="chip need">Asked you</span>' : ''}</div>
+            ${p.needs ? '<span class="chip need">Asked you</span>' : ''}
+            <span class="post-acts">${editBtn(ref)}${only ? '' : delBtn(ref, 'Delete this post? You can restore it from Trash.')}</span></div>
           ${p.needs ? `<div class="post-needs">${esc(p.needs)}</div>` : ''}
-          <div class="md">${md(p.text)}</div>${receipt}
+          ${editing.ref === ref ? editForm(ref, [{ name: 'text', label: 'Post', type: 'textarea', rows: 5, value: p.text }]) : `<div class="md">${md(p.text)}</div>`}
+          ${p.editedAt ? historyBox(ref) : ''}${receipt}
         </div></li>`;
     })
     .join('');
   return `
     <a class="back" href="${href('threads', 'c', t.channel)}">← #${esc(t.channel)}</a>
     <header class="thread-head">
-      <h1>${esc(t.title)}</h1>
+      ${
+        editing.ref === `thread:${t.id}`
+          ? editForm(`thread:${t.id}`, [[{ name: 'title', label: 'Title', value: t.title, max: 200 }, { name: 'channel', label: 'Channel', value: t.channel, list: state.channels.map((c) => c.name), max: 32 }]])
+          : `<h1>${esc(t.title)}</h1>`
+      }
       <div class="meta">
         <span class="chan">#${esc(t.channel)}</span>
         ${t.to ? `<span>for ${roleTag(t.to)}</span>` : ''}
         <span>started by ${t.startedBy.kind === 'human' ? esc(state.owner) : roleTag(t.startedBy.role, runLabel(t.startedBy.role, t.startedBy.agent))}</span>
         ${t.doc ? `<a class="chip doc" href="${docHref(t.doc)}">${esc(t.doc)}</a>` : ''}
         <span class="chip ${t.status}">${t.status === 'open' ? 'Open' : 'Resolved'}</span>
+        <span class="head-acts">${editBtn(`thread:${t.id}`)}${delBtn(`thread:${t.id}`, `Delete the thread “${t.title}” and its ${plural(t.posts.length, 'post')}? You can restore it from Trash.`, href('threads', 'c', t.channel))}</span>
       </div>
+      ${historyBox(`thread:${t.id}`, 'history')}
     </header>
     ${
       waiting
@@ -747,6 +769,15 @@ function docsView() {
     body = `<p class="empty">There's no <code>${esc(active)}</code> in the library.</p>`;
   } else if (detailError) {
     body = `<p class="empty">Couldn't load the doc: ${esc(detailError)}</p>`;
+  } else if (detail && editing.ref === `doc:${detail.path}`) {
+    const d = detail;
+    body = `<article class="doc">
+      <h2 class="section">Edit ${esc(d.path)}</h2>
+      ${editForm(`doc:${d.path}`, [
+        [{ name: 'title', label: 'Title', value: d.title, max: 200 }, { name: 'path', label: 'Path in the library', value: d.path, mono: true }],
+        { name: 'body', label: 'Markdown', type: 'textarea', rows: 22, value: d.body, mono: true },
+      ], { hint: 'Saving the text makes a new version; the earlier ones stay. A new path moves the doc, and its threads and links follow.' })}
+    </article>`;
   } else if (detail) {
     const d = detail;
     // The page shows the title above the doc, so skip a first heading that repeats it.
@@ -758,8 +789,9 @@ function docsView() {
         <h1>${esc(d.title)}</h1>
         <div class="meta">${d.role ? avatar({ kind: 'agent', role: d.role, agent: d.agent }, 'sm') : avatar({ kind: 'human' }, 'sm')}
           <span>${esc(d.by)}</span><span>v${d.version}</span><span title="${esc(when(d.updatedAt))}">updated ${esc(ago(d.updatedAt))}</span>
-          <button class="quiet" data-discuss="${esc(d.path)}">Discuss in a thread</button>
-          <button class="quiet" data-export-doc="${esc(d.path)}" title="One HTML file you can share with people who don't use the board">Download as HTML</button></div>
+          <span class="head-acts"><button class="quiet" data-discuss="${esc(d.path)}">Discuss in a thread</button>
+          <button class="quiet" data-export-doc="${esc(d.path)}" title="One HTML file you can share with people who don't use the board">Download as HTML</button>
+          ${editBtn(`doc:${d.path}`)}${delBtn(`doc:${d.path}`, `Delete ${d.path}${d.versions?.length ? ' and its earlier versions' : ''}? You can restore it from Trash.`, href('docs'))}</span></div>
       </header>
       ${
         d.threads.length
@@ -810,6 +842,8 @@ function workTreeNav(tree, active) {
 }
 
 function noteCard(n, { where = true } = {}) {
+  const ref = `note:${n.id}`;
+  if (editing.ref === ref) return `<li class="note-card ${n.lifespan}" data-note="${n.id}">${noteEditor(n)}</li>`;
   return `<li class="note-card ${n.lifespan}" data-note="${n.id}">
     <div class="note-top"><span class="chip cat">${esc(n.category)}</span>
       ${n.lifespan === 'working' ? '<span class="chip working" title="Where this stands now">working</span>' : ''}
@@ -817,10 +851,26 @@ function noteCard(n, { where = true } = {}) {
       <span class="note-by">${esc(n.by)} · <span title="${esc(when(n.updatedAt))}">${esc(ago(n.updatedAt))}</span></span></div>
     ${n.title ? `<div class="note-title">${esc(n.title)}</div>` : ''}
     <div class="md note-text">${md(n.text)}</div>
+    ${n.updatedAt !== n.createdAt ? historyBox(ref) : ''}
     <div class="note-acts">
       ${n.lifespan === 'working' ? `<button class="quiet" data-note-keep="${n.id}" title="Make it a lasting note, so sessions on everything under it see it">Keep for good</button>` : ''}
-      <button class="quiet" data-note-archive="${n.id}" title="Take it out of sessions' context and search">Archive</button></div>
+      <button class="quiet" data-note-archive="${n.id}" title="Take it out of sessions' context and search">Archive</button>
+      ${editBtn(ref)}${delBtn(ref, 'Delete this note? You can restore it from Trash.')}</div>
   </li>`;
+}
+
+/** Rewrite a note, or move it to another spot (blank: board-wide). */
+function noteEditor(n) {
+  const cats = state.memory.categories.filter((c) => c.status === 'accepted' || c.name === n.category).map((c) => [c.name, c.name]);
+  return editForm(`note:${n.id}`, [
+    { name: 'title', label: 'Title', value: n.title || '', placeholder: 'No title', max: 200 },
+    { name: 'text', label: 'Note', type: 'textarea', rows: 4, value: n.text },
+    [
+      { name: 'on', label: 'On', value: n.on || '', placeholder: 'board-wide', list: state.memory.tree.map((x) => x.path), mono: true },
+      { name: 'category', label: 'Category', type: 'select', value: n.category, options: cats },
+      { name: 'lifespan', label: 'Kept', type: 'select', value: n.lifespan, options: [['lasting', 'lasting'], ['working', 'working']] },
+    ],
+  ]);
 }
 
 function noteForm(on) {
@@ -960,12 +1010,24 @@ function refHref(o) {
 
 function linkRow(l) {
   const o = l.other;
+  const ref = `link:${l.id}`;
+  if (editing.ref === ref) {
+    // Repoint the far end, change how they relate, or the note. The near end stays.
+    const types = state.memory.linkTypes.filter((t) => t.status === 'accepted').map((t) => [t.name, l.out ? t.name.replace(/-/g, ' ') : t.spec.inverse]);
+    return `<li class="link editing">${editForm(ref, [
+      [
+        { name: 'type', label: 'This', type: 'select', value: l.type, options: types },
+        { name: l.out ? 'to' : 'from', label: 'Links to', value: o.ref, mono: true, placeholder: 'lantern/LAN-1, thread:5, doc:design/a.md or note:12' },
+      ],
+      { name: 'note', label: 'Why (optional)', value: l.note || '', max: 300 },
+    ])}</li>`;
+  }
   const st = o.kind === 'work' ? o.status : o.kind === 'thread' && o.ask ? (o.open ? 'waiting on you' : 'answered') : '';
   return `<li class="link ${l.blocking ? 'blocking' : ''} ${o.open === false ? 'closed' : ''}">
     <span class="link-label">${esc(l.label)}</span>
     <a href="${refHref(o)}"><span class="hit-kind">${esc(o.kind === 'thread' && o.ask ? 'Ask' : REF_KIND[o.kind] || o.kind)}</span> ${esc(o.title)}</a>
     ${st ? `<span class="sub">${esc(st)}</span>` : ''}${l.note ? `<span class="sub">· ${esc(l.note)}</span>` : ''}
-    <button class="quiet icon" data-unlink="${l.id}" title="Remove this link" aria-label="Remove the link">×</button></li>`;
+    <button class="quiet icon" data-edit="${ref}" title="Change this link" aria-label="Change the link">✎</button><button class="quiet icon" data-unlink="${l.id}" title="Remove this link" aria-label="Remove the link">×</button></li>`;
 }
 
 function linkForm(from) {
@@ -1011,11 +1073,15 @@ function fieldsForm(n) {
 
 function nodePane(n) {
   const crumbs = [...n.chain, n];
+  const ref = `work:${n.path}`;
+  const parent = n.chain.length ? workHref(n.chain[n.chain.length - 1].path) : href('memory');
+  const takes = [n.children.length && 'everything under it', n.notes.length && plural(n.notes.length, 'note'), n.card && 'its card on the board'].filter(Boolean);
+  const sure = `Delete ${n.path}${takes.length ? `, with ${takes.join(', ')}` : ''}? You can restore it from Trash.`;
   const lasting = n.notes.filter((x) => x.lifespan === 'lasting');
   const working = n.notes.filter((x) => x.lifespan === 'working');
   return `<article class="doc node-pane">
     <div class="crumbs">${crumbs.map((c, i) => `${i < crumbs.length - 1 ? `<a href="${workHref(c.path)}">${esc(c.name)}</a><span class="sep">/</span>` : `<span>${esc(c.name)}</span>`}`).join('')}</div>
-    <header class="doc-head"><h1>${esc(n.title)}</h1>
+    <header class="doc-head">${editing.ref === ref ? '' : `<h1>${esc(n.title)}</h1>`}
       <div class="meta">
         <select class="chip-select" data-node-kind data-path="${esc(n.path)}" aria-label="Type"><option value="">no type</option>${n.kind && !state.memory.itemTypes.some((t) => t.name === n.kind) ? `<option value="${esc(n.kind)}" selected disabled>${esc(n.kind)} (not declared)</option>` : ''}${state.memory.itemTypes
           .filter((t) => t.status === 'accepted' || t.name === n.kind)
@@ -1025,13 +1091,23 @@ function nodePane(n) {
           .map((x) => `<option ${x === n.status ? 'selected' : ''}>${esc(x)}</option>`)
           .join('')}</select>
         ${n.recordOnly ? '<span class="chip" title="Someone else is working on this; kept so the tree is complete">record only</span>' : ''}
-        <span>added by ${esc(n.createdBy)} ${esc(ago(n.createdAt))}</span></div>
+        <span>added by ${esc(n.createdBy)} ${esc(ago(n.createdAt))}</span>
+        <span class="head-acts">${editBtn(ref)}${delBtn(ref, sure, parent)}</span></div>
       <div class="meta">${n.card
         ? `<a class="chip open" href="${href('board')}">On the board: ${esc(n.card.title)}</a> <span>since ${esc(ago(n.card.since))}</span>`
         : '<span class="chip">Not on the board</span>'}</div>
+      ${n.updatedAt !== n.createdAt ? historyBox(ref) : ''}
     </header>
+    ${
+      editing.ref === ref
+        ? editForm(ref, [
+            [{ name: 'title', label: 'Title', value: n.title, max: 200 }, { name: 'path', label: 'Path', value: n.path, mono: true }],
+            { name: 'summary', label: 'Summary', type: 'textarea', rows: 4, value: n.summary || '', placeholder: 'What it is, in a line or two. Markdown works.' },
+          ], { hint: n.children.length ? 'A new path moves everything under it too.' : '' })
+        : ''
+    }
     ${fieldsForm(n)}
-    ${n.summary ? `<div class="md node-summary">${md(n.summary)}</div>` : ''}
+    ${n.summary && editing.ref !== ref ? `<div class="md node-summary">${md(n.summary)}</div>` : ''}
     ${linksBlock(n.links, n.path)}
     ${n.children.length ? `<h2 class="section">Under it</h2><ul class="children">${n.children
       .map((c) => `<li class="${c.closed ? 'closed' : ''}"><a href="${workHref(c.path)}">${esc(c.name)}</a>${c.title !== c.name ? ` <span>${esc(c.title)}</span>` : ''}
@@ -1085,7 +1161,15 @@ function searchPane(out) {
 
 function categoryPane(c, notes) {
   if (!c) return '<p class="empty">No such category.</p>';
-  return `<div class="doc-empty"><h1>${esc(c.name)}</h1><p class="sub">${esc(c.description)} Notes here are ${esc(c.lifespan)} unless filed otherwise.</p>
+  const ref = `category:${c.name}`;
+  const about =
+    editing.ref === ref
+      ? editForm(ref, [[
+          { name: 'description', label: 'What goes here', value: c.description, max: 300 },
+          { name: 'lifespan', label: 'Notes here are', type: 'select', value: c.lifespan, options: [['lasting', 'lasting'], ['working', 'working']] },
+        ]])
+      : `<p class="sub">${esc(c.description)} Notes here are ${esc(c.lifespan)} unless filed otherwise. ${editBtn(ref)}</p>`;
+  return `<div class="doc-empty"><h1>${esc(c.name)}</h1>${about}
     <ul class="notes">${notes.map((n) => noteCard(n)).join('') || '<li class="empty">No notes yet.</li>'}</ul>
     ${c.status === 'accepted' && !c.notes ? `<p class="sub">Not a category you need? <button class="quiet" data-cat-decline="${esc(c.name)}">${c.builtIn ? 'Switch it off' : 'Retire it'}</button></p>` : ''}
     ${c.status === 'declined' ? `<p class="sub">Switched off: agents can't file notes here. <button class="quiet" data-cat-accept="${esc(c.name)}">Switch on</button></p>` : ''}
@@ -1253,11 +1337,205 @@ function runsView() {
     <ol class="feed">${feed}</ol>`;
 }
 
+// ---------------------------------------------------------------- editing, history and the trash
+
+// The one thing open for editing, as a ref: note:5, post:6, thread:5, message:1,
+// doc:<path>, work:<path> or category:<name>. Its fields are drafts under "ed:<ref>:".
+const editing = { ref: null };
+// "edited · history" boxes: which are open, and the revisions fetched for them.
+const histories = { open: new Set(), loading: new Set(), revs: {} };
+const trashUi = { restored: null }; // the entry just restored, to link to it
+
+const pathEnc = (path) => path.split('/').map(enc).join('/');
+const editBtn = (ref) => `<button class="quiet" data-edit="${esc(ref)}">${editing.ref === ref ? 'Editing' : 'Edit'}</button>`;
+/** A Delete button. sure: the sentence confirm() shows; after: where to go once it's gone. */
+const delBtn = (ref, sure, after = '') =>
+  `<button class="quiet danger" data-delete="${esc(ref)}" data-confirm="${esc(sure)}"${after ? ` data-after="${esc(after)}"` : ''}>Delete</button>`;
+
+function closeEdit() {
+  if (editing.ref) clearDraft(...Object.keys(drafts).filter((k) => k.startsWith(`ed:${editing.ref}:`)));
+  editing.ref = null;
+}
+
+function editField(ref, f) {
+  const attrs = `name="${esc(f.name)}" data-draft="${esc(`ed:${ref}:${f.name}`)}"${f.mono ? ' class="mono"' : ''}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}${f.max ? ` maxlength="${f.max}"` : ''}`;
+  let input;
+  // The leading newline keeps a text's own first blank line: the parser drops one.
+  if (f.type === 'textarea') input = `<textarea ${attrs} rows="${f.rows || 4}">\n${esc(f.value)}</textarea>`;
+  else if (f.type === 'select') {
+    const opts = f.options.some(([v]) => v === f.value) ? f.options : [[f.value, f.value], ...f.options];
+    input = `<select ${attrs}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === f.value ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  } else {
+    const list = f.list ? `ed-list-${f.name}` : '';
+    input = `<input ${attrs} value="${esc(f.value)}"${list ? ` list="${list}"` : ''}>${list ? `<datalist id="${list}">${f.list.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` : ''}`;
+  }
+  return `<label>${esc(f.label)}${input}</label>`;
+}
+
+/** An inline editor. fields: one per line, or an array of them for a line of several. */
+function editForm(ref, fields, { hint = '' } = {}) {
+  const lines = fields.map((f) => (Array.isArray(f) ? `<div class="row">${f.map((x) => editField(ref, x)).join('')}</div>` : editField(ref, f))).join('');
+  return `<form class="edit-form" data-edit-form="${esc(ref)}">${lines}
+    <div class="row end">${hint ? `<span class="hint">${esc(hint)}</span>` : ''}<button type="button" class="quiet" data-edit-cancel>Cancel</button><button class="primary">Save</button></div>
+  </form>`;
+}
+
+/** Changed from what the page drew: what's in the box against its default. */
+function changed(el) {
+  if (el.tagName === 'SELECT') return el.value !== ([...el.options].find((o) => o.defaultSelected) || el.options[0])?.value;
+  return el.value !== el.defaultValue;
+}
+
+/** Send what changed (all: every field now; orig: as drawn). Returns where the thing is now when it moved, else ''. */
+async function saveEdit(ref, ch, all, orig) {
+  const i = ref.indexOf(':');
+  const kind = ref.slice(0, i);
+  const id = ref.slice(i + 1);
+  const pick = (...keys) => Object.fromEntries(keys.filter((k) => ch[k] !== undefined).map((k) => [k, k === 'text' || k === 'body' || k === 'summary' ? ch[k] : ch[k].trim()]));
+  const has = (o) => Object.keys(o).length > 0;
+  const moving = ch.path !== undefined && ch.path.trim() && ch.path.trim() !== id ? ch.path.trim() : '';
+  if (kind === 'note') await api('POST', p(`/notes/${id}`), pick('title', 'text', 'on', 'category', 'lifespan'));
+  else if (kind === 'post') await api('POST', p(`/posts/${id}`), pick('text'));
+  else if (kind === 'thread') await api('POST', p(`/threads/${id}`), pick('title', 'channel'));
+  else if (kind === 'message') await api('POST', p(`/messages/${id}`), pick('text', 'role'));
+  else if (kind === 'category') await api('POST', p(`/categories/${enc(id)}`), pick('description', 'lifespan'));
+  else if (kind === 'link') await api('POST', p(`/links/${id}`), pick('type', 'to', 'from', 'note'));
+  else if (kind === 'work') {
+    const put = pick('title', 'summary');
+    if (has(put)) await api('PUT', p(`/work/${pathEnc(id)}`), put);
+    if (moving) return workHref((await api('POST', p('/move'), { ref, to: moving })).node.path);
+  } else if (kind === 'doc') {
+    // Writing it again makes a new version, so only when the text or title changed. With no
+    // title the board takes the first heading: keep the title unless you changed it or that heading.
+    const heading = (b) => b.match(/^\s*#\s+(.+)/)?.[1].trim();
+    const title = ch.title !== undefined || heading(all.body) !== heading(orig.body) ? ch.title?.trim() : all.title.trim();
+    if (ch.body !== undefined || ch.title !== undefined) await api('PUT', p(`/docs/${pathEnc(id)}`), { body: all.body, title: title || undefined });
+    if (moving) return docHref((await api('POST', p('/move'), { ref, to: moving })).doc.path);
+  }
+  return '';
+}
+
+/** Go somewhere now, so the refresh that follows a write loads the new place. */
+function go(to) {
+  location.hash = to;
+  route = parseHash();
+}
+
+const FIELD_NAMES = { role: 'to', on: 'on', kind: 'type' };
+function revisionHtml(r) {
+  const fields = Object.entries(r.before || {})
+    .map(([k, v]) => {
+      const blank = k === 'on' ? 'board-wide' : k === 'role' ? 'every role' : 'empty';
+      const shown = v === '' || v === null || v === undefined ? blank : typeof v === 'object' ? JSON.stringify(v) : String(v);
+      const long = shown.length > 80 || shown.includes('\n');
+      return `<div class="rev-field"><span class="sub">${esc(FIELD_NAMES[k] || k)} was</span> ${long ? `<div class="rev-old">${esc(shown)}</div>` : `<span class="rev-old inline">${esc(shown)}</span>`}</div>`;
+    })
+    .join('');
+  return `<li><div class="rev-who">${r.byOwner ? 'You' : esc(r.by)} · <span title="${esc(when(r.at))}">${esc(ago(r.at))}</span></div>${fields}</li>`;
+}
+
+/** "edited · history": earlier wording, fetched when you open it. */
+function historyBox(ref, text = 'edited · history') {
+  const open = histories.open.has(ref);
+  const revs = histories.revs[ref];
+  const body = !open
+    ? ''
+    : revs === undefined
+      ? '<p class="sub">Loading…</p>'
+      : revs.error
+        ? `<p class="sub">Couldn't load it: ${esc(revs.error)}</p>`
+        : revs.length
+          ? `<ol class="revs">${revs.map(revisionHtml).join('')}</ol>`
+          : '<p class="sub">No changes yet.</p>';
+  return `<details class="history" data-history="${esc(ref)}" ${open ? 'open' : ''}><summary>${esc(text)}</summary>${body}</details>`;
+}
+
+async function loadHistory(ref) {
+  histories.loading.add(ref);
+  delete histories.revs[ref];
+  render();
+  try {
+    histories.revs[ref] = (await api('GET', p(`/revisions?ref=${enc(ref)}`))).revisions;
+  } catch (err) {
+    histories.revs[ref] = { error: err.message };
+  } finally {
+    histories.loading.delete(ref);
+  }
+  render();
+}
+
+const TRASH_KIND = { work: 'Item', note: 'Note', post: 'Post', thread: 'Thread', doc: 'Doc', message: 'Ask or tell', link: 'Link' };
+
+/** Where a trash ref lives on the page once it's back, if the page has a place for it. */
+function trashRefHref(e) {
+  const i = e.ref.indexOf(':');
+  const id = e.ref.slice(i + 1);
+  if (e.kind === 'work') return workHref(id);
+  if (e.kind === 'thread') return threadHref(id);
+  if (e.kind === 'doc') return docHref(id);
+  if (e.kind === 'message') return href('threads');
+  if (e.kind === 'note') return href('memory');
+  return '';
+}
+
+function trashContents(c) {
+  const part = (title, rows) => (rows.length ? `<h3 class="section">${title}</h3><ul class="trash-list">${rows.join('')}</ul>` : '');
+  const cut = (text, n = 240) => esc(plainText(text || '', n));
+  return [
+    part('Items', c.work.map((w) => `<li><code>${esc(w.path)}</code> ${esc(w.title)} <span class="sub">${esc(w.status)}</span>${w.summary ? `<div class="sub">${cut(w.summary)}</div>` : ''}</li>`)),
+    part('Notes', c.notes.map((n) => `<li><span class="chip cat">${esc(n.category)}</span> ${n.title ? `<b>${esc(n.title)}</b> ` : ''}<span class="sub">${esc(n.by)}</span><div>${cut(n.text)}</div></li>`)),
+    part('Threads', c.threads.map((t) => `<li><span class="chan">#${esc(t.channel)}</span> ${esc(t.title)}</li>`)),
+    part('Posts', c.posts.map((x) => `<li><b>${esc(x.by)}</b> <span class="sub">${esc(when(x.at))}</span><div>${cut(x.text)}</div></li>`)),
+    part('Docs', c.docs.map((d) => `<li><code>${esc(d.path)}</code> ${esc(d.title)} <span class="sub">v${esc(d.version)} · ${esc(d.by)}</span><div class="sub">${cut(d.body, 400)}</div></li>`)),
+    part('Asks and tells', c.messages.map((m) => `<li><span class="msg-kind">${m.kind === 'ask' ? 'Question' : 'Note'}</span> to ${m.role ? roleTag(m.role) : '<span class="role-tag any">Every role</span>'}<div>${esc(m.text)}</div></li>`)),
+    part('Links', c.links.map((l) => `<li><code>${esc(l.from)}</code> ${esc(String(l.type).replace(/-/g, ' '))} <code>${esc(l.to)}</code></li>`)),
+  ].join('');
+}
+
+function trashView() {
+  const head = `<header class="view-head"><div><h1>Trash</h1>
+    <p class="sub">What you and agents deleted, newest first. Restore puts a thing back where it was, with everything that went with it.</p></div></header>`;
+  if (detailError) return `${head}<p class="empty">Couldn't load the trash: ${esc(detailError)}</p>`;
+  if (!detail?.trash) return `${head}<p class="empty">Loading…</p>`;
+  const back = trashUi.restored;
+  const backHref = back ? trashRefHref(back) : '';
+  const restored = back
+    ? `<p class="hint restored" role="status">Restored ${esc(back.title || back.ref)}.${backHref ? ` <a href="${backHref}">Open it</a>` : ''}${back.archived?.length ? ` ${plural(back.archived.length, 'note')} came back archived: ${back.archived.length === 1 ? 'its category is' : 'their categories are'} switched off.` : ''}</p>`
+    : '';
+  const openId = route.rest[0];
+  const rows = detail.trash
+    .map((e) => {
+      const open = String(e.id) === openId;
+      const entry = open && detail.entry?.id === e.id ? detail.entry : null;
+      const ref = e.kind === 'work' ? e.ref.replace(/^work:/, '') : e.ref;
+      return `<li class="trash-row ${open ? 'open' : ''}">
+        <div class="trash-top">
+          <a class="trash-what" href="${open ? href('trash') : href('trash', String(e.id))}" aria-expanded="${open}">
+            <span class="hit-kind">${esc(TRASH_KIND[e.kind] || e.kind)}</span> <b>${esc(e.title || ref)}</b> <code>${esc(ref)}</code></a>
+          <span class="trash-acts"><button class="quiet" data-restore="${e.id}">Restore</button><button class="quiet danger" data-purge="${e.id}">Delete for good</button></span>
+        </div>
+        <div class="sub">${e.summary ? `${esc(e.summary)} · ` : ''}deleted by ${e.byOwner ? 'you' : esc(e.by)} <span title="${esc(when(e.deletedAt))}">${esc(ago(e.deletedAt))}</span>${e.reason ? ` · “${esc(e.reason)}”` : ''}</div>
+        ${open ? `<div class="trash-preview">${entry ? trashContents(entry.contents) : '<p class="sub">Loading…</p>'}</div>` : ''}
+      </li>`;
+    })
+    .join('');
+  return `${head}${restored}${rows ? `<ul class="trash">${rows}</ul>` : '<p class="empty">Nothing in the trash.</p>'}`;
+}
+
 // ---------------------------------------------------------------- events
 
 document.addEventListener(
   'toggle',
   (ev) => {
+    const ref = ev.target.dataset?.history;
+    if (ref !== undefined) {
+      if (!ev.target.open) return void histories.open.delete(ref);
+      // Opened by you: fetch it fresh. Opened by a re-render: fetch only if it never loaded.
+      const fresh = !histories.open.has(ref);
+      histories.open.add(ref);
+      if (fresh || (histories.revs[ref] === undefined && !histories.loading.has(ref))) loadHistory(ref);
+      return;
+    }
     const f = ev.target.dataset?.folder;
     if (f === undefined) return;
     if (ev.target.open) closedFolders.delete(f);
@@ -1298,6 +1576,25 @@ const clearDraft = (...keys) => keys.forEach((k) => delete drafts[k]);
 document.addEventListener('submit', async (ev) => {
   const form = ev.target;
   ev.preventDefault();
+  if (form.dataset.editForm) {
+    const ref = form.dataset.editForm;
+    const all = {};
+    const orig = {};
+    const ch = {};
+    for (const el of form.querySelectorAll('[name]')) {
+      all[el.name] = el.value;
+      orig[el.name] = el.defaultValue;
+      if (changed(el)) ch[el.name] = el.value;
+    }
+    if (!Object.keys(ch).length) return closeEdit(), render();
+    return act(async () => {
+      const to = await saveEdit(ref, ch, all, orig);
+      closeEdit();
+      histories.revs = {};
+      histories.open.clear();
+      if (to) go(to);
+    });
+  }
   if (form.id === 'new-key') {
     const data = new FormData(form);
     const boards = data.get('all') ? '*' : data.getAll('board');
@@ -1410,6 +1707,11 @@ document.addEventListener('keydown', (ev) => {
     ev.preventDefault();
     ev.target.form?.requestSubmit();
   }
+  // Escape leaves an editor without saving.
+  if (ev.key === 'Escape' && ev.target.closest?.('.edit-form')) {
+    closeEdit();
+    render();
+  }
 });
 
 document.addEventListener('click', async (ev) => {
@@ -1471,7 +1773,47 @@ document.addEventListener('click', async (ev) => {
     return act(() => api('POST', p(`/types/${enc(family)}/${enc(name)}/${b.dataset.typeAccept ? 'accept' : 'decline'}`)));
   }
   if (b.dataset.unlink) {
-    return act(() => api('POST', p(`/links/${b.dataset.unlink}/remove`), {}));
+    return act(async () => {
+      await api('POST', p(`/links/${b.dataset.unlink}/remove`), {});
+      toast('Link removed. Restore it from Trash.');
+    });
+  }
+  if (b.dataset.edit) {
+    const ref = b.dataset.edit;
+    const was = editing.ref;
+    closeEdit();
+    if (was !== ref) editing.ref = ref;
+    render();
+    document.querySelector(`[data-edit-form="${CSS.escape(ref)}"] [name]`)?.focus();
+    return;
+  }
+  if (b.dataset.editCancel !== undefined) return closeEdit(), render();
+  if (b.dataset.delete) {
+    const { delete: ref, confirm: sure, after } = b.dataset;
+    if (!confirm(sure || 'Delete this? You can restore it from Trash.')) return;
+    return act(async () => {
+      const { deleted } = await api('POST', p('/trash'), { ref });
+      if (editing.ref === ref) closeEdit();
+      toast(`Moved to the trash${deleted.summary ? `, with ${deleted.summary}` : ''}. Restore it from Trash.`);
+      if (after) go(after);
+    });
+  }
+  if (b.dataset.restore) {
+    const id = b.dataset.restore;
+    return act(async () => {
+      trashUi.restored = (await api('POST', p(`/trash/${enc(id)}/restore`), {})).restored;
+      if (route.rest[0] === id) go(href('trash'));
+    });
+  }
+  if (b.dataset.purge) {
+    const id = b.dataset.purge;
+    if (!confirm("Delete this for good? It can't be restored after this.")) return;
+    return act(async () => {
+      await api('DELETE', p(`/trash/${enc(id)}`));
+      trashUi.restored = null;
+      toast('Deleted for good.');
+      if (route.rest[0] === id) go(href('trash'));
+    });
   }
   if (b.dataset.docVersion) {
     const box = document.getElementById(`ver-${b.dataset.docVersion}`);
@@ -1582,6 +1924,7 @@ window.addEventListener('hashchange', () => {
   if (route.view !== 'board') ui2.columns = false;
   if (route.view !== 'keys') keyUi.token = null; // a new key's secret doesn't outlive the page it was shown on
   if (route.view !== 'you') youUi.link = null;
+  if (route.view !== 'trash') trashUi.restored = null;
   $('#main').scrollTop = 0;
   window.scrollTo(0, 0);
   if (route.project !== before) {

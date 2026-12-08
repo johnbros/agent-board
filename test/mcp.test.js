@@ -247,6 +247,12 @@ test('edit, delete and restore through the tools', async () => {
     r = await b.call('board_read', { path: 'threads/1.md' });
     assert.match(r.text, /\[post 1\] \(edited /);
 
+    await b.call('board_work_item', { path: 'lantern/LAN-2' });
+    await b.call('board_work_item', { path: 'lantern/LAN-3' });
+    await b.call('board_link', { from: 'lantern/LAN-2', type: 'blocks', to: 'lantern/LAN-3' });
+    r = await b.call('board_edit', { ref: 'link:1', to: 'lantern/rc-4.2/LAN-1' });
+    assert.equal(r.text, 'Link 1 is now lantern/LAN-2 blocks lantern/rc-4.2/LAN-1. What it was is kept in its history.');
+
     r = await b.call('board_delete', { ref: 'lantern/rc-4.2', reason: 'release cancelled' });
     assert.match(r.text, /Deleted lantern\/rc-4\.2 \(1 item under it, 1 note\)\. It's in the trash as \[trash (\d+)\]/);
     const trashId = Number(r.text.match(/\[trash (\d+)\]/)[1]);

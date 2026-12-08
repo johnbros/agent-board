@@ -406,6 +406,11 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
       author(ctx, project, b, who);
       return reply(201, { link: store.addLink(project, { runId: b.run || undefined, from: b.from, type: b.type, to: b.to, note: b.note }) });
     }
+    if ((x = rest.match(/^\/links\/(\d+)$/)) && method === 'POST') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return ok({ link: store.editLink(project, Number(x[1]), { runId: b.run || undefined, from: b.from, to: b.to, type: b.type, note: b.note }) });
+    }
     if ((x = rest.match(/^\/links\/(\d+)\/remove$/)) && method === 'POST') {
       const b = await body();
       author(ctx, project, b, who);

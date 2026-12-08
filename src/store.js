@@ -90,7 +90,7 @@ const NOT_PLAN_CHANGES = [
   'ask.created', 'tell.created', 'post.created', 'thread.resolved', 'needs.cleared', 'doc.written',
   'note.added', 'note.edited', 'category.added', 'category.decided', 'work.created', 'work.updated',
   'type.declared', 'type.decided', 'link.added', 'link.removed',
-  'post.edited', 'thread.edited', 'message.edited', 'category.edited', 'item.purged',
+  'post.edited', 'thread.edited', 'message.edited', 'category.edited', 'link.edited', 'item.purged',
 ]
   .map((k) => `'${k}'`)
   .join(', ');

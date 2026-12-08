@@ -154,7 +154,6 @@ export const editMethods = {
       return `work:${w.id}`;
     }
     if (r.kind === 'doc') throw new BoardError(400, 'Docs keep versions of their own: GET /docs/<path> lists them.');
-    if (r.kind === 'link') throw new BoardError(400, "Links aren't edited, only added and removed.");
     return `${r.kind}:${r.id}`;
   },
 
@@ -271,6 +270,49 @@ export const editMethods = {
         data: { category: name, changed: cols },
       });
       return this.category(project, name);
+    });
+  },
+
+  /**
+   * Change a link: repoint either end, change its type, or its note. Agents
+   * change agents' links. What it was is kept as a revision.
+   */
+  editLink(project, id, { runId, from, to, type, note }) {
+    return this.tx(project, () => {
+      const a = this.actorOf(project, runId);
+      const l = this.db.prepare('SELECT * FROM links WHERE project = ? AND id = ?').get(project, Number(id));
+      if (!l) throw new BoardError(404, `No link ${id}`);
+      if (l.removed_at) throw new BoardError(409, `Link ${l.id} was removed. Restore it from the trash first.`);
+      if (a.run && l.kind === 'human') throw new BoardError(403, `Link ${l.id} is ${this.owner}'s; agents can't change it.`);
+      const set = {};
+      if (given(from)) set.from_ref = this.resolveRef(project, from).key;
+      if (given(to)) set.to_ref = this.resolveRef(project, to).key;
+      if (given(type)) set.type = this.acceptedType(project, 'link', String(type).trim().toLowerCase()).name;
+      if (given(note)) set.note = oneLine(note, 300);
+      const next = { ...l, ...set };
+      if (next.from_ref === next.to_ref) throw new BoardError(400, "A thing can't be linked to itself");
+      const t = this.acceptedType(project, 'link', next.type);
+      if (t.spec.blocking && this.db.prepare('SELECT 1 FROM links WHERE project = ? AND type = ? AND removed_at IS NULL AND from_ref = ? AND to_ref = ? AND id != ?').get(project, next.type, next.to_ref, next.from_ref, l.id)) {
+        throw new BoardError(409, `The other end already ${next.type.replace(/-/g, ' ')} this one; the two can't hold each other up.`);
+      }
+      const dup = this.db.prepare('SELECT id FROM links WHERE project = ? AND type = ? AND removed_at IS NULL AND from_ref = ? AND to_ref = ? AND id != ?').get(project, next.type, next.from_ref, next.to_ref, l.id);
+      if (dup) throw new BoardError(409, `That link is there already (link ${dup.id}). Remove this one instead.`);
+      const cols = Object.keys(set).filter((k) => set[k] !== l[k]);
+      if (!cols.length) return this.link(project, l.id);
+      const shown = (k, v) => (k === 'from_ref' || k === 'to_ref' ? this.refView(project, v).ref : v);
+      const names = { from_ref: 'from', to_ref: 'to', type: 'type', note: 'note' };
+      this.addRevision(project, `link:${l.id}`, Object.fromEntries(cols.map((k) => [names[k], shown(k, l[k])])), a);
+      this.db.prepare(`UPDATE links SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...cols.map((k) => set[k]), l.id);
+      const v = this.link(project, l.id);
+      this.addEvent(project, {
+        actor: a.actor,
+        actorKind: a.actorKind,
+        runId: a.runId,
+        kind: 'link.edited',
+        text: `${a.by} changed a link to ${v.from.ref} ${v.type.replace(/-/g, ' ')} ${v.to.ref}`,
+        data: { link: l.id },
+      });
+      return v;
     });
   },
 

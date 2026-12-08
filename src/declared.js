@@ -532,6 +532,7 @@ export const declaredMethods = {
         id: l.id,
         type: l.type,
         label: out ? l.type.replace(/-/g, ' ') : spec.inverse,
+        out,
         other,
         note: l.note,
         by: l.by,

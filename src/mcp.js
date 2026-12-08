@@ -158,7 +158,10 @@ export const TOOLS = [
         summary: { type: 'string', description: 'Work item: where it stands now.' },
         category: { type: 'string', description: 'Note: another accepted category.' },
         lifespan: { type: 'string', enum: ['lasting', 'working'], description: 'Note: how long it matters.' },
-        to: { type: 'string', description: 'Move it: a work path for a work item or a note ("" for board-wide), a library path for a doc, a channel for a thread.' },
+        to: { type: 'string', description: 'Move it: a work path for a work item or note ("" for board-wide), a library path for a doc, a channel for a thread. For link:N, its new other end.' },
+        from: { type: 'string', description: 'Link only: its new first end.' },
+        type: { type: 'string', description: 'Link only: another declared link type.' },
+        note: { type: 'string', description: 'Link only: a new line on why.' },
       },
       required: ['ref'],
     },
@@ -554,17 +557,24 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
       const out = await api('POST', `/links/${id}/remove`, { run: needRun() });
       return `Removed link ${out.link.id} (${out.link.from.ref} ${out.link.type.replace(/-/g, ' ')} ${out.link.to.ref}).`;
     },
-    async board_edit({ ref, text, title, summary, category, lifespan, to }) {
+    async board_edit({ ref, text, title, summary, category, lifespan, to, from, type, note }) {
       wantString('ref', ref);
-      for (const [k, v] of Object.entries({ text, title, summary, category, lifespan, to }))
+      for (const [k, v] of Object.entries({ text, title, summary, category, lifespan, to, from, type, note }))
         if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
       const run = needRun();
       const r = ref.trim();
       const kind = (r.match(/^(note|post|thread|ask|doc|work|message|tell|link):/i)?.[1] || 'work').toLowerCase();
+      if (kind === 'link') {
+        if ([text, title, summary, category, lifespan].some((v) => v !== undefined && v !== null)) throw new ToolError('A link takes from, to, type or note.');
+        if ([from, to, type, note].every((v) => v === undefined || v === null)) throw new ToolError('Say what changes: from, to, type or note.');
+        const { link: l } = await api('POST', `/links/${encodeURIComponent(r.slice(5).replace(/^#/, ''))}`, { run, from, to, type, note });
+        return `Link ${l.id} is now ${l.from.ref} ${l.type.replace(/-/g, ' ')} ${l.to.ref}. What it was is kept in its history.`;
+      }
+      if ([from, type, note].some((v) => v !== undefined && v !== null)) throw new ToolError('from, type and note are for links (link:N).');
       const changes = { text, title, summary, category, lifespan };
       const given = Object.keys(changes).filter((k) => changes[k] !== undefined && changes[k] !== null);
       const wants = { note: ['text', 'title', 'category', 'lifespan'], post: ['text'], thread: ['title'], ask: ['title'], work: ['title', 'summary'], doc: [] }[kind];
-      if (!wants) throw new ToolError(kind === 'link' ? 'Links are added and removed, not edited: board_unlink it and link again.' : "The owner's asks and tells are theirs to edit.");
+      if (!wants) throw new ToolError("The owner's asks and tells are theirs to edit.");
       const wrong = given.filter((k) => !wants.includes(k));
       if (wrong.length) throw new ToolError(`${kind === 'doc' ? 'A doc' : `A ${kind}`} doesn't take ${wrong.join(' or ')}.${kind === 'doc' ? ' Write it again with board_write_doc, or move it with to.' : ''}`);
       if (!given.length && (to === undefined || to === null)) throw new ToolError('Say what changes: text, title, summary, category, lifespan, or to (to move it).');

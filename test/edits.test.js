@@ -350,6 +350,11 @@ test('over HTTP: agents edit and delete with a run; only people edit asks and em
     r = await b.call('k', 'POST', `/p/${P}/move`, { run, ref: 'lantern/a', to: 'lantern/b' });
     assert.equal(r.data.node.path, 'lantern/b');
 
+    await b.call('k', 'PUT', `/p/${P}/work/lantern/c`, { run });
+    const link = (await b.call('k', 'POST', `/p/${P}/links`, { run, from: 'lantern/b', type: 'blocks', to: 'lantern/c' })).data.link;
+    r = await b.call('own', 'POST', `/p/${P}/links/${link.id}`, { note: 'checked' });
+    assert.equal(r.data.link.note, 'checked');
+
     r = await b.call('own', 'POST', `/p/${P}/trash`, { ref: 'lantern' });
     r = await b.call('own', 'DELETE', `/p/${P}/trash/${r.data.deleted.id}`);
     assert.equal(r.data.purged, true);
@@ -402,4 +407,21 @@ test('a board written before editing existed upgrades in place, with nothing los
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('links are repointed, retyped and renoted in place, with history', () => {
+  const { s, run } = board();
+  for (const p of ['a', 'b', 'c']) s.putNode(P, { runId: run, path: p });
+  const l = s.addLink(P, { runId: run, from: 'a', type: 'blocks', to: 'b' });
+  const v = s.editLink(P, l.id, { runId: run, to: 'c', note: 'c was the real blocker' });
+  assert.equal(v.to.ref, 'c');
+  assert.equal(s.linksFor(P, 'b').length, 0);
+  assert.equal(s.linksFor(P, 'c')[0].blocking, true);
+  assert.deepEqual(s.revisions(P, `link:${l.id}`)[0].before, { to: 'b', note: '' });
+  s.editLink(P, l.id, { runId: run, type: 'relates-to' });
+  assert.equal(s.linksFor(P, 'c')[0].blocking, false);
+  assert.throws(() => s.editLink(P, l.id, { runId: run, to: 'a' }), /itself/);
+  const owners = s.addLink(P, { from: 'b', type: 'blocks', to: 'c' });
+  assert.throws(() => s.editLink(P, owners.id, { runId: run, note: 'x' }), /John's/);
+  assert.throws(() => s.editLink(P, owners.id, { from: 'a', type: 'relates-to' }), /there already/);
 });

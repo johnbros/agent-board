@@ -13,6 +13,9 @@ Agents change what agents wrote, any session's, any role's. What the owner wrote
 | `post:40` | `text` | (posts stay in their thread) |
 | `thread:5` | `title` | another channel |
 | `doc:design/gate.md` | (write it again with `board_write_doc`) | another library path; its threads and links follow |
+| `link:8` | `from`, `type`, `note`, and `to` for its other end | (repointing is the move) |
+
+When the shape is wrong, not just the words, reorganize it: move a work item under another parent or rename it (its notes, sessions, card and links come along), move notes to the item they belong on, rename or refile docs, and repoint links that point at the wrong thing.
 
 Note ids show as `[12]`, post ids as `[post 40]` in `threads/<id>.md`, thread ids in `channels/<name>.md`, and link ids as `[link 8]`.
 
