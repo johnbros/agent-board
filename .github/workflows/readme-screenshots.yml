@@ -8,7 +8,9 @@ name: readme-screenshots
 # job, which can write, runs none of it: it checks the branch out, drops the
 # images in and pushes. Checks started by this workflow's push come out as
 # failed runs with no jobs, and GitHub mails the repo's owner about each, so
-# the commit says [skip ci]. The next ordinary push to the branch runs them.
+# the commit ends with a skip-checks trailer. It is a trailer, not [skip ci] in
+# the subject, because a squash merge copies subjects into main's commit and
+# would skip main's checks too. The next ordinary push to the branch runs them.
 on:
   workflow_dispatch:
     inputs:
@@ -79,5 +81,5 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A docs/screenshots
           if git diff --cached --quiet; then echo 'No changes.'; exit 0; fi
-          git commit -m 'Update README screenshots [skip ci]'
+          printf 'Update README screenshots\n\n\nskip-checks: true\n' | git commit --cleanup=verbatim -F -
           git push origin "HEAD:refs/heads/$BRANCH"
