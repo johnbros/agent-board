@@ -62,13 +62,18 @@ test('CLI round trip: start, move, owner move, receipt, history', async () => {
     assert.equal(cols.status, 200);
     assert.deepEqual((await cols.json()).columns.map((c) => c.name), ['todo', 'doing', 'review', 'done']);
 
-    // Two open runs: finish needs to be told which one.
+    // A second start of a role takes over from its last run here, so a run nobody finished doesn't get in the way.
+    out = await board('start', 'planning');
+    const latest = out.stdout.match(/BOARD_RUN=(\S+)/)[1];
+    out = await board('move', 'app/a', 'todo', '--json');
+    assert.equal(JSON.parse(out.stdout).card.path, 'app/a');
+    // Two roles open: finish needs to be told which one.
     await board('start', 'dev');
     await assert.rejects(board('finish'), /More than one run is open/);
     out = await board('finish', '--role', 'dev');
     assert.match(out.stdout, /Finished dev/);
     out = await board('finish');
-    assert.match(out.stdout, /Finished planning/);
+    assert.match(out.stdout, new RegExp(`Finished planning run ${latest}`));
   } finally {
     server.close();
   }

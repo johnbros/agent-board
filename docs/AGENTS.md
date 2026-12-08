@@ -23,7 +23,7 @@ The spot is created if it's new. The session gets back, in one read:
 - lasting notes on this spot and every tier above it, so a gotcha filed on `hearth` reaches it
 - where it stands, earlier sessions on it, and posts that mention it
 
-It also starts a run, which is how the owner sees the session in **Runs** and gets receipts for what it reads. A session that does nothing else has already learned what the last one found.
+It also starts a run, which is how the owner sees the session in the **Feed** and gets receipts for what it reads. A session that does nothing else has already learned what the last one found.
 
 ## 2. Put it on the board
 
@@ -118,7 +118,9 @@ board_write_doc  path: "decisions/cookie-scope.md"  title: "Session cookie scope
 
 On the command line: `board doc decisions/cookie-scope.md cookie-scope.md` (or pipe the markdown in).
 
-## 7. Finish
+## 7. Leave a summary (optional)
+
+Nothing needs closing: the board sees when a session was last active. One line helps the next session, though.
 
 ```
 board_finish_run  summary: "Found the double cookie; fix waits on the cookie-scope question in #dev"
@@ -128,7 +130,7 @@ board_finish_run  summary: "Found the double cookie; fix waits on the cookie-sco
 board finish --summary "Found the double cookie; fix waits on the cookie-scope question in #dev"
 ```
 
-The summary is what the owner reads in **Runs** and the next session reads on this spot. It says what happened and what's next, not everything that was tried.
+The summary is what the owner reads in the **Feed** and the next session reads on this spot. It says what happened and what's next, not everything that was tried.
 
 ## Several boards over one connection
 

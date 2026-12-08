@@ -14,7 +14,7 @@ async function boot() {
   const { server: http, url } = await hostedBoard({ store, keys: { secret: { name: 'agent' } } });
   const project = `m${Math.random().toString(36).slice(2, 8)}`;
   const api = boardApi({ url, token: 'secret', project });
-  const mcp = createMcpServer({ api });
+  const mcp = createMcpServer({ api, now: () => store.now().getTime() });
   let id = 0;
   const rpc = async (method, params) => {
     const res = await mcp.handle({ jsonrpc: '2.0', id: ++id, method, params });
@@ -104,9 +104,6 @@ test('a whole run through the tools: start, answer, ack, move cards, finish', as
     assert.match(digest.text, new RegExp(`\\[${tell.id}\\] \\(for planning\\) The server has 16 GB`));
     assert.match((await b.call('board_read', { path: 'run.md' })).text, /role: planning/);
 
-    const again = await b.call('board_start_run', { role: 'dev' });
-    assert.ok(again.isError, 'one run per session');
-
     assert.match((await b.call('board_answer', { id: ask.id, text: 'The gate.' })).text, /Answered question/);
     assert.match((await b.call('board_ack', { id: tell.id, note: 'Sized tables for it', handled: true })).text, /Handled note/);
 
@@ -129,12 +126,47 @@ test('a whole run through the tools: start, answer, ack, move cards, finish', as
     assert.match(msg.text, /The gate\./);
 
     assert.match((await b.call('board_finish_run', { summary: 'Ranked 2' })).text, /Finished planning run r_/);
-    assert.match((await b.call('board_read', { path: 'runs.md' })).text, /finished .*: Ranked 2/);
+    assert.match((await b.call('board_read', { path: 'runs.md' })).text, /last active .*: Ranked 2/);
     assert.match((await b.call('board_read', { path: 'feed.md' })).text, /Planning finished: Ranked 2/);
 
     const state = b.store.state(b.project);
     assert.equal(state.messages.find((m) => m.id === ask.id).answeredBy, 'planning');
     assert.deepEqual(state.kanban.columns.find((c) => c.name === 'done').cards.map((c) => c.path), ['lantern/1']);
+  } finally {
+    b.close();
+  }
+});
+
+test('nothing needs closing: a run shows its last activity, and a new run starts past a forgotten one', async () => {
+  const b = await boot();
+  let t = Date.parse('2026-12-08T12:00:00Z');
+  b.store.now = () => new Date(t);
+  try {
+    await b.call('board_start_run', { role: 'dev' });
+    const first = b.store.state(b.project).runs[0];
+    assert.equal(first.lastAt, '2026-12-08T12:00:00.000Z', 'starting counts as activity');
+
+    t += 5 * 60_000;
+    await b.call('board_move', { path: 'lantern/1', title: 'Gate', to: 'todo' });
+    assert.equal(b.store.state(b.project).runs[0].lastAt, '2026-12-08T12:05:00.000Z', 'a write counts');
+
+    t += 5 * 60_000;
+    await b.call('board_recall', { query: 'gate' });
+    assert.equal(b.store.state(b.project).runs[0].lastAt, '2026-12-08T12:10:00.000Z', 'a read-only call counts too');
+    assert.equal(b.store.state(b.project).runs[0].finishedAt, null, 'and nothing closed it');
+    const audit = b.store.auditLog({ projects: '*', limit: 200 });
+    assert.ok(audit.some((e) => e.path === '/kanban/move'), 'writes are audited');
+    assert.ok(!audit.some((e) => e.path.endsWith('/seen')), 'the ping stays out of the audit log');
+
+    // The agent never finished. Another start just starts a fresh run.
+    const again = await b.call('board_start_run', { role: 'dev' });
+    assert.ok(!again.isError, again.text);
+    assert.match(again.text, /# Board digest for dev/);
+    assert.notEqual(b.store.state(b.project).runs[0].id, first.id);
+    const runs = (await b.call('board_read', { path: 'runs.md' })).text;
+    assert.match(runs, /last active 2026-12-08T12:10/);
+    assert.doesNotMatch(runs, /still open/);
+    assert.doesNotMatch((await b.call('board_read', { path: 'run.md' })).text, /Finish with/);
   } finally {
     b.close();
   }

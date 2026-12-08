@@ -57,7 +57,7 @@ A card is just a spot in the work tree, so the agent creates it if it isn't ther
 
 What you'll see on the page as it works:
 
-- **Runs:** the session checks in and shows what it's doing.
+- **Feed:** the session checks in and shows what it's doing.
 - **Board:** a card for `myapp/login-timeout` moves to Doing, and on to Done (or your review column) when it finishes. Open the card to see every move and why.
 - **Memory:** the work tree grows a `myapp` spot with `login-timeout` under it, and the notes it filed: a gotcha it hit, how something works, where it left off.
 

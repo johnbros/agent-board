@@ -159,6 +159,12 @@ export class Store {
     // When a post or an ask was last edited (what it said before is in revisions).
     this.addColumn('posts', 'edited_at', 'TEXT');
     this.addColumn('messages', 'edited_at', 'TEXT');
+    // When a run last did anything: its start, a write, a tool call. Runs from
+    // before this column take their last event, or when they finished.
+    if (this.addColumn('runs', 'last_at', 'TEXT'))
+      this.db.exec(`UPDATE runs SET last_at = e.m FROM (SELECT run_id, MAX(at) AS m FROM events WHERE run_id IS NOT NULL GROUP BY run_id) AS e
+          WHERE e.run_id = runs.id;
+        UPDATE runs SET last_at = COALESCE(finished_at, started_at) WHERE last_at IS NULL;`);
     // The name the board calls you: set on the page, or the first person to sign in.
     this.ownerDefault = opts.owner || 'Owner';
     // Hosts an ask's callback may go to (see callbacks.js). None unless told.
@@ -175,7 +181,9 @@ export class Store {
 
   addColumn(table, column, def) {
     const cols = this.db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-    if (!cols.includes(column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+    if (cols.includes(column)) return false;
+    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+    return true;
   }
 
   onChange(fn) {
@@ -248,7 +256,22 @@ export class Store {
   openRun(project, runId) {
     const r = this.run(project, runId);
     if (r.finished_at) throw new BoardError(409, `Run ${runId} already finished`);
+    this.touchRun(runId);
     return r;
+  }
+
+  /** Mark a run as active now. Every write it makes does this; so does any tool call (see seenRun). */
+  touchRun(runId, at = this.stamp()) {
+    this.db.prepare('UPDATE runs SET last_at = ? WHERE id = ?').run(at, runId);
+  }
+
+  /** An agent's tool call that wrote nothing still shows it's active. */
+  seenRun(project, runId) {
+    return this.tx(project, () => {
+      // A finished run stays as it was left.
+      if (!this.run(project, runId).finished_at) this.touchRun(runId);
+      return publicRun(this.run(project, runId));
+    });
   }
 
   // ---- reads -------------------------------------------------------------
@@ -362,8 +385,8 @@ export class Store {
       const id = 'r_' + randomBytes(5).toString('hex');
       const at = this.stamp();
       this.db
-        .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id, agent, seen_post_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(id, project, role, at, seen, agent, maxPostId, source);
+        .prepare('INSERT INTO runs (id, project, role, started_at, seen_event_id, agent, seen_post_id, source, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, project, role, at, seen, agent, maxPostId, source, at);
       // Board changes since this role's last run. Asks, tells and the owner's
       // posts are delivered separately, only to the roles they are for.
       const since = this.db
@@ -426,7 +449,7 @@ export class Store {
       if (run.finished_at) throw new BoardError(409, `Run ${runId} already finished`);
       const at = this.stamp();
       summary = clean(summary, 2000);
-      this.db.prepare('UPDATE runs SET finished_at = ?, summary = ? WHERE id = ?').run(at, summary, runId);
+      this.db.prepare('UPDATE runs SET finished_at = ?, summary = ?, last_at = ? WHERE id = ?').run(at, summary, at, runId);
       const counts = this.db
         .prepare(`SELECT kind, COUNT(*) AS n FROM events WHERE run_id = ? GROUP BY kind`)
         .all(runId);
@@ -615,6 +638,7 @@ function publicRun(r) {
     startedAt: r.started_at,
     finishedAt: r.finished_at,
     summary: r.summary,
+    lastAt: r.last_at || r.finished_at || r.started_at,
   };
 }
 
