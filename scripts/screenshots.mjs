@@ -39,6 +39,8 @@ const shots = pick([
   ['memory', '/memory'],
   ['ticket', '/memory/w/lantern/rc-4.2/LAN-212'],
   ['docs', '/docs/design/share-gate.md'],
+  // A doc with a wide table, the side panels folded away for room.
+  ['docs-wide', '/docs/decisions/0012-sync-conflicts.md', { rail: true, needs: true, tree: true }],
   ['runs', '/runs'],
   ['keys', '/keys'],
   ['you', '/you'],
@@ -77,7 +79,7 @@ try {
     const page = await ctx.newPage();
     page.on('pageerror', (e) => errors.push(`${look.name}: ${e.message}`));
     page.on('console', (m) => m.type() === 'error' && errors.push(`${look.name}: ${m.text()}`));
-    for (const [name, hash] of shots) {
+    for (const [name, hash, fold] of shots) {
       // Load each shot fresh, so nothing carries over from the last one (like an open tour).
       await page.goto('about:blank');
       await page.goto(hash.startsWith('#') ? root + hash : base + hash);
@@ -85,8 +87,14 @@ try {
       // A board switch keeps the page; wait until it shows the board asked for.
       const want = (hash.startsWith('#') ? hash : `#/demo${hash}`).split('/')[1];
       await page.waitForFunction((b) => document.querySelector('#project')?.value === b, want, { timeout: 10_000 });
+      if (fold) {
+        await page.evaluate((f) => localStorage.setItem('board-panels', JSON.stringify(f)), fold);
+        await page.reload();
+        await page.waitForSelector('#live.on', { state: 'attached', timeout: 10_000 });
+      }
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(out, `${name}-${look.name}.png`), fullPage: look.name === 'phone' });
+      if (fold) await page.evaluate(() => localStorage.removeItem('board-panels'));
     }
     // Drag a card from To do to Doing, the way you would with a mouse.
     if (look.name === 'light' && dragged) {
