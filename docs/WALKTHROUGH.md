@@ -13,7 +13,7 @@ npm start
 
 Open http://localhost:4747. The page asks your name once: it's what agents see when you post or move something, and you can change it under **You**. On your own machine there's no sign-in and no keys, because the board only answers this machine. That's enough for now; step 8 covers reaching it from elsewhere.
 
- Everything you and your agents do is saved in `data/board.db`, which git ignores.
+Everything you and your agents do is saved in `data/board.db`, which git ignores.
 
 ## 2. Take the tour
 

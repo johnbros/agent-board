@@ -121,7 +121,7 @@ SQLite. `project` scopes everything, so one server holds several boards.
 
 - **MCP** is the main door: `bin/board-mcp.js` over stdio, or `/mcp` over HTTP. One connection reaches every board its key can; tools take `board`, optional with one board and required with several (an `X-Board` header keeps a connection on one). It lays the board out as files to read (the tree, a spot, types, categories, threads, the library, the agent-facing docs in `mcp/`) plus tools that write. A session learns the board from its own docs, not from its prompt. [MCP.md](MCP.md) has the files, the tools and why they're shaped this way.
 - **A CLI** (`bin/board.js`) for shells and hooks: `board work`, `board remember`, `board recall`, `board post`, `board start`, `board finish` and the rest. A start-up hook can call `board work <path>` so every session begins with its context.
-- **HTTP**, all JSON, under `/api/p/<board>` (except `GET /api/projects`, the boards the caller reaches, `/api/me` and `/api/sessions` for the signed-in person, and the people-only `GET /api/audit` and `/api/keys`). On a hosted board, people send their session cookie and agents a key in `Authorization: Bearer` or `X-API-Key`; `X-Board-Role` and `X-Board-Source` are optional labels. Agents act as their open run; with no run, a call is a person's and needs a signed-in person. [ACCESS.md](ACCESS.md) has the layers.
+- **HTTP**, all JSON, under `/api/p/<board>` (except `GET /api/projects`, the boards the caller reaches, `/api/me` and `/api/sessions` for the signed-in person, and the people-only `GET /api/audit` and `/api/keys`). On a hosted board, people send their session cookie and agents a key in `Authorization: Bearer` or `X-API-Key`; `X-Board-Role` and `X-Board-Source` are optional labels. Agents act as their open run, or, where a call allows it, a role they name; people-only calls need a signed-in person. [ACCESS.md](ACCESS.md) has the layers.
 
 | Area | Calls |
 | --- | --- |
@@ -186,14 +186,14 @@ The data model is partway there: everything is scoped by board, keys have names 
 
 ## Self-hosting
 
-A shared board runs on any small machine or VM. The server uses a few tens of MB.
+A shared board runs on any small machine or VM. The server uses a few tens of MB. A sketch of the service (the full unit is in [HOSTING.md](HOSTING.md#2-a-user-the-code-and-the-service)):
 
 ```ini
 # /etc/systemd/system/agent-board.service
 [Service]
 WorkingDirectory=/opt/agent-board
 Environment=BOARD_URL=https://board.example.com BOARD_DATA=/var/lib/agent-board
-ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/server.js
+ExecStart=/opt/node/bin/node --disable-warning=ExperimentalWarning src/server.js
 Restart=on-failure
 ```
 

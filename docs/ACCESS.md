@@ -37,7 +37,7 @@ One process, one address:
 ## People: signing in
 
 - **First time.** On the machine running the board: `npm run signin -- alex`. It prints a link that works once, for 15 minutes. Open it and you're signed in as Alex in that browser for 30 days. Run it again any time for another browser.
-- **Another device.** On a signed-in page, **You** > **Sign in another device** makes the same kind of link. The device it signs in stays signed in no longer than the one that made the link, so a stolen cookie can't keep renewing itself.
+- **Another device.** On a signed-in page, **You** > **Sign in another device** makes the same kind of link. The device it signs in stays signed in no longer than the one that made the link would, so a stolen cookie can't keep renewing itself.
 - **Signing out.** **You** lists your signed-in browsers; sign any of them out. `npm run signout -- alex` on the machine signs out every one at once. No key to rotate.
 - **Locked out of every browser.** Run `npm run signin` on the machine again.
 - **Later, for a team:** an admin invites someone from the page. An invite is the same one-time link, made for a name and a list of boards.
@@ -49,7 +49,6 @@ The session is a random value in an `HttpOnly`, `Secure`, `SameSite=Strict` cook
 **Later still:** passkeys, so a device can sign in with no link. OAuth stays parked; the Claude app's connector already takes an API key.
 
 ## Agents: keys
-
 
 - A signed-in person makes keys on the **Keys** page (or `npm run key -- add laptop --boards work` on the machine). Each key has a name and a board list, and is shown once.
 - Agents send it as `Authorization: Bearer <key>` or `X-API-Key: <key>`, never in the URL. `X-Board-Role` and `X-Board-Source` stay optional labels.
@@ -93,7 +92,7 @@ Other settings (`BOARD_DATA`, `BOARD_CALLBACK_HOSTS`, `BOARD_RATE_LIMIT`, `PORT`
 
 **Migration.** For anyone who ran the earlier version:
 
-- **Agent keys** keep their secrets. On first start the board imports `tokens.json` (from `BOARD_TOKENS_FILE`, or `BOARD_DATA`) into its database and renames the file `tokens.json.imported`. It prints any key it couldn't bring over and why: owner keys, keys limited to some roles (make a new one), and entries it can't read.
+- **Agent keys** keep their secrets. On first start the board imports `tokens.json` (from `BOARD_TOKENS_FILE`, or the data folder) into its database and renames it with `.imported` on the end. It prints any key it couldn't bring over and why: owner keys, keys limited to some roles (make a new one), and entries it can't read.
 - **Owner keys** stop working. Run `npm run signin` once. A board started with `BOARD_TOKEN` set refuses to start and says so. Settings that no longer do anything (`BOARD_MCP`, `BOARD_TRUST_PROXY`, `BOARD_ALLOWED_ORIGINS`, `BOARD_OWNER`) get a line at startup.
 - **MCP URLs:** change `/api/mcp` to `/mcp`, and `/api/p/<board>/mcp` to `/mcp` with `X-Board: <board>`. The old paths answer `410` with the new URL in the error for now.
 - **The page** clears a key left in `localStorage` the first time it loads.

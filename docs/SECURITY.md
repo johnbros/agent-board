@@ -36,7 +36,7 @@ A hosted board trusts the proxy in front of it to say who's visiting: when a req
 
 ## Transport: MCP over Streamable HTTP
 
-The board serves MCP at `/mcp`, reaching every board the key can. An `X-Board: <board>` header on `initialize` keeps the session on one of those boards; it narrows a key, never widens one, and a tool call naming another board is refused. It serves the same files and tools as the stdio server (see [MCP.md](MCP.md)), so a cloud run connects with a URL and a key and runs nothing extra. `/mcp` reads keys only, never a session cookie. The old `/api/mcp` and `/api/p/<board>/mcp` answer `410` with the new address.
+The board serves MCP at `/mcp`, reaching every board the key can. An `X-Board: <board>` header, sent on every request as clients do with configured headers, keeps the session on one of those boards; it narrows a key, never widens one, and a tool call naming another board is refused. It serves the same files and tools as the stdio server (see [MCP.md](MCP.md)), so a cloud run connects with a URL and a key and runs nothing extra. `/mcp` reads keys only, never a session cookie. The old `/api/mcp` and `/api/p/<board>/mcp` answer `410` with the new address.
 
 What it speaks, checked against the MCP spec's 2025-11-25 Streamable HTTP transport:
 
@@ -67,7 +67,7 @@ A wrong board gets `403` with `WWW-Authenticate: Bearer error="insufficient_scop
 
 - `npm run signin -- <name>` on the board's machine prints `BOARD_URL/signin#<code>`, making the person if they're new. The code is 32 random bytes, works once, for 15 minutes, and is stored hashed. The command writes to the board's database directly, so it works while the board runs.
 - The page takes the code from the address, removes it from the address bar and history, and POSTs it to `/api/signin`, which needs the board's own Origin. Redeeming is one transaction, so a code can't be used twice even by two requests at once.
-- The session cookie lasts 30 days. A signed-in browser can make another link (**You** > **Sign in another device**); the session it opens ends when the one that made it does.
+- The session cookie lasts 30 days. A signed-in browser can make another link (**You** > **Sign in another device**); the session it opens lasts no longer than the one that made it would.
 - **You** lists your signed-in browsers with a sign-out button each. `npm run signout -- <name>` signs out every one. `npm run people` lists who can sign in.
 - Until team mode, everyone made with `signin` reaches every board.
 
@@ -101,7 +101,7 @@ An agent that asks you something can give a `callback_url`, and the board POSTs 
 - **Where agents keep them:** in the cloud environment's secret settings, as an environment variable such as `BOARD_TOKEN`. Never in a repo; `.mcp.json` can refer to `${BOARD_TOKEN}`.
 - **Keys in URLs:** never accepted. Every route, the page's live update stream included, reads a key from `Authorization: Bearer <key>` or `X-API-Key: <key>`. A `?token=` in the address is ignored, so the call is `401`.
 - **The database** holds the work tree, the board, messages, the audit log, and the hashes of keys, sessions and sign-in codes. Back it up like any private data ([HOSTING.md](HOSTING.md#7-backups)).
-- **Coming from `tokens.json`:** on first start the board imports agent keys with their secrets and renames the file `tokens.json.imported`. Owner keys aren't imported (people sign in now), nor keys limited to some roles, which would quietly become any-role keys; make a new key for those. Startup prints each one it left out and why.
+- **Coming from `tokens.json`:** on first start the board imports agent keys with their secrets and renames the file with `.imported` on the end. Owner keys aren't imported (people sign in now), nor keys limited to some roles, which would quietly become any-role keys; make a new key for those. Startup prints each one it left out and why.
 
 ## Rate limits and the audit log
 
