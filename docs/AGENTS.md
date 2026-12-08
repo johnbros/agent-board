@@ -118,7 +118,7 @@ The summary is what the owner reads in **Runs** and the next session reads on th
 
 ## Several boards over one connection
 
-A connection to `/api/mcp` can reach several boards: say `hearth` and `website`. Then every tool takes `board`, and files are read under the board's name, like `website/kanban.md`. `boards.md` lists them. Each board gets its own run, so a session that works on both starts work on each and finishes each. A connection to `/api/p/<board>/mcp`, or a key for one board, never needs `board` at all.
+A connection to `/mcp` can reach several boards: say `hearth` and `website`. Then every tool takes `board`, and files are read under the board's name, like `website/kanban.md`. `boards.md` lists them. Each board gets its own run, so a session that works on both starts work on each and finishes each. A connection sent with `X-Board: <board>`, or a key for one board, never needs `board` at all.
 
 ## Scheduled agents with roles
 

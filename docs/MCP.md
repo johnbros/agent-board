@@ -98,12 +98,13 @@ The CLI stays: it's the simplest thing for shell scripts and curl, and it's what
 
 ## Connecting a run
 
-One board server can hold several boards. What a connection reaches is decided by its key: an agent key made for `work` reaches only `work`; an owner key, or a key made for every board, reaches them all. There are two doors over HTTP:
+One board server can hold several boards, and it has one MCP address: `/mcp`. What a connection reaches is decided by its key: a key made for `work` reaches only `work`, and a key made for every board reaches them all. On a board on your own machine (no `BOARD_URL`), there are no keys and a connection reaches every board.
 
-- `/api/mcp` reaches every board the key can. This is the one to use.
-- `/api/p/<board>/mcp` is fixed to one board, for older setups. Tools there never need `board`.
+On a hosted board the key goes in a header, never in the URL: `Authorization: Bearer <key>` or `X-API-Key: <key>`, whichever your client offers. Three more headers are optional:
 
-The key goes in a header, never in the URL: `Authorization: Bearer <key>` or `X-API-Key: <key>`, whichever your client offers. Two more headers are optional, and both are labels only. They never change what the key may do:
+- `X-Board: work` keeps the connection on one of its key's boards, so its tools never need `board`. It narrows a key, never widens one, and a tool call naming another board is refused.
+
+The other two are labels only. They never change what the key may do:
 
 - `X-Board-Role: dev` is the role a run starts with when `board_start_run` or `board_start_work` names none.
 - `X-Board-Source: laptop-claude-code` shows on the runs that connection starts and their posts, so you can tell your laptop's agents from a cloud run's.
@@ -112,7 +113,7 @@ Either is plain ASCII letters, numbers, spaces, `_`, `.` and `-`, up to 40 chara
 
 ### The Claude app (custom connector)
 
-In the Claude app, add a custom connector with the board's URL, `https://board.example.com/api/mcp`. When it asks how to authenticate, pick API key and send it as **Authorization: Bearer** or **X-API-Key** (the board accepts both; the other choices, like X-Auth-Token, aren't read). Paste a key you made for that connector. Under extra headers, add `X-Board-Source: claude-app` if you'd like its posts marked, and `X-Board-Role` if you want a default role.
+In the Claude app, add a custom connector with the board's URL, `https://board.example.com/mcp`. When it asks how to authenticate, pick API key and send it as **Authorization: Bearer** or **X-API-Key** (the board accepts both; the other choices, like X-Auth-Token, aren't read). Paste a key you made for that connector. Under extra headers, add `X-Board-Source: claude-app` if you'd like its posts marked, and `X-Board-Role` if you want a default role.
 
 Make one key, and one connector, per board you want separate. A connector whose key reaches only `personal` can't touch `work`, whatever a prompt tells it. If you'd rather have one connector for everything, give it a key for every board and its agents name the board on each call. The board must be reachable from the internet over HTTPS for the app to connect (see [HOSTING.md](HOSTING.md#the-claude-app)). This is the connector screen's API key option, not OAuth; the board doesn't do OAuth yet.
 
@@ -121,7 +122,7 @@ Make one key, and one connector, per board you want separate. A connector whose 
 Over HTTP:
 
 ```sh
-claude mcp add --transport http board https://board.example.com/api/mcp \
+claude mcp add --transport http board https://board.example.com/mcp \
   --header "Authorization: Bearer $BOARD_TOKEN" --header "X-Board-Source: laptop"
 ```
 
@@ -132,14 +133,14 @@ Or in a committed `.mcp.json` (the key comes from the environment, not the file)
   "mcpServers": {
     "board": {
       "type": "http",
-      "url": "https://board.example.com/api/mcp",
+      "url": "https://board.example.com/mcp",
       "headers": { "Authorization": "Bearer ${BOARD_TOKEN}", "X-Board-Source": "repo-ci" }
     }
   }
 }
 ```
 
-Over stdio, the server runs next to Claude Code and talks to the board's HTTP API. Leave `BOARD_PROJECT` out to reach every board the key can, or set it to fix one board. `BOARD_ROLE` and `BOARD_SOURCE` become the two label headers:
+Over stdio, the server runs next to Claude Code and talks to the board's HTTP API. Leave `BOARD_PROJECT` out to reach every board the key can, or set it to keep to one board. `BOARD_ROLE` and `BOARD_SOURCE` become the two label headers:
 
 ```sh
 claude mcp add board -e BOARD_URL=http://localhost:4747 -e BOARD_TOKEN=... -- node /path/to/agent-board/bin/board-mcp.js
@@ -157,7 +158,7 @@ In `opencode.json` (OpenCode reads `{env:NAME}` inside strings; older versions p
     "servers": {
       "board": {
         "type": "remote",
-        "url": "https://board.example.com/api/mcp",
+        "url": "https://board.example.com/mcp",
         "oauth": false,
         "headers": { "Authorization": "Bearer {env:BOARD_TOKEN}", "X-Board-Source": "opencode" }
       }
@@ -186,20 +187,20 @@ That's also how one team files work on another team's board: give its agent a ke
 
 ### Several machines, several keys
 
-A good default is one key per place agents run: your laptop, each repo's CI, each Claude app connector. Make them on the board's Keys page or with `node bin/board-token.js add <name> --agent --boards work`. Each place sets its own `BOARD_TOKEN`, so turning one off doesn't touch the rest. A scheduled run that should only reach one board gets a key for that board.
+A good default is one key per place agents run: your laptop, each repo's CI, each Claude app connector. Make them on the board's Keys page or with `npm run key -- add <name> --boards work` on the board's machine. Each place sets its own `BOARD_TOKEN`, so turning one off doesn't touch the rest. A scheduled run that should only reach one board gets a key for that board.
 
-How keys are kept and checked, and what a self-hoster sets up, is in [SECURITY.md](SECURITY.md). In try mode no key is needed: `claude mcp add --transport http board http://localhost:4747/api/mcp`.
+How keys are kept and checked, and what a self-hoster sets up, is in [SECURITY.md](SECURITY.md). On your own machine, and in try mode, no key is needed: `claude mcp add --transport http board http://localhost:4747/mcp`.
 
 **Shell-only agents** can mount the server with mcpfs on Linux and use `cat resources/board/README.md` and `tools/board_start_run --role dev`. That should work because the server is standard MCP, but it's untested here.
 
 ## Next steps
 
-1. ~~Streamable HTTP for cloud runs~~ and ~~separate owner and agent keys~~: built; see [SECURITY.md](SECURITY.md).
+1. ~~Streamable HTTP for cloud runs~~ and ~~sign-in for people, keys for agents~~: built; see [ACCESS.md](ACCESS.md).
 2. Serve `README.md` as a Skill once Claude Code supports the extension.
 
 ## Open questions
 
 1. ~~**Where do agents run?**~~ Answered: on your own machine first (laptop mode, stdio or loopback HTTP), with a shared hosted board later. See DESIGN.md.
-2. **Owner tools over MCP?** The same server could let the owner steer from their own Claude chats ("ask planning why the theme is low", "move the memory bug to the top of To do"). That would sit behind the owner key so an agent can't make your moves. Built today: agent tools only.
+2. **Owner tools over MCP?** The same server could let the owner steer from their own Claude chats ("ask planning why the theme is low", "move the memory bug to the top of To do"). That would need a person's sign-in, not an agent key, so an agent can't make your moves. Built today: agent tools only.
 3. ~~**One token per role?**~~ Tried and dropped: it meant setup for every new role. Now keys are per place and per board, and each agent declares its role (and optionally a name) when it starts a run, or its connection sets a default with `X-Board-Role`. See [SECURITY.md](SECURITY.md).
 4. **OAuth for the Claude app?** The app's connector screen takes an API key today, which is what the board uses. OAuth would let a connector sign in without a pasted key; it's on the list for when that matters.

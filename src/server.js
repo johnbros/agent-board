@@ -2,7 +2,7 @@ import { CallbackSender, callbackHosts } from './callbacks.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, BoardError, checkName } from './store.js';
 import { AuthError, OPEN, RateLimit, boardsFor, canProject, needKeyAdmin, needOwner, normRole, presentedKey } from './auth.js';
@@ -742,15 +742,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   store.setSetting('public_url', site.origin);
   for (const note of startupNotes(opts)) console.log(note);
   let imported;
+  const tokensFile = opts.legacy.tokensFile || join(dataDir, 'tokens.json');
   try {
-    imported = importTokensFile(store, opts.legacy.tokensFile || join(dataDir, 'tokens.json'));
+    imported = importTokensFile(store, tokensFile);
   } catch (err) {
     console.error(err.message);
     process.exit(1);
   }
   if (imported) {
     const n = imported.imported.length;
-    console.log(`Brought ${n} agent key${n === 1 ? '' : 's'} over from the tokens file into the database, and renamed the file to tokens.json.imported.`);
+    console.log(`Brought ${n} agent key${n === 1 ? '' : 's'} over from the tokens file into the database, and renamed the file to ${basename(tokensFile)}.imported.`);
     const left = (list, why) => list.length && console.log(`Not brought over: ${list.join(', ')} (${why}).`);
     left(imported.there, 'a key by that name is already in the database');
     left(imported.unreadable, "the entry isn't a valid key");

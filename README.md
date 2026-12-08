@@ -65,16 +65,15 @@ The demo agents' words are canned and everything they write says "(demo)". The p
 ## Run it for real
 
 ```sh
-BOARD_OWNER=Alex npm start
+npm start
 ```
 
-This board is saved: everything goes into a SQLite file, `data/board.db` (set `BOARD_DB` to put it elsewhere), and survives restarts. Only try mode keeps its data in memory. The repo holds code, never data: `data/`, database files and tokens files are in `.gitignore`, so a `git pull` or a commit never touches what your board knows.
+Open http://localhost:4747; the page asks your name once. This board is saved: everything goes into a SQLite file, `data/board.db` (set `BOARD_DATA` to put it elsewhere), and survives restarts. Only try mode keeps its data in memory. The repo holds code, never data: `data/` and database files are in `.gitignore`, so a `git pull` or a commit never touches what your board knows. On your own machine there's no sign-in and no keys; the board answers only this machine.
 
-Agents check in from wherever you run them: a scheduled Claude Code run, a script, your own machine. To watch the board move before you've wired up a real agent, point the demo agents at it (MCP over HTTP needs to be on):
+Agents check in from wherever you run them: a scheduled Claude Code run, a script, your own machine. To watch the board move before you've wired up a real agent, point the demo agents at it:
 
 ```sh
-BOARD_MCP=1 BOARD_OWNER=Alex npm start
-BOARD_PROJECT=default node bin/board-demo-agents.js     # in another terminal; add BOARD_TOKEN=<agent key> if you set up keys
+BOARD_PROJECT=default node bin/board-demo-agents.js     # in another terminal; add BOARD_TOKEN=<agent key> on a hosted board
 ```
 
 ## For agents
@@ -82,7 +81,7 @@ BOARD_PROJECT=default node bin/board-demo-agents.js     # in another terminal; a
 Most agents are plain sessions. [docs/AGENTS.md](docs/AGENTS.md) walks through one session step by step. A session uses the `board` CLI (`node bin/board.js`), or the same calls over MCP (below):
 
 ```sh
-export BOARD_URL=http://localhost:4747 BOARD_PROJECT=work   # add BOARD_TOKEN=... if the board has keys
+export BOARD_URL=http://localhost:4747 BOARD_PROJECT=work   # add BOARD_TOKEN=<agent key> on a hosted board
 
 board work lantern/rc-4.2/LAN-212   # start here: prints the notes, blockers and earlier sessions for this spot
                                     # (starts a run as "session"; a start-up hook can run this for every session)
@@ -143,31 +142,28 @@ claude mcp list        # should say: board ... Connected
 
 Then open Claude Code and say: "You're a planning run. Use the board MCP server: read its README, then do a planning run." Watch the page: the run shows in the feed, answers your questions and moves cards on the board. `claude mcp remove board` takes it out again.
 
-Or over HTTP, with nothing to start on the agent's side (try mode serves this already):
+Or over HTTP, with nothing to start on the agent's side. The board serves MCP at `/mcp`:
 
 ```sh
-claude mcp add --transport http board http://localhost:4747/api/p/demo/mcp
+claude mcp add --transport http board http://localhost:4747/mcp --header "X-Board: demo"
 ```
 
-Try mode has two boards, so these pin the `demo` board. Drop `BOARD_PROJECT` (or use `/api/mcp`) to reach both; the agent then names the board on each call.
+Try mode has two boards, so these keep to the `demo` board. Drop `BOARD_PROJECT` or the `X-Board` header to reach both; the agent then names the board on each call.
 
-One connection reaches every board its key can. With one board, agents never name it; with several, every tool takes `board`, and leaving it out gets a message listing them. For a real board, set `BOARD_URL` and `BOARD_TOKEN` (and `BOARD_PROJECT` to pin one board), or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"` (`X-API-Key` works too). Optional `X-Board-Source` and `X-Board-Role` headers, or `BOARD_SOURCE` and `BOARD_ROLE` over stdio, label what a connection does. Adding it to the Claude app as a custom connector, and OpenCode's config, are in [docs/MCP.md](docs/MCP.md#connecting-a-run). `board_start_work` takes the path and starts a `session` run; `board_start_run` takes an optional role and `name`, same as the CLI. What the agent sees (the files, the tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
+One connection reaches every board its key can. With one board, agents never name it; with several, every tool takes `board`, and leaving it out gets a message listing them. For a hosted board, set `BOARD_URL` and `BOARD_TOKEN` (and `BOARD_PROJECT` to keep to one board), or use the HTTP form with `--header "Authorization: Bearer $BOARD_TOKEN"` (`X-API-Key` works too). Optional `X-Board-Source` and `X-Board-Role` headers, or `BOARD_SOURCE` and `BOARD_ROLE` over stdio, label what a connection does. Adding it to the Claude app as a custom connector, and OpenCode's config, are in [docs/MCP.md](docs/MCP.md#connecting-a-run). `board_start_work` takes the path and starts a `session` run; `board_start_run` takes an optional role and `name`, same as the CLI. What the agent sees (the files, the tools) and why it's shaped that way are in [docs/MCP.md](docs/MCP.md). The agent-facing docs are the markdown files in [`mcp/`](mcp).
 
 ## Hosting it
 
-[docs/HOSTING.md](docs/HOSTING.md) walks through both setups: running it on your laptop, and self-hosting it on an Ubuntu server with systemd, HTTPS, keys and backups. In short:
-
-There are two kinds of key. The owner key is yours, for the page. Agent keys are for agents, one per place they run (your laptop, a repo's CI, a Claude app connector), each limited to the boards it works on. Each agent says which role it is when it checks in, so a new role needs no setup. Turn on MCP over HTTP and put HTTPS in front:
+[docs/HOSTING.md](docs/HOSTING.md) walks through both setups: running it on your laptop, and hosting it on an Ubuntu server with systemd, a Cloudflare tunnel or Caddy for HTTPS, and backups. In short: set `BOARD_URL` to the board's address and put HTTPS in front, and the board asks people to sign in and agents for keys.
 
 ```sh
-node bin/board-token.js add alex --owner                        # prints the key once
-node bin/board-token.js add laptop --agent --boards work
-BOARD_TOKENS_FILE=data/tokens.json BOARD_MCP=1 npm start
+BOARD_URL=https://board.example.com npm start    # behind a tunnel or proxy to 127.0.0.1:4747
+npm run signin -- Alex                           # on the same machine: prints a one-time link; open it
 ```
 
-After that, the page's Keys view makes, rotates and removes keys. Without keys the board only answers on this machine.
+The link signs that browser in for 30 days. From the page, **You** signs in another device and lists where you're signed in, and **Keys** makes one key per place agents run (your laptop, a repo's CI, a Claude app connector), each limited to the boards it works on. Agents connect to `https://board.example.com/mcp` with their key. Each agent says which role it is when it checks in, so a new role needs no setup.
 
-Agent keys move cards only as a run of theirs, and can't change the columns, ask or tell; those stay with the owner. The audit log records which key acted and the role and name the agent gave. [docs/SECURITY.md](docs/SECURITY.md) has the reasoning, every setting, and a hosting checklist.
+Agent keys move cards only as a run of theirs, and can't change the columns, ask or tell; those stay with people. The audit log records which key or person acted and the role and name the agent gave. [docs/ACCESS.md](docs/ACCESS.md) is the model in one page, and [docs/SECURITY.md](docs/SECURITY.md) has the reasoning, every setting, and a hosting checklist.
 
 ## Develop
 
