@@ -39,6 +39,8 @@ const shots = pick([
   ['memory', '/memory'],
   ['ticket', '/memory/w/lantern/rc-4.2/LAN-212'],
   ['docs', '/docs/design/share-gate.md'],
+  // A doc with a wide table, the side panels folded away for room.
+  ['docs-wide', '/docs/decisions/0012-sync-conflicts.md', { rail: true, needs: true, tree: true }],
   ['runs', '/runs'],
   ['keys', '/keys'],
   ['you', '/you'],
@@ -77,7 +79,7 @@ try {
     const page = await ctx.newPage();
     page.on('pageerror', (e) => errors.push(`${look.name}: ${e.message}`));
     page.on('console', (m) => m.type() === 'error' && errors.push(`${look.name}: ${m.text()}`));
-    for (const [name, hash] of shots) {
+    for (const [name, hash, fold] of shots) {
       // Load each shot fresh, so nothing carries over from the last one (like an open tour).
       await page.goto('about:blank');
       await page.goto(hash.startsWith('#') ? root + hash : base + hash);
@@ -85,8 +87,14 @@ try {
       // A board switch keeps the page; wait until it shows the board asked for.
       const want = (hash.startsWith('#') ? hash : `#/demo${hash}`).split('/')[1];
       await page.waitForFunction((b) => document.querySelector('#project')?.value === b, want, { timeout: 10_000 });
+      if (fold) {
+        await page.evaluate((f) => localStorage.setItem('board-panels', JSON.stringify(f)), fold);
+        await page.reload();
+        await page.waitForSelector('#live.on', { state: 'attached', timeout: 10_000 });
+      }
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(out, `${name}-${look.name}.png`), fullPage: look.name === 'phone' });
+      if (fold) await page.evaluate(() => localStorage.removeItem('board-panels'));
     }
     // Drag a card from To do to Doing, the way you would with a mouse.
     if (look.name === 'light' && dragged) {
@@ -98,6 +106,37 @@ try {
       await card.dragTo(page.locator('.kcol[data-col="doing"]'));
       await page.waitForSelector(`.kcol[data-col="doing"] .kcard[data-path="${path}"]`, { timeout: 5000 });
       await page.screenshot({ path: join(out, 'board-after-drag-light.png') });
+    }
+    // Fold the side panels with their buttons, check it sticks after a reload, then open them again.
+    if (!process.env.SHOTS) {
+      const phone = look.name === 'phone';
+      const folded = () => page.evaluate(() => ['rail', 'needs', 'tree'].filter((n) => document.querySelector('.app').classList.contains(`${n}-folded`)).join(','));
+      const want = phone ? 'needs,tree' : 'rail,needs,tree';
+      await page.goto('about:blank');
+      await page.goto(`${base}/docs/decisions/0012-sync-conflicts.md`);
+      await page.waitForSelector('article.doc .md table');
+      if (!phone) await page.click('.rail-top .fold');
+      await page.click('.needs-head .fold');
+      await page.click('.tree-head .fold');
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(out, `docs-folded-${look.name}.png`), fullPage: phone });
+      await page.reload();
+      await page.waitForSelector('article.doc .md table');
+      if ((await folded()) !== want) errors.push(`${look.name}: folded panels after a reload were "${await folded()}", not "${want}"`);
+      // A wide table scrolls sideways inside the doc; its cells don't squeeze to a letter a line.
+      const table = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll('article.doc .md table')].map((t) => t.querySelector('tbody td').getBoundingClientRect().width);
+        return Math.min(...rows);
+      });
+      if (table < 60) errors.push(`${look.name}: a doc table's first column is ${Math.round(table)}px wide`);
+      await page.goto(`${base}/memory/w/lantern/rc-4.2/LAN-212`);
+      await page.waitForSelector('.node-pane');
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(out, `ticket-folded-${look.name}.png`), fullPage: phone });
+      if (!phone) await page.click('.rail-top .fold');
+      await page.click(phone ? '.needs-head .fold' : '#needs-peek');
+      await page.click('.tree-head .fold');
+      if ((await folded()) !== '') errors.push(`${look.name}: panels still folded after opening them: "${await folded()}"`);
     }
     await ctx.close();
   }
@@ -166,4 +205,5 @@ if (errors.length) {
   console.error(`The page logged errors:\n${errors.join('\n')}`);
   process.exit(1);
 }
-console.log(`Saved ${shots.length * looks.length + (dragged ? 1 : 0) + hostedShots} screenshots to ${out}/`);
+const foldedShots = process.env.SHOTS ? 0 : looks.length * 2;
+console.log(`Saved ${shots.length * looks.length + (dragged ? 1 : 0) + foldedShots + hostedShots} screenshots to ${out}/`);

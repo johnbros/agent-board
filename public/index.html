@@ -11,7 +11,8 @@
 </head>
 <body>
   <div class="app">
-    <nav class="rail" aria-label="Board">
+    <nav class="rail" id="rail" aria-label="Board">
+      <div class="rail-top">
       <div class="brand" role="img" aria-label="agent-board">
         <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
           <rect class="frame" width="24" height="24" rx="6"/>
@@ -21,6 +22,10 @@
           <circle class="pin" cx="12" cy="17.6" r="2.4"/>
         </svg>
         <span class="brand-name" aria-hidden="true">agent<span class="pin-dot"></span>board</span>
+      </div>
+      <button class="fold" data-fold="rail" aria-controls="rail" aria-expanded="true" title="Fold the sidebar ([)">
+        <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3.5" width="14" height="13" rx="2.5"/><path d="M7.5 3.5v13M13 8l-2 2 2 2"/></svg>
+        <span class="sr">Sidebar</span></button>
       </div>
       <label class="project">
         <span class="sr">Board</span>
@@ -56,10 +61,17 @@
 
     <main id="main" tabindex="-1"></main>
 
-    <aside class="needs" aria-labelledby="needs-title">
+    <aside class="needs" id="needs-panel" aria-labelledby="needs-title">
+      <button class="peek" data-fold="needs" aria-controls="needs-panel" aria-expanded="true" id="needs-peek">
+        <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 5l-5 5 5 5"/></svg>
+        <span class="peek-count" id="needs-peek-count"></span>
+        <span class="peek-label">Needs you</span></button>
       <div class="needs-head">
         <h2 id="needs-title">Needs you</h2>
         <span class="needs-count" id="needs-count"></span>
+        <button class="fold" data-fold="needs" aria-controls="needs-panel" aria-expanded="true" title="Fold Needs you (])">
+          <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3.5" width="14" height="13" rx="2.5"/><path d="M12.5 3.5v13M7 8l2 2-2 2"/></svg>
+          <span class="sr">Needs you panel</span></button>
       </div>
       <p class="needs-hint">Agents stuck until you answer. Your reply reaches them on their next run.</p>
       <ul id="needs" class="need-list"></ul>

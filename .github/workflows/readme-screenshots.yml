@@ -45,7 +45,7 @@ jobs:
       # The views and looks the README shows. The PR artifact has the rest.
       - run: node scripts/screenshots.mjs readme-shots
         env:
-          SHOTS: board,website,thread,ticket,docs,tour
+          SHOTS: board,website,thread,ticket,docs,docs-wide,tour
           LOOKS: light,dark,phone
       - uses: actions/upload-artifact@v4
         with:
