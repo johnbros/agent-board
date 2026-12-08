@@ -422,25 +422,25 @@ export const declaredMethods = {
     const id = key.slice(i + 1);
     if (kind === 'work') {
       const w = this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(Number(id));
-      if (!w) return { kind, ref: key, title: '(gone)', open: null };
+      if (!w) return { kind, ref: key, title: '(gone)', open: null, gone: true };
       return { kind, ref: w.path, path: w.path, title: w.title, status: w.status, itemType: w.kind, open: !this.isClosed(project, w) };
     }
     if (kind === 'note') {
       const n = this.db.prepare('SELECT * FROM notes WHERE id = ?').get(Number(id));
-      if (!n) return { kind, ref: key, title: '(gone)', open: null };
+      if (!n) return { kind, ref: key, title: '(gone)', open: null, gone: true };
       const text = n.title || n.body.replace(/\s+/g, ' ');
       const on = n.node_id ? this.db.prepare('SELECT path FROM work_nodes WHERE id = ?').get(n.node_id)?.path : null;
       return { kind, ref: `note:${n.id}`, id: n.id, on, title: text.length > 80 ? text.slice(0, 79) + '…' : text, category: n.category, status: n.status, open: null };
     }
     if (kind === 'thread') {
       const t = this.db.prepare('SELECT * FROM threads WHERE id = ?').get(Number(id));
-      if (!t) return { kind, ref: key, title: '(gone)', open: null };
+      if (!t) return { kind, ref: key, title: '(gone)', open: null, gone: true };
       // An ask is open while it waits on the owner; a plain thread while it's open.
       const open = t.needs_status ? t.needs_status === 'waiting' : t.status === 'open';
       return { kind, ref: `thread:${t.id}`, id: t.id, title: t.title, channel: t.channel, ask: Boolean(t.needs_status), open };
     }
     const d = this.db.prepare('SELECT path, title FROM docs WHERE project = ? AND path = ?').get(project, id);
-    return d ? { kind: 'doc', ref: `doc:${d.path}`, path: d.path, title: d.title, open: null } : { kind: 'doc', ref: key, title: '(gone)', open: null };
+    return d ? { kind: 'doc', ref: `doc:${d.path}`, path: d.path, title: d.title, open: null } : { kind: 'doc', ref: key, title: '(gone)', open: null, gone: true };
   },
 
   /**
@@ -486,8 +486,8 @@ export const declaredMethods = {
     return { id: l.id, type: l.type, from: this.refView(project, l.from_ref), to: this.refView(project, l.to_ref), note: l.note, by: l.by, fromOwner: l.kind === 'human', at: l.created_at, removedAt: l.removed_at };
   },
 
-  /** Remove a link. Agents can't remove the owner's. */
-  removeLink(project, id, { runId } = {}) {
+  /** Remove a link. Agents can't remove the owner's. It's kept in the trash, so it can be put back. */
+  removeLink(project, id, { runId, reason } = {}) {
     return this.tx(project, () => {
       const run = runId ? this.openRun(project, runId) : null;
       const l = this.db.prepare('SELECT * FROM links WHERE project = ? AND id = ?').get(project, Number(id));
@@ -496,6 +496,7 @@ export const declaredMethods = {
       if (run && l.kind === 'human') throw new BoardError(403, `Link ${l.id} is ${this.owner}'s; agents can't remove it.`);
       this.db.prepare('UPDATE links SET removed_at = ? WHERE id = ?').run(this.stamp(), l.id);
       const by = run ? runLabel(run) : this.owner;
+      this.trashLink(project, l, { by, actorKind: run ? 'agent' : 'human', runId: run?.id }, reason);
       const v = this.link(project, l.id);
       this.addEvent(project, {
         actor: run ? run.role : this.owner,
@@ -517,15 +518,17 @@ export const declaredMethods = {
   linksOf(project, key) {
     const types = new Map(this.types(project, 'link').map((t) => [t.name, t]));
     const rows = this.db.prepare('SELECT * FROM links WHERE project = ? AND removed_at IS NULL AND (from_ref = ? OR to_ref = ?) ORDER BY id').all(project, key, key);
-    return rows.map((l) => {
+    // A link to something in the trash lies dormant until it's restored.
+    return rows.flatMap((l) => {
       const out = l.from_ref === key;
       const t = types.get(l.type);
       const spec = t?.spec || { inverse: l.type, blocking: '' };
       const other = this.refView(project, out ? l.to_ref : l.from_ref);
+      if (other.gone) return [];
       // "to": the from end holds the to end up. "from": the to end holds the from end up.
       const heldUp = (spec.blocking === 'to' && !out) || (spec.blocking === 'from' && out);
       const holdsUp = (spec.blocking === 'to' && out) || (spec.blocking === 'from' && !out);
-      return {
+      return [{
         id: l.id,
         type: l.type,
         label: out ? l.type.replace(/-/g, ' ') : spec.inverse,
@@ -537,7 +540,7 @@ export const declaredMethods = {
         waitsOnIt: heldUp,
         holdsItUp: holdsUp,
         blocking: heldUp && other.open === true,
-      };
+      }];
     });
   },
 

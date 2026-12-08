@@ -122,6 +122,14 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
     else needOwner(who);
   }
 
+  // A move answers with what moved, whatever kind it was.
+  function moved(v) {
+    if (v?.node) return { node: v.node, moved: v.moved };
+    if (v?.posts) return { thread: v };
+    if (v?.path && 'body' in v) return { doc: v };
+    return { note: v };
+  }
+
   async function route({ method, rest, project, who, body, query }, ctx) {
     const r = `${method} ${rest}`;
     let x;
@@ -308,10 +316,63 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
       });
       return reply(201, { note });
     }
+    // Editing: with a run, an agent edits what agents wrote; without one, it's the owner.
     if ((x = rest.match(/^\/notes\/(\d+)$/)) && method === 'POST') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return ok({ note: store.editNote(project, Number(x[1]), { runId: b.run || undefined, text: b.text, title: b.title, category: b.category, lifespan: b.lifespan, on: b.on, status: b.status }) });
+    }
+    if ((x = rest.match(/^\/posts\/(\d+)$/)) && method === 'POST') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return ok({ thread: store.editPost(project, Number(x[1]), { runId: b.run || undefined, text: b.text }) });
+    }
+    if ((x = rest.match(/^\/threads\/(\d+)$/)) && method === 'POST') {
+      const b = await body();
+      author(ctx, project, b, who);
+      let thread;
+      if (b.channel !== undefined) thread = store.moveThread(project, { runId: b.run || undefined, id: Number(x[1]), channel: b.channel });
+      if (b.title !== undefined) thread = store.editThread(project, Number(x[1]), { runId: b.run || undefined, title: b.title });
+      if (!thread) throw new BoardError(400, 'say what changes: title, channel, or both');
+      return ok({ thread });
+    }
+    if ((x = rest.match(/^\/messages\/(\d+)$/)) && method === 'POST') {
       needOwner(who);
       const b = await body();
-      return ok({ note: store.editNote(project, Number(x[1]), { text: b.text, title: b.title, category: b.category, lifespan: b.lifespan, on: b.on, status: b.status }) });
+      return ok({ message: store.editMessage(project, Number(x[1]), { text: b.text, role: b.role }) });
+    }
+    if ((x = rest.match(/^\/categories\/([^/]+)$/)) && method === 'POST') {
+      needOwner(who);
+      const b = await body();
+      return ok({ category: store.editCategory(project, decodeURIComponent(x[1]), { description: b.description, lifespan: b.lifespan }) });
+    }
+    if (r === 'POST /move') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return ok(moved(store.moveItem(project, { runId: b.run || undefined, ref: b.ref, to: b.to })));
+    }
+    if (r === 'GET /revisions') {
+      const ref = query?.get('ref');
+      if (!ref) throw new BoardError(400, 'ref is required, like ?ref=note:12 or ?ref=lantern/LAN-1');
+      return ok({ revisions: store.revisions(project, ref) });
+    }
+    // The trash: deleting moves a thing there; it comes back with restore, and
+    // only people empty it. Agents restore what agents deleted.
+    if (r === 'GET /trash') return ok({ trash: store.trash(project, { limit: query?.get('limit') }) });
+    if (r === 'POST /trash') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return reply(201, { deleted: store.trashItem(project, { runId: b.run || undefined, ref: b.ref, reason: b.reason }) });
+    }
+    if ((x = rest.match(/^\/trash\/(\d+)$/)) && method === 'GET') return ok({ entry: store.trashEntry(project, Number(x[1])) });
+    if ((x = rest.match(/^\/trash\/(\d+)\/restore$/)) && method === 'POST') {
+      const b = await body();
+      author(ctx, project, b, who);
+      return ok({ restored: store.restoreItem(project, Number(x[1]), { runId: b.run || undefined }) });
+    }
+    if ((x = rest.match(/^\/trash\/(\d+)$/)) && method === 'DELETE') {
+      needOwner(who);
+      return ok(store.purgeItem(project, Number(x[1])));
     }
     if (r === 'GET /categories') return ok({ categories: store.categories(project) });
     if (r === 'POST /categories') {
@@ -348,7 +409,7 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
     if ((x = rest.match(/^\/links\/(\d+)\/remove$/)) && method === 'POST') {
       const b = await body();
       author(ctx, project, b, who);
-      return ok({ link: store.removeLink(project, Number(x[1]), { runId: b.run || undefined }) });
+      return ok({ link: store.removeLink(project, Number(x[1]), { runId: b.run || undefined, reason: b.reason }) });
     }
     if (r === 'GET /search') {
       const kinds = String(query?.get('kinds') || '').split(',').map((k) => k.trim()).filter(Boolean);

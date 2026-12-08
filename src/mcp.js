@@ -144,6 +144,50 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: 'board_edit',
+    title: 'Revise or move something',
+    description:
+      'Revise what is on the board as you learn more: rewrite a note or post, retitle a thread or work item, or move one. ' +
+      "Agents change what agents wrote; the owner's things stay as they are. Earlier versions are kept. See docs/editing.md.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'What to change: "lantern/LAN-212", "note:12", "post:40", "thread:5" or "doc:design/gate.md".' },
+        text: { type: 'string', description: 'Note or post: the new text. For a doc, write it again with board_write_doc.' },
+        title: { type: 'string', description: 'Note, thread or work item: the new title.' },
+        summary: { type: 'string', description: 'Work item: where it stands now.' },
+        category: { type: 'string', description: 'Note: another accepted category.' },
+        lifespan: { type: 'string', enum: ['lasting', 'working'], description: 'Note: how long it matters.' },
+        to: { type: 'string', description: 'Move it: a work path for a work item or a note ("" for board-wide), a library path for a doc, a channel for a thread.' },
+      },
+      required: ['ref'],
+    },
+    annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'board_delete',
+    title: 'Delete something (to the trash)',
+    description:
+      'Delete something wrong or no longer needed. It goes to the trash with what belongs to it (a work item takes what is ' +
+      "under it) and can be restored. Agents delete what agents wrote. Prefer board_edit if it's only out of date. See docs/editing.md.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'What to delete, like "note:12", "lantern/rc-4.2/LAN-212" or "thread:5".' },
+        reason: { type: 'string', description: 'One line on why, for the owner and later sessions.' },
+      },
+      required: ['ref', 'reason'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'board_restore',
+    title: 'Restore from the trash',
+    description: 'Put something deleted back where it was, by its id in trash.md. Agents restore what agents deleted; ask the owner for the rest.',
+    inputSchema: { type: 'object', properties: { id: { type: 'integer', description: 'The trash id, shown as [trash N] in trash.md.' } }, required: ['id'] },
+    annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: 'board_propose',
     title: 'Propose a category or type',
     description:
@@ -348,6 +392,7 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
       ...s.memory.tree.map((n) => [`work/${n.path}.md`, `${short(n.title, 60)} (${n.status}${n.recordOnly ? ', record only' : ''}, ${n.notes} note${n.notes === 1 ? '' : 's'})`]),
       ['categories.md', 'Note categories: what goes in each, and ones waiting on the owner.'],
       ['types.md', 'Item types and link types this board declared, and ones waiting on the owner.'],
+      ['trash.md', 'What was deleted, by whom and why. board_restore brings it back.'],
       ...s.memory.categories.filter((c) => c.status === 'accepted').map((c) => [`memory/${c.name}.md`, `Notes in ${c.name} (${c.notes}).`]),
       ...s.channels.map((c) => [`channels/${c.name}.md`, `#${c.name}: ${c.threads} thread${c.threads === 1 ? '' : 's'}, ${c.open} open.`]),
       ...s.threads.map((t) => [`threads/${t.id}.md`, `#${t.channel} "${short(t.title, 60)}" (${t.status}, ${t.posts} post${t.posts === 1 ? '' : 's'}${t.needs?.status === 'waiting' ? ', waiting on the owner' : ''})`]),
@@ -392,6 +437,7 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
       return md(nodeText(node));
     }
     if (path === 'categories.md') return md(categoriesText((await api('GET', '/categories')).categories));
+    if (path === 'trash.md') return md(trashText((await api('GET', '/trash')).trash));
     if (path === 'types.md') {
       const t = await api('GET', '/types');
       return md(typesText(t.item, t.link));
@@ -507,6 +553,60 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
       if (!Number.isInteger(id) || id < 1) throw new ToolError('id is the number shown as [link N]');
       const out = await api('POST', `/links/${id}/remove`, { run: needRun() });
       return `Removed link ${out.link.id} (${out.link.from.ref} ${out.link.type.replace(/-/g, ' ')} ${out.link.to.ref}).`;
+    },
+    async board_edit({ ref, text, title, summary, category, lifespan, to }) {
+      wantString('ref', ref);
+      for (const [k, v] of Object.entries({ text, title, summary, category, lifespan, to }))
+        if (v !== undefined && v !== null && typeof v !== 'string') throw new ToolError(`${k} must be a string`);
+      const run = needRun();
+      const r = ref.trim();
+      const kind = (r.match(/^(note|post|thread|ask|doc|work|message|tell|link):/i)?.[1] || 'work').toLowerCase();
+      const changes = { text, title, summary, category, lifespan };
+      const given = Object.keys(changes).filter((k) => changes[k] !== undefined && changes[k] !== null);
+      const wants = { note: ['text', 'title', 'category', 'lifespan'], post: ['text'], thread: ['title'], ask: ['title'], work: ['title', 'summary'], doc: [] }[kind];
+      if (!wants) throw new ToolError(kind === 'link' ? 'Links are added and removed, not edited: board_unlink it and link again.' : "The owner's asks and tells are theirs to edit.");
+      const wrong = given.filter((k) => !wants.includes(k));
+      if (wrong.length) throw new ToolError(`${kind === 'doc' ? 'A doc' : `A ${kind}`} doesn't take ${wrong.join(' or ')}.${kind === 'doc' ? ' Write it again with board_write_doc, or move it with to.' : ''}`);
+      if (!given.length && (to === undefined || to === null)) throw new ToolError('Say what changes: text, title, summary, category, lifespan, or to (to move it).');
+      const id = r.slice(r.indexOf(':') + 1).replace(/^#/, '');
+      const lines = [];
+      if (given.length) {
+        if (kind === 'note') {
+          const { note } = await api('POST', `/notes/${encodeURIComponent(id)}`, { run, text, title, category, lifespan });
+          lines.push(`Edited note [${note.id}] (${note.category}${note.on ? `, on ${note.on}` : ', board-wide'}).`);
+        } else if (kind === 'post') {
+          const { thread } = await api('POST', `/posts/${encodeURIComponent(id)}`, { run, text });
+          lines.push(`Edited post ${id} in [${thread.id}] "${thread.title}".`);
+        } else if (kind === 'thread' || kind === 'ask') {
+          const { thread } = await api('POST', `/threads/${encodeURIComponent(id)}`, { run, title });
+          lines.push(`Renamed thread [${thread.id}] to "${thread.title}".`);
+        } else {
+          const path = r.replace(/^work:/i, '').replace(/^work\//, '').replace(/\.md$/, '');
+          const { node } = await api('PUT', `/work/${path.split('/').map(encodeURIComponent).join('/')}`, { run, title, summary });
+          lines.push(`Updated ${node.path}.`);
+        }
+      }
+      if (to !== undefined && to !== null) {
+        const out = await api('POST', '/move', { run, ref: r, to });
+        if (out.node) lines.push(`Moved it to ${out.node.path}${out.moved > 1 ? `, with ${out.moved - 1} item${out.moved === 2 ? '' : 's'} under it` : ''}.`);
+        else if (out.doc) lines.push(`Moved it to library/${out.doc.path}.`);
+        else if (out.thread) lines.push(`Moved it to #${out.thread.channel}.`);
+        else lines.push(`Moved note [${out.note.id}] ${out.note.on ? `to ${out.note.on}` : 'to the whole board'}.`);
+      }
+      return `${lines.join(' ')} What it said before is kept in its history.`;
+    },
+    async board_delete({ ref, reason }) {
+      wantString('ref', ref);
+      wantString('reason', reason);
+      const out = await api('POST', '/trash', { run: needRun(), ref: ref.trim(), reason });
+      const d = out.deleted;
+      return `Deleted ${d.ref.replace(/^work:/, '')}${d.summary ? ` (${d.summary})` : ''}. It's in the trash as [trash ${d.id}]; board_restore brings it back.`;
+    },
+    async board_restore({ id }) {
+      if (!Number.isInteger(id) || id < 1) throw new ToolError('id is the number shown as [trash N] in trash.md');
+      const out = await api('POST', `/trash/${id}/restore`, { run: needRun() });
+      const r = out.restored;
+      return `Restored ${r.ref.replace(/^work:/, '')}.${r.archived?.length ? ` ${r.archived.length} note${r.archived.length === 1 ? '' : 's'} came back archived: their category was switched off.` : ''}`;
     },
     async board_propose(p) {
       const { what, name, description, reason } = p;
@@ -960,6 +1060,7 @@ const DOC_DESCRIPTIONS = {
   'docs/kanban.md': 'The board: columns, the backlog, moving cards, and how columns and statuses go together.',
   'docs/asks-and-tells.md': 'How questions and notes move, and who closes them.',
   'docs/memory.md': 'The work tree, notes, categories and search: what to note and where.',
+  'docs/editing.md': "Fixing what's out of date, deleting to the trash, and restoring.",
 };
 const docDescription = (p) => DOC_DESCRIPTIONS[p] || 'Documentation.';
 const folderDescription = (f) =>
@@ -1026,7 +1127,7 @@ function threadText(t, owner) {
   ].filter(Boolean);
   // Each post is quoted, so nothing inside one can pass for another author's post.
   const posts = t.posts.map((p) =>
-    [`## ${p.author}, ${p.at}${p.needs ? ` (needs ${owner}: ${oneLine(p.needs)})` : ''}`, '', String(p.text).split('\n').map((l) => `> ${l}`).join('\n')].join('\n'),
+    [`## ${p.author}, ${p.at} [post ${p.id}]${p.editedAt ? ` (edited ${p.editedAt})` : ''}${p.needs ? ` (needs ${owner}: ${oneLine(p.needs)})` : ''}`, '', String(p.text).split('\n').map((l) => `> ${l}`).join('\n')].join('\n'),
   );
   return [
     ...head,
@@ -1035,6 +1136,17 @@ function threadText(t, owner) {
     '',
     ...posts.flatMap((p) => [p, '']),
     `Reply with board_post, thread: ${t.id}.`,
+  ].join('\n');
+}
+
+function trashText(trash) {
+  if (!trash.length) return '# Trash\n\nNothing deleted.';
+  return [
+    '# Trash (newest first)',
+    '',
+    'Deleted things wait here until the owner empties them. board_restore puts one back; agents restore what agents deleted.',
+    '',
+    ...trash.map((t) => `- [trash ${t.id}] ${t.ref.replace(/^work:/, '')}: ${oneLine(t.title)}${t.summary ? ` (${t.summary})` : ''}. Deleted by ${t.by} at ${t.deletedAt}${t.reason ? `: ${oneLine(t.reason)}` : ''}`),
   ].join('\n');
 }
 

@@ -42,7 +42,7 @@ test('handshake: initialize, instructions, tools and server/discover fallback', 
     const { tools } = await b.rpc('tools/list');
     assert.deepEqual(
       tools.map((t) => t.name),
-      ['board_read', 'board_start_work', 'board_remember', 'board_recall', 'board_work_item', 'board_link', 'board_unlink', 'board_propose', 'board_start_run', 'board_move', 'board_answer', 'board_ack', 'board_post', 'board_write_doc', 'board_finish_run'],
+      ['board_read', 'board_start_work', 'board_remember', 'board_recall', 'board_work_item', 'board_link', 'board_unlink', 'board_edit', 'board_delete', 'board_restore', 'board_propose', 'board_start_run', 'board_move', 'board_answer', 'board_ack', 'board_post', 'board_write_doc', 'board_finish_run'],
     );
     for (const t of TOOLS) assert.ok(t.description.length < 300, `${t.name} keeps its description short; details live in the docs`);
 
@@ -223,4 +223,40 @@ test('review fixes: odd roles, docs without a board, stuck finish, bad arguments
   const res = await dead.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'board_read', arguments: { path: 'README.md' } } });
   assert.match(res.result.content[0].text, /board_start_run/, 'docs read even when the board is down');
   assert.equal((await dead.handle({ jsonrpc: '2.0', id: 2, method: 'initialize', params: null })).result.serverInfo.name, 'agent-board');
+});
+
+test('edit, delete and restore through the tools', async () => {
+  const b = await boot();
+  try {
+    await b.call('board_start_work', { on: 'lantern/LAN-1', title: 'First' });
+    const noted = await b.call('board_remember', { text: 'Tokens cache 10 min.', category: 'gotcha' });
+    const id = Number(noted.text.match(/\[(\d+)\]/)[1]);
+
+    let r = await b.call('board_edit', { ref: `note:${id}`, text: 'Tokens cache 15 min.' });
+    assert.match(r.text, /Edited note \[\d+\] \(gotcha, on lantern\/LAN-1\)/);
+    r = await b.call('board_edit', { ref: 'lantern/LAN-1', summary: 'Fixed in 4.2', to: 'lantern/rc-4.2/LAN-1' });
+    assert.match(r.text, /Updated lantern\/LAN-1\. Moved it to lantern\/rc-4\.2\/LAN-1\./);
+    r = await b.call('board_edit', { ref: 'thread:1', text: 'x' });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /doesn't take text/);
+
+    await b.call('board_post', { channel: 'dev', title: 'Plan', text: 'first' });
+    r = await b.call('board_read', { path: 'threads/1.md' });
+    assert.match(r.text, /\[post 1\]/);
+    await b.call('board_edit', { ref: 'post:1', text: 'first, revised' });
+    r = await b.call('board_read', { path: 'threads/1.md' });
+    assert.match(r.text, /\[post 1\] \(edited /);
+
+    r = await b.call('board_delete', { ref: 'lantern/rc-4.2', reason: 'release cancelled' });
+    assert.match(r.text, /Deleted lantern\/rc-4\.2 \(1 item under it, 1 note\)\. It's in the trash as \[trash (\d+)\]/);
+    const trashId = Number(r.text.match(/\[trash (\d+)\]/)[1]);
+    r = await b.call('board_read', { path: 'trash.md' });
+    assert.match(r.text, /\[trash \d+\] lantern\/rc-4\.2: lantern\/rc-4\.2 \(1 item under it, 1 note\)\. Deleted by Session at .*: release cancelled/);
+    r = await b.call('board_restore', { id: trashId });
+    assert.equal(r.text, 'Restored lantern/rc-4.2.');
+    r = await b.call('board_read', { path: 'work/lantern/rc-4.2/LAN-1.md' });
+    assert.match(r.text, /Tokens cache 15 min/);
+  } finally {
+    b.close();
+  }
 });

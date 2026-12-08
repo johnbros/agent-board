@@ -7,6 +7,7 @@ import { DECLARED_SCHEMA, declaredMethods } from './declared.js';
 import { CALLBACK_SCHEMA, callbackMethods } from './callbacks.js';
 import { KANBAN_SCHEMA, kanbanMethods } from './kanban.js';
 import { ACCESS_SCHEMA, accessMethods } from './access.js';
+import { EDITS_SCHEMA, editMethods } from './edits.js';
 
 export { digestText };
 
@@ -89,6 +90,7 @@ const NOT_PLAN_CHANGES = [
   'ask.created', 'tell.created', 'post.created', 'thread.resolved', 'needs.cleared', 'doc.written',
   'note.added', 'note.edited', 'category.added', 'category.decided', 'work.created', 'work.updated',
   'type.declared', 'type.decided', 'link.added', 'link.removed',
+  'post.edited', 'thread.edited', 'message.edited', 'category.edited', 'item.purged',
 ]
   .map((k) => `'${k}'`)
   .join(', ');
@@ -135,6 +137,7 @@ export class Store {
     this.db.exec(CALLBACK_SCHEMA);
     this.db.exec(KANBAN_SCHEMA);
     this.db.exec(ACCESS_SCHEMA);
+    this.db.exec(EDITS_SCHEMA);
     this.addColumn('work_nodes', 'fields', "TEXT NOT NULL DEFAULT '{}'");
     // Where a spot sits on the board: a column, "backlog", or NULL for off the board.
     this.addColumn('work_nodes', 'col', 'TEXT');
@@ -153,6 +156,9 @@ export class Store {
     this.addColumn('threads', 'needs_urgency', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('threads', 'callback_url', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('threads', 'callback_body', "TEXT NOT NULL DEFAULT ''");
+    // When a post or an ask was last edited (what it said before is in revisions).
+    this.addColumn('posts', 'edited_at', 'TEXT');
+    this.addColumn('messages', 'edited_at', 'TEXT');
     // The name the board calls you: set on the page, or the first person to sign in.
     this.ownerDefault = opts.owner || 'Owner';
     // Hosts an ask's callback may go to (see callbacks.js). None unless told.
@@ -471,6 +477,7 @@ export class Store {
       ...publicMessageBrief(m),
       status: m.status,
       createdAt: m.created_at,
+      editedAt: m.edited_at ?? null,
       answer: m.answer,
       answeredAt: m.answered_at,
       answeredBy: m.answered_by ? runRole.get(m.answered_by)?.role ?? m.answered_by : null,
@@ -545,8 +552,8 @@ export class Store {
     return this.tx(project, () => {
       const at = this.stamp();
       const r = this.db
-        .prepare('INSERT INTO messages (project, kind, text, role, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(project, kind, text, role, at);
+        .prepare('INSERT INTO messages (id, project, kind, text, role, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(this.freshId('messages'), project, kind, text, role, at);
       const id = Number(r.lastInsertRowid);
       const who = role ? label(role) : 'every role';
       const eventId = this.addEvent(project, {
@@ -600,4 +607,4 @@ function publicRun(r) {
   };
 }
 
-Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods, callbackMethods, kanbanMethods, accessMethods);
+Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods, callbackMethods, kanbanMethods, accessMethods, editMethods);
