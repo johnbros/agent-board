@@ -1,28 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/store.js';
-import { createBoardServer } from '../src/server.js';
 import { DemoAgents, readDigest, SITE_BOARD, SITE_COLUMNS } from '../src/demo-agents.js';
 import { connectMcp } from '../src/mcp-client.js';
-import { Auth, hashToken, writeTokensFile } from '../src/auth.js';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { hostedBoard } from './hosted.js';
 
 async function boot() {
-  // A board with an owner key and one agent key, like a hosted one.
-  const dir = mkdtempSync(join(tmpdir(), 'board-demo-'));
-  const file = join(dir, 'tokens.json');
-  writeTokensFile(file, [
-    { name: 'me', scope: 'owner', projects: '*', hash: hashToken('own'), created: '' },
-    { name: 'agents', scope: 'agent', projects: '*', hash: hashToken('agent'), created: '' },
-  ]);
-  const store = new Store(':memory:', { owner: 'You' });
-  const server = createBoardServer({ store, auth: new Auth({ tokensFile: file }), mcp: true });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  const agents = new DemoAgents({ connect: () => connectMcp({ url, token: 'agent', project: 'demo' }) });
-  return { store, server, agents, close: () => (server.close(), rmSync(dir, { recursive: true, force: true })) };
+  // A hosted board with one agent key.
+  const b = await hostedBoard({ store: new Store(':memory:', { owner: 'You' }), keys: { agent: { name: 'agents' } } });
+  const agents = new DemoAgents({ connect: () => connectMcp({ url: b.url, token: 'agent', project: 'demo' }) });
+  return { ...b, agents };
 }
 
 test('demo agents check in over MCP with an agent key: answer, acknowledge, leave your moves, move cards along', async () => {
@@ -201,17 +188,13 @@ test('demo agents: restarting them picks the story up instead of replaying it, a
 });
 
 test('the launch agent works on two boards over one connection', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'board-launch-'));
-  const file = join(dir, 'tokens.json');
-  // A key for exactly the two boards, as you'd give an agent that works across them.
-  writeTokensFile(file, [
-    { name: 'launch', scope: 'agent', projects: ['demo', SITE_BOARD], hash: hashToken('both'), created: '' },
-    { name: 'site', scope: 'agent', projects: [SITE_BOARD], hash: hashToken('site'), created: '' },
-  ]);
   const s = new Store(':memory:', { owner: 'You' });
-  const server = createBoardServer({ store: s, auth: new Auth({ tokensFile: file }), mcp: true });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}`;
+  // A key for exactly the two boards, as you'd give an agent that works across them.
+  const b = await hostedBoard({
+    store: s,
+    keys: { both: { name: 'launch', boards: ['demo', SITE_BOARD] }, site: { name: 'site', boards: [SITE_BOARD] } },
+  });
+  const url = b.url;
   try {
     s.declareColumns(SITE_BOARD, { columns: SITE_COLUMNS });
     const agents = new DemoAgents({ connect: () => connectMcp({ url, token: 'both', project: 'demo' }), connectAll: () => connectMcp({ url, token: 'both' }), appBoard: 'demo' });
@@ -252,7 +235,6 @@ test('the launch agent works on two boards over one connection', async () => {
     const alone = new DemoAgents({ connect: agents.connect, connectAll: () => connectMcp({ url, token: 'site' }), appBoard: 'demo' });
     assert.match(await alone.launch(), /Nothing new/);
   } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    b.close();
   }
 });

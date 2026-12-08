@@ -1,14 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { Store } from '../src/store.js';
-import { createBoardServer } from '../src/server.js';
 import { boardApi } from '../src/client.js';
 import { createMcpServer } from '../src/mcp.js';
 import { checkItemSpec, parseRef } from '../src/declared.js';
-import { Auth, hashToken, writeTokensFile } from '../src/auth.js';
+import { hostedBoard } from './hosted.js';
 
 const P = 'work';
 const TICKET = {
@@ -135,20 +131,10 @@ test('docs keep every earlier version', () => {
 });
 
 test('over HTTP and MCP: only the owner decides types; agents link, propose and read types.md', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'board-types-'));
-  const file = join(dir, 'tokens.json');
-  writeTokensFile(file, [
-    { name: 'john', scope: 'owner', projects: '*', hash: hashToken('own'), created: '' },
-    { name: 'agents', scope: 'agent', projects: [P], hash: hashToken('ag'), created: '' },
-  ]);
   const store = new Store(':memory:', { owner: 'John' });
-  const server = createBoardServer({ store, auth: new Auth({ tokensFile: file, recheckMs: 0 }) });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const call = async (token, method, path, body) => {
-    const res = await fetch(`${base}/api/p/${P}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
-    return { status: res.status, data: await res.json() };
-  };
+  const b = await hostedBoard({ store, people: { own: 'John' }, keys: { ag: { name: 'agents', boards: [P] } } });
+  const base = b.url;
+  const call = (who, method, path, body) => b.call(who, method, `/p/${P}${path}`, body);
   let id = 0;
   const mcp = createMcpServer({ api: boardApi({ url: base, token: 'ag', project: P }) });
   const tool = async (name, args = {}) => {
@@ -184,7 +170,7 @@ test('over HTTP and MCP: only the owner decides types; agents link, propose and 
     await tool('board_write_doc', { path: 'a.md', body: '# A\n\ntwo' });
     assert.match((await call('ag', 'GET', '/docs/a.md?version=1')).data.doc.body, /one/);
   } finally {
-    server.close();
+    b.close();
   }
 });
 

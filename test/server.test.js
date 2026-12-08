@@ -5,20 +5,23 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/store.js';
 import { createBoardServer } from '../src/server.js';
+import { hostedBoard } from './hosted.js';
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/board.js', import.meta.url));
 
+// No token: a board on this machine. A token: a hosted board with an agent key.
 async function boot(token) {
   const store = new Store(':memory:', { owner: 'John' });
-  const server = createBoardServer({ store, token });
+  if (token) return hostedBoard({ store, keys: { [token]: { name: 'agent' } }, people: { own: 'John' } });
+  const server = createBoardServer({ store });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${server.address().port}`;
   return { store, server, url };
 }
 
 test('CLI round trip: start, move, owner move, receipt, history', async () => {
-  const { server, url } = await boot('secret');
+  const { server, url, as } = await boot('secret');
   const env = { ...process.env, BOARD_URL: url, BOARD_TOKEN: 'secret', BOARD_PROJECT: `t${Date.now()}` };
   const board = (...a) => run(process.execPath, ['--disable-warning=ExperimentalWarning', cli, ...a], { env });
   try {
@@ -32,8 +35,8 @@ test('CLI round trip: start, move, owner move, receipt, history', async () => {
     out = await board('finish', '--run', runId, '--summary', 'put 2 cards up');
     assert.match(out.stdout, /Finished planning/);
 
-    // The owner moves "Second" to the top over HTTP.
-    const auth = { authorization: 'Bearer secret', 'content-type': 'application/json' };
+    // John, signed in on the page, moves "Second" to the top.
+    const auth = { ...as('own'), 'content-type': 'application/json' };
     const res = await fetch(`${url}/api/p/${env.BOARD_PROJECT}/kanban/move`, {
       method: 'POST',
       headers: auth,
@@ -71,10 +74,12 @@ test('CLI round trip: start, move, owner move, receipt, history', async () => {
   }
 });
 
-test('token is required when set', async () => {
-  const { server, url } = await boot('secret');
+test('a hosted board asks for a key or a sign-in', async () => {
+  const { server, url, as } = await boot('secret');
   try {
     assert.equal((await fetch(`${url}/api/projects`)).status, 401);
+    assert.equal((await fetch(`${url}/api/projects`, { headers: as('own') })).status, 200);
+    assert.equal((await fetch(`${url}/api/projects`, { headers: { cookie: as('own').cookie + 'x' } })).status, 401);
     assert.equal((await fetch(`${url}/api/projects`, { headers: { authorization: 'Bearer nope!' } })).status, 401);
     assert.equal((await fetch(`${url}/api/projects`, { headers: { authorization: 'Bearer secret' } })).status, 200);
     assert.equal((await fetch(`${url}/api/projects?token=secret`)).status, 401);

@@ -46,7 +46,7 @@ Work memory:
 
 Options (or env vars):
   --url      BOARD_URL      default http://localhost:4747
-  --token    BOARD_TOKEN    bearer token, if the server has one
+  --token    BOARD_TOKEN    an agent key, if the board is hosted
   --board    BOARD_PROJECT  which board. Optional when the token reaches one board;
                             with several, say which (--project works too)
   --run      BOARD_RUN      run id. Optional when this machine has one open run on the

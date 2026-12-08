@@ -14,9 +14,10 @@ const project = 'demo';
 const port = Number(process.env.PORT || 4747);
 const interval = Number(process.env.TRY_INTERVAL ?? 20);
 // Callbacks may go to this machine only: try mode listens on 127.0.0.1 with no keys.
-const store = new Store(':memory:', { owner: process.env.BOARD_OWNER || 'You', callbackHosts: [...LOOPBACK_HOSTS] });
-// MCP over HTTP is on here: the board only answers on localhost and has no tokens.
-const server = createBoardServer({ store, mcp: true });
+const store = new Store(':memory:', { callbackHosts: [...LOOPBACK_HOSTS] });
+store.setSetting('owner_name', 'You');
+// No BOARD_URL: the board answers on localhost only, with no keys and no sign-in.
+const server = createBoardServer({ store });
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') console.error(`Port ${port} is busy. Try: PORT=4848 npm run try`);
@@ -82,6 +83,6 @@ server.listen(port, '127.0.0.1', async () => {
   } else {
     console.log('Demo agents are off (TRY_INTERVAL=0).');
   }
-  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/api/p/${project}/mcp`);
-  console.log(`(or http://localhost:${port}/api/mcp for both boards; the agent then names the board on each call)\n`);
+  console.log(`Connect a real agent too: claude mcp add --transport http board http://localhost:${port}/mcp`);
+  console.log(`(it reaches both boards and names one on each call; add --header "X-Board: ${project}" to keep it on one)\n`);
 });

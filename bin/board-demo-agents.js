@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Demo agents for any board: they check in over MCP like real agents would.
-// The board needs MCP over HTTP on (BOARD_MCP=1; try mode has it on).
+// They connect to the board's /mcp, as a real agent would.
 //
 //   BOARD_URL      default http://localhost:4747
-//   BOARD_TOKEN    an agent key, if the board has tokens
+//   BOARD_TOKEN    an agent key, if the board is hosted
 //   BOARD_PROJECT  default "default"
 //   DEMO_INTERVAL  seconds between runs, default 45; 0 runs one and stops
 //

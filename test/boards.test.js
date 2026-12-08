@@ -2,40 +2,27 @@
 // some of them, the headers a connection can send, and keys made from the page.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { Store } from '../src/store.js';
-import { createBoardServer } from '../src/server.js';
-import { Auth, hashToken, writeTokensFile } from '../src/auth.js';
 import { connectMcp } from '../src/mcp-client.js';
 import { boardsApi, envSettings } from '../src/client.js';
+import { hostedBoard } from './hosted.js';
 
 async function boot() {
-  const dir = mkdtempSync(join(tmpdir(), 'board-boards-'));
-  const file = join(dir, 'tokens.json');
-  writeTokensFile(file, [
-    { name: 'john', scope: 'owner', projects: '*', hash: hashToken('own'), created: '' },
-    { name: 'org-owner', scope: 'owner', projects: ['org'], hash: hashToken('org-own'), created: '' },
-    { name: 'managers', scope: 'agent', projects: ['org', 'cards'], hash: hashToken('mgr'), created: '' },
-    { name: 'devs', scope: 'agent', projects: ['cards'], hash: hashToken('dev'), created: '' },
-  ]);
   const store = new Store(':memory:', { owner: 'John' });
-  const server = createBoardServer({ store, auth: new Auth({ tokensFile: file, recheckMs: 0 }), mcp: true });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  const call = async (headers, method, path, body) => {
-    const res = await fetch(`${url}/api${path}`, {
-      method,
-      headers: { 'content-type': 'application/json', ...(typeof headers === 'string' ? { authorization: `Bearer ${headers}` } : headers) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const text = await res.text();
-    return { status: res.status, data: text ? JSON.parse(text) : null };
-  };
-  // Three boards; only the owner's key reaches "personal".
-  for (const b of ['org', 'cards', 'personal']) await call('own', 'PUT', `/p/${b}/kanban/columns`, { columns: [{ name: 'todo' }, { name: 'done', done: true }] });
-  return { store, url, call, close: () => (server.close(), rmSync(dir, { recursive: true, force: true })) };
+  const b = await hostedBoard({
+    store,
+    people: { own: 'John' },
+    keys: {
+      all: { name: 'agents-all', boards: '*' },
+      mgr: { name: 'managers', boards: ['org', 'cards'] },
+      dev: { name: 'devs', boards: ['cards'] },
+    },
+  });
+  // A call with a string signs in as that person or key; with an object, those headers alone.
+  const call = (who, method, path, body) => (typeof who === 'string' ? b.call(who, method, path, body) : b.call('', method, path, body, who));
+  // Three boards; only John and the every-board key reach "personal".
+  for (const x of ['org', 'cards', 'personal']) await call('own', 'PUT', `/p/${x}/kanban/columns`, { columns: [{ name: 'todo' }, { name: 'done', done: true }] });
+  return { ...b, call };
 }
 
 test('one MCP connection reaches the boards its key does, and names the board on every call when there are several', async () => {
@@ -78,7 +65,7 @@ test('one MCP connection reaches the boards its key does, and names the board on
     await assert.rejects(mgr.read('kanban.md'), /put the board first, like "org\/kanban.md"/);
     await mgr.close();
 
-    // The one-board door still works, and still can't reach a board the key doesn't.
+    // X-Board keeps a connection on one board, and can't reach a board the key doesn't.
     const old = await connectMcp({ url: b.url, token: 'mgr', project: 'cards' });
     assert.match(await old.read('work.md'), /LAN-2/);
     await old.close();
@@ -125,34 +112,33 @@ test('keys come from Bearer or X-API-Key, never the URL; role and source headers
   }
 });
 
-test('an owner key for every board makes, rotates and removes keys from the page', async () => {
+test('a signed-in admin makes, rotates and removes keys from the page', async () => {
   const b = await boot();
   try {
     assert.equal((await b.call('mgr', 'GET', '/keys')).status, 403);
-    assert.equal((await b.call('org-own', 'GET', '/keys')).status, 403, 'an owner key for some boards can not');
+    assert.equal((await b.call('all', 'GET', '/keys')).status, 403, 'not even a key for every board');
     let r = await b.call('own', 'GET', '/keys');
-    assert.equal(r.data.managed, true);
-    assert.deepEqual(r.data.keys.map((k) => [k.name, k.scope, k.boards]), [
-      ['john', 'owner', '*'],
-      ['org-owner', 'owner', ['org']],
-      ['managers', 'agent', ['org', 'cards']],
-      ['devs', 'agent', ['cards']],
+    assert.equal(r.data.hosted, true);
+    assert.deepEqual(r.data.keys.map((k) => [k.name, k.boards]), [
+      ['agents-all', '*'],
+      ['devs', ['cards']],
+      ['managers', ['org', 'cards']],
     ]);
     assert.ok(r.data.keys.every((k) => !('hash' in k)));
 
-    r = await b.call('own', 'POST', '/keys', { name: 'claude-app-org', scope: 'agent', boards: ['org'] });
+    r = await b.call('own', 'POST', '/keys', { name: 'claude-app-org', boards: ['org'] });
     assert.equal(r.status, 201);
     const key = r.data.token;
     assert.match(key, /^brd_/);
     assert.deepEqual((await b.call(key, 'GET', '/projects')).data.projects, ['org']);
     assert.equal((await b.call(key, 'GET', '/p/cards/kanban')).status, 403);
-    assert.equal((await b.call('own', 'POST', '/keys', { name: 'claude-app-org', scope: 'agent' })).status, 409);
+    assert.equal((await b.call('own', 'POST', '/keys', { name: 'claude-app-org' })).status, 409);
+    assert.equal((await b.call('own', 'POST', '/keys', { name: 'boss', scope: 'owner' })).status, 400, 'keys are for agents only');
     assert.equal((await b.call('own', 'POST', '/keys', { name: 'x', boards: ['no/slash'] })).status, 400);
 
     const rotated = (await b.call('own', 'POST', '/keys/claude-app-org/rotate')).data.token;
     assert.equal((await b.call(key, 'GET', '/projects')).status, 401);
     assert.equal((await b.call(rotated, 'GET', '/projects')).status, 200);
-    assert.equal((await b.call('own', 'DELETE', '/keys/john')).status, 409, "you can't remove the key you're using");
     assert.equal((await b.call('own', 'DELETE', '/keys/claude-app-org')).status, 200);
     assert.equal((await b.call(rotated, 'GET', '/projects')).status, 401);
   } finally {
@@ -175,21 +161,20 @@ test('BOARD_ROLE and BOARD_SOURCE in the environment become the label headers', 
   }
 });
 
-test('a board named like a folder keeps its folders, and labels and key scopes are checked', async () => {
+test('a board named like a folder keeps its folders, and labels are checked', async () => {
   const b = await boot();
   try {
     await b.call('own', 'PUT', '/p/work/kanban/columns', { columns: ['todo', { name: 'done', done: true }] });
-    // On the one-board door, "work/..." is the board's work tree, not a board called work.
-    const one = await connectMcp({ url: b.url, token: 'own', project: 'work', headers: { 'x-board-role': 'planner' } });
+    // On a connection kept to one board, "work/..." is the board's work tree, not a board called work.
+    const one = await connectMcp({ url: b.url, token: 'all', project: 'work', headers: { 'x-board-role': 'planner' } });
     assert.match(await one.call('board_start_work', { on: 'site/launch', title: 'Launch' }), /site\/launch/);
     assert.match(await one.read('work/site/launch.md'), /Launch/);
     await one.close();
     // board_start_work starts as the connection's default role when it names none.
     assert.ok((await b.call('own', 'GET', '/p/work/state')).data.runs.some((r) => r.role === 'planner'));
 
-    // Labels are plain ASCII; an unknown scope is refused rather than guessed.
+    // Labels are plain ASCII.
     assert.equal((await b.call({ 'x-api-key': 'dev', 'x-board-source': 'caf\u00e9' }, 'GET', '/p/cards/kanban')).status, 400);
-    assert.equal((await b.call('own', 'POST', '/keys', { name: 'x', scope: 'admin', boards: ['cards'] })).status, 400);
   } finally {
     b.close();
   }

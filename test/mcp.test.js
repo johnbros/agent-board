@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/store.js';
-import { createBoardServer } from '../src/server.js';
+import { hostedBoard } from './hosted.js';
 import { boardApi } from '../src/client.js';
 import { createMcpServer, TOOLS } from '../src/mcp.js';
 
@@ -11,9 +11,7 @@ const bin = fileURLToPath(new URL('../bin/board-mcp.js', import.meta.url));
 
 async function boot() {
   const store = new Store(':memory:', { owner: 'John' });
-  const http = createBoardServer({ store, token: 'secret' });
-  await new Promise((r) => http.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${http.address().port}`;
+  const { server: http, url } = await hostedBoard({ store, keys: { secret: { name: 'agent' } } });
   const project = `m${Math.random().toString(36).slice(2, 8)}`;
   const api = boardApi({ url, token: 'secret', project });
   const mcp = createMcpServer({ api });

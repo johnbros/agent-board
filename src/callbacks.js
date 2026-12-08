@@ -37,17 +37,17 @@ export const PLACEHOLDERS = ['message', 'answer', 'ask', 'event', 'thread', 'cha
 
 /**
  * Which hosts callbacks may go to. `env` is BOARD_CALLBACK_HOSTS. Unset means
- * loopback for a board on your own machine (listening on loopback, no keys,
- * no proxy), and none for anything set up to be reached from elsewhere: there
+ * loopback for a board on your own machine (no BOARD_URL, listening on
+ * loopback), and none for a hosted board or any other address: there
  * "localhost" is the server, not the agent's machine. "none" turns callbacks
  * off. A list replaces the default: exact host names, or "*.example.com" for
  * any subdomain.
  * @param {string|undefined} env
- * @param {{host?: string, token?: string, tokensFile?: string, trustProxy?: boolean, origins?: string[]}} [board]
+ * @param {{host?: string, hosted?: boolean}} [board]
  */
 export function callbackHosts(env, board = {}) {
   if (env === undefined || env === '') {
-    const local = LOOPBACK_HOSTS.includes(board.host ?? '127.0.0.1') && !board.token && !board.tokensFile && !board.trustProxy && !board.origins?.length;
+    const local = LOOPBACK_HOSTS.includes(board.host ?? '127.0.0.1') && !board.hosted;
     return local ? [...LOOPBACK_HOSTS] : [];
   }
   if (env.trim().toLowerCase() === 'none') return [];

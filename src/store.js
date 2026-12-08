@@ -6,6 +6,7 @@ import { MEMORY_SCHEMA, memoryMethods } from './memory.js';
 import { DECLARED_SCHEMA, declaredMethods } from './declared.js';
 import { CALLBACK_SCHEMA, callbackMethods } from './callbacks.js';
 import { KANBAN_SCHEMA, kanbanMethods } from './kanban.js';
+import { ACCESS_SCHEMA, accessMethods } from './access.js';
 
 export { digestText };
 
@@ -125,13 +126,15 @@ export class Store {
    */
   constructor(path, opts = {}) {
     this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    // busy_timeout: `npm run signin` and `npm run key` write to the same file while the board runs.
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
     this.db.exec(THREAD_SCHEMA);
     this.db.exec(MEMORY_SCHEMA);
     this.db.exec(DECLARED_SCHEMA);
     this.db.exec(CALLBACK_SCHEMA);
     this.db.exec(KANBAN_SCHEMA);
+    this.db.exec(ACCESS_SCHEMA);
     this.addColumn('work_nodes', 'fields', "TEXT NOT NULL DEFAULT '{}'");
     // Where a spot sits on the board: a column, "backlog", or NULL for off the board.
     this.addColumn('work_nodes', 'col', 'TEXT');
@@ -150,12 +153,18 @@ export class Store {
     this.addColumn('threads', 'needs_urgency', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('threads', 'callback_url', "TEXT NOT NULL DEFAULT ''");
     this.addColumn('threads', 'callback_body', "TEXT NOT NULL DEFAULT ''");
-    this.owner = opts.owner || 'Owner';
+    // The name the board calls you: set on the page, or the first person to sign in.
+    this.ownerDefault = opts.owner || 'Owner';
     // Hosts an ask's callback may go to (see callbacks.js). None unless told.
     this.callbackHosts = opts.callbackHosts ?? [];
     this.now = opts.now || (() => new Date());
     this.listeners = new Set();
     this.rebuildSearch();
+  }
+
+  /** The name the board and its agents call you. */
+  get owner() {
+    return this.setting('owner_name') || this.ownerDefault;
   }
 
   addColumn(table, column, def) {
@@ -591,4 +600,4 @@ function publicRun(r) {
   };
 }
 
-Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods, callbackMethods, kanbanMethods);
+Object.assign(Store.prototype, threadMethods, memoryMethods, declaredMethods, callbackMethods, kanbanMethods, accessMethods);

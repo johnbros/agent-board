@@ -5,7 +5,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, BoardError, checkName } from './store.js';
-import { Auth, AuthError, RateLimit, addKey, boardsFor, canProject, needKeyAdmin, needOwner, normRole, presentedKey, removeKey, rotateKey } from './auth.js';
+import { AuthError, OPEN, RateLimit, boardsFor, canProject, needKeyAdmin, needOwner, normRole, presentedKey } from './auth.js';
+import { importTokensFile } from './access.js';
 import { createMcpHttp } from './mcp-http.js';
 import { workContextText } from './memory-text.js';
 
@@ -13,6 +14,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const publicDir = join(here, '..', 'public');
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  // A sign-in link opens the page, which sends the code after the # to /api/signin.
+  '/signin': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/md.js': ['md.js', 'text/javascript; charset=utf-8'],
   '/export.js': ['export.js', 'text/javascript; charset=utf-8'],
@@ -25,38 +28,57 @@ const PROJECT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_BODY = 1_000_000;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const REALM = 'Bearer realm="agent-board"';
-// Headers a proxy or tunnel adds. An open board refuses anything that came through one.
-// Headers a proxy, CDN or tunnel adds. A keyless board refuses any request that
-// carries one. A plain TCP forward (ssh -R, socat) adds none and can't be told
-// apart from this machine, which is why the docs say to make keys before sharing.
+// Headers a proxy, CDN or tunnel adds. A board on your own machine (no BOARD_URL)
+// refuses any request that carries one. A plain TCP forward (ssh -R, socat) adds
+// none and can't be told apart from this machine, which is why sharing a board in
+// any way starts with setting BOARD_URL.
 const PROXY_HEADERS = [
   'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'forwarded', 'via',
   'x-real-ip', 'x-client-ip', 'x-original-forwarded-for', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'fly-client-ip', 'cdn-loop',
 ];
 const FAILED_AUTH_PER_MINUTE = 30;
 const STREAMS_PER_TOKEN = 10;
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const SESSION_SECONDS = 30 * 86_400;
+
+/**
+ * Where a board lives, from BOARD_URL. No URL, or an address on this machine,
+ * is a board on your own machine: no sign-in, no keys, loopback only. Any
+ * other address is hosted: people sign in, agents use keys. Throws on a bad URL.
+ */
+export function boardSite(url = '') {
+  if (!url) return { hosted: false, origin: '', secure: false };
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error(`BOARD_URL isn't a URL: ${url}`);
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error(`BOARD_URL must start with https:// (or http://): ${url}`);
+  if (u.pathname !== '/' || u.search || u.hash || u.username || u.password)
+    throw new Error(`BOARD_URL is the board's address alone, like https://board.example.com, with no path: ${url}`);
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || host === '::1' || /^127\./.test(host)) return { hosted: false, origin: '', secure: false };
+  return { hosted: true, origin: u.origin, secure: u.protocol === 'https:' };
+}
 
 /**
  * Build the HTTP server. Exported so tests can run it on a random port.
- * See docs/SECURITY.md for what each option guards.
+ * See docs/ACCESS.md for who gets in and docs/SECURITY.md for what guards what.
  * @param {{
  *   store: Store,
- *   token?: string,            one owner token for everything (the original setup)
- *   auth?: Auth,               owner and agent keys; built from `token` when absent
- *   mcp?: boolean | object,    serve MCP over HTTP at /api/mcp (every board the key reaches) and
- *                              /api/p/<board>/mcp (one board); an object passes options to it
- *   origins?: string[],        extra browser origins allowed to call the API
- *   rateLimit?: number,        requests per minute per token; 0 turns it off
- *   trustProxy?: boolean,      take the client IP from X-Forwarded-For
+ *   publicUrl?: string,        BOARD_URL: set to an address other than this machine for a hosted board
+ *   mcp?: object,              options for MCP over HTTP at /mcp (tests)
+ *   rateLimit?: number,        requests per minute per key or person; 0 turns it off
  * }} opts
  */
-export function createBoardServer({ store, token, auth, callbackFetch = fetch, mcp = false, origins = [], rateLimit = 600, trustProxy = false }) {
-  auth ??= new Auth({ token });
+export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch, mcp = {}, rateLimit = 600 }) {
+  const site = boardSite(publicUrl);
+  const cookieName = site.secure ? '__Host-board_session' : 'board_session';
   const limiter = new RateLimit({ perMinute: rateLimit });
-  // Wrong tokens are counted per client IP, so guessing can't flood the audit log.
+  // Wrong keys, sessions and sign-in links are counted per client IP, so guessing can't flood the audit log.
   const failLimiter = new RateLimit({ perMinute: FAILED_AUTH_PER_MINUTE });
   const streams = new Map();
-  const allowedOrigins = new Set(origins.map((o) => o.replace(/\/$/, '')));
   // Asks can carry a callback URL; the owner's answer is POSTed there (src/callbacks.js).
   const callbacks = new CallbackSender(store, { fetchImpl: callbackFetch });
   callbacks.kick();
@@ -75,7 +97,7 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     }
     if (ctx.method !== 'GET' || status === 401 || status === 403) {
       safeAudit({
-        who: ctx.who?.name, scope: ctx.who?.scope, ip: ctx.ip, via: ctx.via, method: ctx.method,
+        who: ctx.who?.name, scope: auditScope(ctx.who), ip: ctx.ip, via: ctx.via, method: ctx.method,
         project: ctx.project, path: ctx.rest, status, role: ctx.role, agent: ctx.agent, source: ctx.labels?.source,
       });
     }
@@ -104,35 +126,51 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
 
     if (project === null) {
       if (r === 'GET /projects') return ok({ projects: boardsFor(who, store.projects()) });
-      // Keys, for the page's Keys view. Only an owner key for every board, and only with a tokens file.
+      // You: who this page is signed in as, and the name the board calls you.
+      if (r === 'GET /me') return ok(meOf(who));
+      if (r === 'PUT /me') {
+        needOwner(who);
+        const b = await body();
+        const name = String(b.name ?? '').trim();
+        if (!name || name.length > 40 || /[\x00-\x1f\x7f]/.test(name)) throw new BoardError(400, 'Your name is 1 to 40 characters');
+        store.setSetting('owner_name', name);
+        return ok(meOf(who));
+      }
+      // Signed-in browsers, and a link to sign in another one. People only.
+      if (r === 'GET /sessions') {
+        const person = needPerson(who);
+        return ok({ sessions: store.sessions(person.personId).map((x) => ({ ...x, current: x.id === person.session })) });
+      }
+      if ((x = rest.match(/^\/sessions\/([^/]+)$/)) && method === 'DELETE') {
+        const person = needPerson(who);
+        store.endSession(person.personId, decodeURIComponent(x[1]));
+        return ok({ ended: decodeURIComponent(x[1]) });
+      }
+      if (r === 'POST /signin-links') {
+        const person = needPerson(who);
+        const link = store.makeSignInLink(person.name);
+        return reply(201, { url: `${site.origin}/signin#${link.code}`, expires: link.expires });
+      }
+      // Keys, for the page's Keys view. Agents only; a signed-in admin manages them.
       if (rest === '/keys' || rest.startsWith('/keys/')) {
-        needKeyAdmin(who);
-        const file = auth.tokensFile;
-        if (r === 'GET /keys') {
-          if (file) auth.reload(true);
-          return ok({ managed: !!file, you: who.name, keys: auth.entries.map(({ name, scope, projects, created }) => ({ name, scope, boards: projects, created })) });
+        if (!site.hosted) {
+          if (r === 'GET /keys') return ok({ hosted: false, keys: [] });
+          throw new BoardError(409, "This board runs on your machine, so agents need no key. Keys come in once it's hosted with BOARD_URL (docs/ACCESS.md).");
         }
-        if (!file) throw new BoardError(409, 'Keys live in a tokens file. Start the server with BOARD_TOKENS_FILE to manage them here (see docs/SECURITY.md).');
-        const done = (out) => {
-          auth.reload(true);
-          return out;
-        };
+        needKeyAdmin(who);
+        if (r === 'GET /keys') return ok({ hosted: true, keys: store.keys() });
         if (r === 'POST /keys') {
           const b = await body();
-          const boards = b.boards === undefined || b.boards === '*' || (Array.isArray(b.boards) && !b.boards.length) ? '*' : b.boards;
-          if (boards !== '*' && (!Array.isArray(boards) || boards.some((x) => typeof x !== 'string' || !PROJECT.test(x)))) throw new BoardError(400, 'boards is "*" or a list of board names');
-          const scope = b.scope ?? 'agent';
-          if (scope !== 'owner' && scope !== 'agent') throw new BoardError(400, 'scope is "owner" or "agent"');
-          const { entry, token: key } = addKey(file, { name: String(b.name ?? '').trim(), scope, projects: boards });
-          return done(reply(201, { key: { name: entry.name, scope: entry.scope, boards: entry.projects, created: entry.created }, token: key }));
+          if (b.scope !== undefined && b.scope !== 'agent') throw new BoardError(400, 'Keys are for agents. People sign in instead (docs/ACCESS.md).');
+          const made = store.addKey({ name: b.name, boards: b.boards });
+          return reply(201, made);
         }
         if ((x = rest.match(/^\/keys\/([^/]+)(\/rotate)?$/))) {
           const name = decodeURIComponent(x[1]);
-          if (name === who.name) throw new BoardError(409, "That's the key you're using. Rotate or remove it with board-token, or from another owner key.");
-          if (method === 'POST' && x[2]) return done(ok({ token: rotateKey(file, name).token }));
+          if (method === 'POST' && x[2]) return ok(store.rotateKey(name));
           if (method === 'DELETE' && !x[2]) {
-            removeKey(file, name);
-            return done(ok({ removed: name }));
+            store.removeKey(name);
+            return ok({ removed: name });
           }
         }
       }
@@ -189,7 +227,7 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
 
     // Message board and library. Reads are open to any key on the project.
     // Writes: an agent posts and writes as its open run; with no run, it's the
-    // owner speaking, which only the owner key may do.
+    // owner speaking, which only a person may do.
     if (r === 'GET /channels') return ok({ channels: store.channels(project) });
     if (r === 'GET /threads') return ok({ threads: store.threads(project, { channel: query?.get('channel') || undefined, limit: query?.get('limit') }) });
     if ((x = rest.match(/^\/threads\/(\d+)$/)) && method === 'GET') return ok({ thread: store.thread(project, Number(x[1])) });
@@ -328,25 +366,25 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     return reply(404, { error: 'Not found' });
   }
 
-  const mcpHttp = mcp
-    ? createMcpHttp({ dispatch, boards: (who) => boardsFor(who, store.projects()), audit: (e) => safeAudit(e), maxBody: MAX_BODY, ...(typeof mcp === 'object' ? mcp : {}) })
-    : null;
+  const mcpHttp = createMcpHttp({ dispatch, boards: (who) => boardsFor(who, store.projects()), audit: (e) => safeAudit(e), maxBody: MAX_BODY, ...(typeof mcp === 'object' ? mcp : {}) });
 
   function clientIp(req) {
-    if (trustProxy) {
-      // The proxy appends the address it saw; anything before that came from the client.
+    // A hosted board sits behind one proxy or tunnel on this machine. The proxy
+    // appends the address it saw; anything before that came from the client.
+    if (site.hosted && isLoopback(req.socket.remoteAddress)) {
       const fwd = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
       if (fwd) return fwd;
     }
     return req.socket.remoteAddress || '';
   }
 
-  // Browsers send Origin on cross-site calls. Only the board's own page (or an
-  // origin the self-hoster lists) may call the API from a browser.
+  // Browsers send Origin on cross-site calls (and on same-site writes). Only the
+  // board's own page may call it from a browser: on a hosted board, BOARD_URL;
+  // on your own machine, the address the page was loaded from.
   function originAllowed(req) {
     const origin = req.headers.origin;
     if (!origin) return true;
-    if (allowedOrigins.has(origin)) return true;
+    if (site.hosted) return origin === site.origin;
     try {
       return new URL(origin).host === req.headers.host;
     } catch {
@@ -354,17 +392,81 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     }
   }
 
-  // With no keys, the board trusts whoever connects, so it only answers this
-  // machine: a localhost name (which also stops DNS rebinding from another
+  // A board on your own machine trusts whoever connects, so it only answers
+  // this machine: a localhost name (which also stops DNS rebinding from another
   // site), from a loopback address, and not through a proxy or tunnel, which
   // would make a local port public.
-  function openAllowed(req) {
-    if (!auth.open) return true;
+  function localAllowed(req) {
+    if (site.hosted) return true;
     const host = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
-    const from = String(req.socket.remoteAddress || '');
-    const loopback = from === '::1' || from.startsWith('127.') || from.startsWith('::ffff:127.');
     const proxied = PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
-    return LOOPBACK.has(host) && loopback && !proxied;
+    return LOOPBACK.has(host) && isLoopback(req.socket.remoteAddress) && !proxied;
+  }
+
+  /**
+   * Who's calling. On your own machine, you. On a hosted board: an agent by its
+   * key, or a person by their session cookie. A presented key is never passed
+   * over for a cookie, and /mcp takes keys only.
+   */
+  function identify(req, { keysOnly = false } = {}) {
+    if (!site.hosted) return OPEN;
+    const key = presentedKey(req.headers);
+    if (key) {
+      const k = store.keyFor(key);
+      return k && { kind: 'key', name: k.name, scope: 'agent', projects: k.boards, admin: false };
+    }
+    if (keysOnly) return null;
+    const s = store.sessionFor(cookieOf(req));
+    return s && { kind: 'person', name: s.person.name, scope: 'owner', projects: s.person.boards, admin: s.person.admin, personId: s.person.id, session: s.session };
+  }
+
+  function cookieOf(req) {
+    for (const part of String(req.headers.cookie || '').split(';')) {
+      const i = part.indexOf('=');
+      if (i > 0 && part.slice(0, i).trim() === cookieName) return part.slice(i + 1).trim();
+    }
+    return '';
+  }
+
+  const sessionCookie = (value, maxAge) =>
+    `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${site.secure ? '; Secure' : ''}`;
+
+  function meOf(who) {
+    return {
+      hosted: site.hosted,
+      name: store.owner,
+      named: !!store.setting('owner_name'),
+      person: who.kind === 'person' ? { name: who.name, admin: who.admin, boards: who.projects } : null,
+      key: who.kind === 'key' ? { name: who.name, boards: who.projects } : null,
+    };
+  }
+
+  function needPerson(who) {
+    if (!site.hosted) throw new BoardError(409, 'This board runs on your machine, so there is no sign-in.');
+    if (who.kind !== 'person') throw new AuthError(403, 'Only a signed-in person can do this, not an agent key', { scope: 'owner' });
+    return who;
+  }
+
+  // POST /api/signin {code}: a sign-in link's code becomes a session cookie.
+  async function signIn(req, res, ip) {
+    if (!site.hosted) return send(res, 409, { error: 'This board runs on your machine, so there is no sign-in. Just open it.' });
+    // A cross-site form can't sign you in as someone else: the page itself must send it.
+    if (req.headers.origin !== site.origin) return refuse(req, res, ip, '/api/signin', 403, 'Origin not allowed');
+    const b = await body(req);
+    const out = store.redeemSignInLink(b.code, { label: browserLabel(req.headers['user-agent']) });
+    if (!out) {
+      failLimiter.hit(`ip:${ip}`);
+      return refuse(req, res, ip, '/api/signin', 401, 'That sign-in link has expired or was already used. Make a new one.');
+    }
+    safeAudit({ who: out.person.name, scope: 'person', ip, method: 'POST', path: '/signin', status: 200 });
+    return send(res, 200, { name: out.person.name }, { 'set-cookie': sessionCookie(out.value, SESSION_SECONDS) });
+  }
+
+  function signOut(res, who, ip) {
+    const person = needPerson(who);
+    store.endSession(person.personId, person.session);
+    safeAudit({ who: person.name, scope: 'person', ip, method: 'POST', path: '/signout', status: 200 });
+    return send(res, 200, { signedOut: true }, { 'set-cookie': sessionCookie('', 0) });
   }
 
   // Labels a connection may send with every call. Anyone holding the key can set
@@ -414,43 +516,61 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
         return;
       }
       if (url.pathname === '/healthz') return send(res, 200, { ok: true });
-      if (!url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
-      if (!openAllowed(req)) return refuse(req, res, ip, url.pathname, 403, 'This board has no keys, so it only answers on this machine, not through a proxy or tunnel. Set up keys (docs/SECURITY.md) to reach it from anywhere else.');
-      if (!originAllowed(req)) return refuse(req, res, ip, url.pathname, 403, 'Origin not allowed');
+      const path = url.pathname;
+      // MCP used to have two addresses. One now: /mcp, where the key decides the boards.
+      if (path === '/api/mcp' || /^\/api\/p\/[^/]+\/mcp$/.test(path))
+        return send(res, 410, { error: `MCP moved to ${site.origin || ''}/mcp. Point your agent there: one URL reaches every board its key does (docs/ACCESS.md).` });
+      const isMcp = path === '/mcp';
+      if (!isMcp && !path.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
+      if (!localAllowed(req)) return refuse(req, res, ip, path, 403, 'This board runs on your machine, so it only answers this machine, not a proxy or tunnel. Set BOARD_URL to host it (docs/ACCESS.md).');
+      if (!originAllowed(req)) return refuse(req, res, ip, path, 403, 'Origin not allowed');
+      if (path === '/api/signin' && req.method === 'POST') return await signIn(req, res, ip);
 
-      who = auth.identify(presentedKey(req.headers));
+      who = identify(req, { keysOnly: isMcp });
       if (!who) {
         failLimiter.hit(`ip:${ip}`); // over the limit: 429, and no audit row
-        return refuse(req, res, ip, url.pathname, 401, 'Missing or wrong token', { 'www-authenticate': REALM });
+        const keyed = isMcp || presentedKey(req.headers);
+        return refuse(req, res, ip, path, 401, keyed ? 'Missing or wrong key' : 'Sign in first', { 'www-authenticate': REALM });
       }
-      if (!auth.open) limiter.hit(who.name);
+      // A signed-in browser's writes must come from the board's own page.
+      if (who.kind === 'person' && !SAFE_METHODS.has(req.method) && req.headers.origin !== site.origin)
+        return refuse(req, res, ip, path, 403, 'Origin not allowed');
+      if (who.kind !== 'local') limiter.hit(`${who.kind}:${who.name}`);
       const labels = labelsOf(req);
 
+      if (isMcp) {
+        // X-Board narrows a connection to one of the key's boards; it never widens one.
+        let project = null;
+        if (req.headers['x-board'] !== undefined) {
+          project = String(req.headers['x-board']).trim();
+          if (!PROJECT.test(project)) return send(res, 400, { error: 'X-Board: a board name (letters, numbers, - and _)' });
+          if (!canProject(who, project)) throw new AuthError(403, `This key isn't for board ${project}`, { scope: `project:${project}` });
+        }
+        return await mcpHttp.handle(req, res, { project, who, ip, labels });
+      }
+      if (path === '/api/signout' && req.method === 'POST') return signOut(res, who, ip);
+
       let project = null;
-      let rest = url.pathname.slice(4); // after /api
-      const m = url.pathname.match(/^\/api\/p\/([^/]+)(\/.*)?$/);
+      let rest = path.slice(4); // after /api
+      const m = path.match(/^\/api\/p\/([^/]+)(\/.*)?$/);
       if (m) {
         project = decodeURIComponent(m[1]);
         if (!PROJECT.test(project)) return send(res, 400, { error: 'Bad project name' });
         rest = m[2] || '/';
-      } else if (url.pathname.startsWith('/api/p/')) {
+      } else if (path.startsWith('/api/p/')) {
         return send(res, 404, { error: 'Not found' });
       }
 
-      if (rest === '/mcp') {
-        if (!mcpHttp) return send(res, 404, { error: 'MCP over HTTP is off. Start the server with BOARD_MCP=1.' });
-        if (project !== null && !canProject(who, project)) throw new AuthError(403, `This key isn't for board ${project}`, { scope: `project:${project}` });
-        return await mcpHttp.handle(req, res, { project, who, ip, labels });
-      }
       if (project !== null && req.method === 'GET' && rest === '/stream') {
-        if (!canProject(who, project)) throw new AuthError(403, `This token isn't for project ${project}`, { scope: `project:${project}` });
-        const open = streams.get(who.name) || 0;
-        if (open >= STREAMS_PER_TOKEN) throw new AuthError(429, 'Too many open live streams for this token', { retryAfter: 30 });
-        streams.set(who.name, open + 1);
+        if (!canProject(who, project)) throw new AuthError(403, `This key isn't for board ${project}`, { scope: `project:${project}` });
+        const id = `${who.kind}:${who.name}`;
+        const open = streams.get(id) || 0;
+        if (open >= STREAMS_PER_TOKEN) throw new AuthError(429, 'Too many open live streams for this key or person', { retryAfter: 30 });
+        streams.set(id, open + 1);
         req.on('close', () => {
-          const n = (streams.get(who.name) || 1) - 1;
-          if (n) streams.set(who.name, n);
-          else streams.delete(who.name);
+          const n = (streams.get(id) || 1) - 1;
+          if (n) streams.set(id, n);
+          else streams.delete(id);
         });
         return stream(req, res, store, project);
       }
@@ -460,7 +580,7 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
     } catch (err) {
       const out = failure(err);
       if (err instanceof AuthError && err.status !== 429) {
-        safeAudit({ who: who?.name, scope: who?.scope, ip, method: req.method, path: url?.pathname || '?', status: out.status });
+        safeAudit({ who: who?.name, scope: auditScope(who), ip, method: req.method, path: url?.pathname || '?', status: out.status });
       }
       if (res.headersSent) return res.end();
       return send(res, out.status, out.data, out.headers);
@@ -481,6 +601,16 @@ export function createBoardServer({ store, token, auth, callbackFetch = fetch, m
 }
 
 const ok = (data) => ({ status: 200, data });
+const isLoopback = (a = '') => a === '::1' || a.startsWith('127.') || a.startsWith('::ffff:127.');
+const auditScope = (who) => (who?.kind === 'person' ? 'person' : who?.scope || '');
+
+/** "Firefox on macOS", for the list of signed-in browsers. A label, never a check. */
+export function browserLabel(ua = '') {
+  ua = String(ua);
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac OS X|Macintosh/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  return [browser || 'A browser', os && `on ${os}`].filter(Boolean).join(' ');
+}
 const reply = (status, data) => ({ status, data });
 
 function failure(err) {
@@ -536,31 +666,56 @@ function stream(req, res, store, project) {
 
 /** Settings for `node src/server.js`, from the environment. Exported for tests. */
 export function envOptions(env = process.env) {
-  const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
   return {
     host: env.HOST || '127.0.0.1',
     port: Number(env.PORT || 4747),
-    token: env.BOARD_TOKEN || '',
-    tokensFile: env.BOARD_TOKENS_FILE || '',
-    mcp: env.BOARD_MCP === '1',
-    origins: list(env.BOARD_ALLOWED_ORIGINS),
+    publicUrl: env.BOARD_URL || '',
+    dataDir: env.BOARD_DATA || '',
+    db: env.BOARD_DB || '',
     rateLimit: env.BOARD_RATE_LIMIT === undefined ? 600 : Number(env.BOARD_RATE_LIMIT),
-    trustProxy: env.BOARD_TRUST_PROXY === '1',
+    callbackHosts: env.BOARD_CALLBACK_HOSTS,
+    // Settings from before sign-in, to say what replaced them.
+    legacy: {
+      token: !!env.BOARD_TOKEN,
+      tokensFile: env.BOARD_TOKENS_FILE || '',
+      trustProxy: env.BOARD_TRUST_PROXY !== undefined,
+      mcp: env.BOARD_MCP !== undefined,
+      origins: env.BOARD_ALLOWED_ORIGINS !== undefined,
+      owner: env.BOARD_OWNER || '',
+    },
   };
 }
 
-/** Refuse to start an open board that the network can reach. Returns an error message or ''. */
+/** Why the board shouldn't start with these settings, or ''. */
 export function startupProblem(opts) {
-  const open = !opts.token && !opts.tokensFile;
-  if (open && !LOOPBACK.has(opts.host)) {
-    return `HOST=${opts.host} would let anyone on the network use this board, and no keys are set. ` +
-      'A board with no keys only runs on this machine. Set BOARD_TOKENS_FILE (see docs/SECURITY.md) to reach it from anywhere else.';
+  let site;
+  try {
+    site = boardSite(opts.publicUrl);
+  } catch (err) {
+    return err.message;
   }
-  if (open && opts.trustProxy) {
-    return 'BOARD_TRUST_PROXY=1 means a proxy or tunnel is in front, and no keys are set. ' +
-      'A board with no keys only runs on this machine. Set BOARD_TOKENS_FILE (see docs/SECURITY.md).';
-  }
+  const legacy = opts.legacy || {};
+  if (legacy.token)
+    return 'BOARD_TOKEN was the owner key from before sign-in, and owner keys are gone. Unset it, set BOARD_URL to the board\'s address, ' +
+      'and run `npm run signin -- <your name>` to sign in (docs/ACCESS.md).';
+  if (!site.hosted && !LOOPBACK.has(opts.host))
+    return `HOST=${opts.host} would let anyone on the network use this board with no sign-in. ` +
+      'To reach it from anywhere else, set BOARD_URL to its address (docs/ACCESS.md).';
+  if (!site.hosted && (legacy.tokensFile || legacy.trustProxy))
+    return `${legacy.tokensFile ? 'BOARD_TOKENS_FILE' : 'BOARD_TRUST_PROXY'} is for a board others reach. Set BOARD_URL to its address instead; ` +
+      'keys in the tokens file are brought over on first start (docs/ACCESS.md).';
   return '';
+}
+
+/** Settings that no longer do anything, to mention at startup. */
+export function startupNotes(opts) {
+  const legacy = opts.legacy || {};
+  return [
+    legacy.mcp && 'BOARD_MCP is no longer needed: MCP is always at /mcp.',
+    legacy.trustProxy && 'BOARD_TRUST_PROXY is no longer needed: a hosted board trusts the one proxy in front of it.',
+    legacy.origins && 'BOARD_ALLOWED_ORIGINS is no longer used: the page is allowed at BOARD_URL only.',
+    legacy.owner && 'BOARD_OWNER is no longer needed: set your name on the page (You, in the rail).',
+  ].filter(Boolean);
 }
 
 // Run directly: `node src/server.js`
@@ -572,16 +727,28 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.error(problem);
     process.exit(1);
   }
-  const dbPath = process.env.BOARD_DB || join(here, '..', 'data', 'board.db');
+  const site = boardSite(opts.publicUrl);
+  const dataDir = opts.dataDir || join(here, '..', 'data');
+  const dbPath = opts.db || join(dataDir, 'board.db');
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
-  const store = new Store(dbPath, { owner: process.env.BOARD_OWNER || 'Owner', callbackHosts: callbackHosts(process.env.BOARD_CALLBACK_HOSTS, opts) });
-  const auth = new Auth({ token: opts.token, tokensFile: opts.tokensFile });
-  const server = createBoardServer({ store, auth, ...opts });
+  const store = new Store(dbPath, { callbackHosts: callbackHosts(opts.callbackHosts, { host: opts.host, hosted: site.hosted }) });
+  if (opts.legacy.owner && !store.setting('owner_name')) store.setSetting('owner_name', opts.legacy.owner);
+  // The command line reads this to print sign-in links.
+  store.setSetting('public_url', site.origin);
+  for (const note of startupNotes(opts)) console.log(note);
+  const imported = importTokensFile(store, opts.legacy.tokensFile || join(dataDir, 'tokens.json'));
+  if (imported) {
+    console.log(`Brought ${imported.imported.length} agent key${imported.imported.length === 1 ? '' : 's'} over from the tokens file into the database${imported.skipped.length ? ` (skipped ${imported.skipped.join(', ')}: already there or unreadable)` : ''}.`);
+    if (imported.owners.length) console.log(`Owner keys aren't brought over (${imported.owners.join(', ')}): people sign in now. Run \`npm run signin -- <your name>\`.`);
+  }
+  const server = createBoardServer({ store, publicUrl: opts.publicUrl, rateLimit: opts.rateLimit });
   server.listen(opts.port, opts.host, () => {
     console.log(`agent-board on http://${opts.host}:${opts.port}  (db: ${dbPath})`);
-    if (auth.open) console.log('No tokens set: anyone who can reach this port can use it.');
-    else console.log(`Tokens: ${[opts.token && 'BOARD_TOKEN', opts.tokensFile].filter(Boolean).join(' + ')}`);
-    if (opts.mcp) console.log('MCP over HTTP at /api/mcp (every board the key reaches) and /api/p/<board>/mcp (one board)');
+    if (site.hosted) {
+      console.log(`Hosted at ${site.origin}: people sign in, agents use keys.`);
+      if (!store.people().length) console.log('No one can sign in yet. Run `npm run signin -- <your name>` here and open the link it prints.');
+    } else console.log('On this machine only: no sign-in and no keys. Set BOARD_URL to host it.');
+    console.log('MCP for agents at /mcp');
     console.log(store.callbackHosts.length ? `Ask callbacks go to: ${store.callbackHosts.join(', ')}` : 'Ask callbacks are off (BOARD_CALLBACK_HOSTS).');
   });
 }

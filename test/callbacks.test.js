@@ -1,14 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { Store } from '../src/store.js';
-import { createBoardServer } from '../src/server.js';
 import { boardApi } from '../src/client.js';
 import { createMcpServer } from '../src/mcp.js';
-import { Auth, hashToken, writeTokensFile } from '../src/auth.js';
+import { hostedBoard } from './hosted.js';
 import { CallbackSender, callbackHosts, checkCallbackUrl, checkCallbackBody, fillBody } from '../src/callbacks.js';
 
 const P = 'work';
@@ -17,10 +13,9 @@ const LOOP = ['localhost', '127.0.0.1', '::1'];
 test('callback hosts: loopback by default, nothing for a board others can reach, or the owner list', () => {
   assert.deepEqual(callbackHosts(undefined, { host: '127.0.0.1' }), LOOP);
   assert.deepEqual(callbackHosts(undefined, { host: '0.0.0.0' }), []);
-  // Behind a proxy, or with keys set up, the board is meant to be reached from elsewhere.
-  assert.deepEqual(callbackHosts(undefined, { host: '127.0.0.1', tokensFile: 'tokens.json' }), []);
-  assert.deepEqual(callbackHosts(undefined, { host: '127.0.0.1', trustProxy: true }), []);
-  assert.deepEqual(callbackHosts('localhost', { host: '0.0.0.0', tokensFile: 'x' }), ['localhost']);
+  // A hosted board (BOARD_URL) is reached from elsewhere, though it listens on 127.0.0.1.
+  assert.deepEqual(callbackHosts(undefined, { host: '127.0.0.1', hosted: true }), []);
+  assert.deepEqual(callbackHosts('localhost', { host: '127.0.0.1', hosted: true }), ['localhost']);
   assert.deepEqual(callbackHosts('none'), []);
   assert.deepEqual(callbackHosts('agents.internal, *.example.com,[::1]'), ['agents.internal', '*.example.com', '::1']);
   assert.equal(checkCallbackUrl('http://127.0.0.1:4096/session/a/prompt', LOOP), 'http://127.0.0.1:4096/session/a/prompt');
@@ -131,12 +126,6 @@ test('the sender: retries, gives up, never follows a redirect, and rechecks the 
 });
 
 test('end to end over HTTP and MCP: the owner answers and the agent server gets the POST', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'board-cb-'));
-  const file = join(dir, 'tokens.json');
-  writeTokensFile(file, [
-    { name: 'john', scope: 'owner', projects: '*', hash: hashToken('own'), created: '' },
-    { name: 'agents', scope: 'agent', projects: [P], hash: hashToken('ag'), created: '' },
-  ]);
   let got;
   const arrived = new Promise((resolve) => (got = resolve));
   const agentServer = createServer((req, res) => {
@@ -149,9 +138,8 @@ test('end to end over HTTP and MCP: the owner answers and the agent server gets 
   });
   await new Promise((r) => agentServer.listen(0, '127.0.0.1', r));
   const store = new Store(':memory:', { owner: 'John', callbackHosts: LOOP });
-  const server = createBoardServer({ store, auth: new Auth({ tokensFile: file, recheckMs: 0 }) });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const b = await hostedBoard({ store, people: { own: 'John' }, keys: { ag: { name: 'agents', boards: [P] } } });
+  const { server, base } = b;
   const mcp = createMcpServer({ api: boardApi({ url: base, token: 'ag', project: P }) });
   let id = 0;
   const tool = async (name, args = {}) => {
@@ -169,7 +157,7 @@ test('end to end over HTTP and MCP: the owner answers and the agent server gets 
     assert.equal((await tool('board_post', { channel: 'dev', title: 'x', text: 'x', needs_you: 'y', callback_url: 'http://example.com/x' })).isError, true);
     const threadId = store.needs(P)[0].id;
     const res = await fetch(`${base}/api/p/${P}/threads/${threadId}/posts`, {
-      method: 'POST', headers: { authorization: 'Bearer own', 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Use 8443.' }),
+      method: 'POST', headers: { ...b.as('own'), 'content-type': 'application/json' }, body: JSON.stringify({ text: 'Use 8443.' }),
     });
     assert.equal(res.status, 201);
     const hit = await arrived;
