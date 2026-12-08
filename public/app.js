@@ -9,7 +9,14 @@ const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const enc = encodeURIComponent;
 
-let token = localStorage.getItem('board-token') || '';
+// A sign-in link opens /signin#<code>. Take the code out of the address before
+// anything else reads it, then trade it for a session cookie (see boot below).
+const signinCode = location.pathname === '/signin' ? location.hash.slice(1) : '';
+if (location.pathname === '/signin') history.replaceState(null, '', '/');
+// Pages before sign-in links kept an owner key here. It's no longer used.
+localStorage.removeItem('board-token');
+let me = null; // GET /api/me: hosted or local, who this page is signed in as
+let signedOut = false;
 let route = parseHash();
 let state = null; // GET /state
 let detail = null; // the open thread or doc, when the route has one
@@ -47,7 +54,7 @@ function parseHash() {
   // Old links were just "#project".
   if (!raw.startsWith('/')) return { project: decode(raw), view: 'board', rest: [] };
   const parts = raw.slice(1).split('/');
-  let view = ['board', 'threads', 'memory', 'docs', 'runs', 'keys'].includes(parts[1]) ? parts[1] : 'board';
+  let view = ['board', 'threads', 'memory', 'docs', 'runs', 'keys', 'you'].includes(parts[1]) ? parts[1] : 'board';
   const rest = parts.slice(2).filter(Boolean).map(decode);
   // Before the Kanban, "board" was the message board: keep its thread and channel links working.
   if (view === 'board' && (rest[0] === 't' || rest[0] === 'c')) view = 'threads';
@@ -64,18 +71,11 @@ const md = (src, opts = {}) => renderMarkdown(src, { docHref, ...opts });
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (res.status === 401) {
-    token = prompt('This board needs its owner token') || '';
-    localStorage.setItem('board-token', token);
-    if (token) {
-      const out = await api(method, path, body);
-      if (streamStopped) connect(false);
-      return out;
-    }
-  }
+  // The session cookie rides along by itself. No cookie, or an ended one: sign in again.
+  if (res.status === 401 && path !== '/api/signin') showSignedOut();
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
   return data;
@@ -169,9 +169,12 @@ async function refresh() {
     again = true;
     return refreshing;
   }
+  if (signedOut) return;
   refreshing = (async () => {
     try {
-      state = await api('GET', p('/state'));
+      const fresh = await api('GET', p('/state'));
+      if (signedOut) return;
+      state = fresh;
       detail = null;
       detailError = '';
       detailLinks = null;
@@ -183,13 +186,14 @@ async function refresh() {
         if (linkRef && detail) detailLinks = (await api('GET', p(`/links?ref=${enc(linkRef)}`))).links;
         if (route.view === 'memory' && route.rest[0] === 'c' && route.rest[1]) detail = await api('GET', p(`/notes?category=${enc(route.rest[1])}&limit=500`));
         if (route.view === 'keys') detail = await api('GET', '/api/keys');
+        if (route.view === 'you' && me?.person) detail = await api('GET', '/api/sessions');
         if (route.view === 'memory' && route.rest[0] === 's') detail = await api('GET', p(`/search?q=${enc(route.rest[1] || '')}&limit=40`));
       } catch (err) {
         detailError = err.status === 404 ? 'not-found' : err.message;
       }
       render();
     } catch (err) {
-      toast(`Couldn't refresh: ${err.message}`);
+      if (err.status !== 401) toast(`Couldn't refresh: ${err.message}`);
     } finally {
       refreshing = null;
     }
@@ -325,9 +329,9 @@ function renderNeeds() {
 
 function renderMain() {
   const main = $('#main');
-  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView, keys: keysView }[route.view] || kanbanView;
+  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView, keys: keysView, you: youView }[route.view] || kanbanView;
   if (tour.step === null && tour.auto && boardIsEmpty()) tour.step = 0;
-  setHtml(main, tourHtml() + view());
+  setHtml(main, tourHtml() + nameAsk() + view());
   main.dataset.view = route.view;
   const spots = tour.step === null ? [] : TOUR[tour.step].spots || [];
   document.querySelectorAll('.tour-spot').forEach((el) => el.classList.remove('tour-spot'));
@@ -360,11 +364,11 @@ const TOUR = [
   {
     title: 'Connect an agent',
     body: () => {
-      const url = `${location.origin}/api/p/${enc(route.project)}/mcp`;
-      const key = token ? ' \\\n  --header "Authorization: Bearer <an agent key>"' : '';
-      return `<p>Agents reach the board over MCP or the <code>board</code> command line. For Claude Code, with the board started with <code>BOARD_MCP=1</code>:</p>
+      const url = `${location.origin}/mcp`;
+      const key = me?.hosted ? ' \\\n  --header "Authorization: Bearer <an agent key>"' : '';
+      return `<p>Agents reach the board over MCP or the <code>board</code> command line. For Claude Code:</p>
         <pre><code>claude mcp add --transport http agent-board ${esc(url)}${esc(key)}</code></pre>
-        <p>Then ask a session to start work on a card. ${token ? 'Make an agent key for it under <b>Keys</b> rather than using yours. ' : ''}<a href="${REPO}/docs/MCP.md" target="_blank" rel="noopener">MCP.md</a> covers OpenCode, the Claude app and keys.</p>`;
+        <p>Then ask a session to start work on a card. ${me?.hosted ? 'Make it a key under <b>Keys</b> that reaches only the boards it works on. ' : 'This board runs on your machine, so the agent needs no key. '}<a href="${REPO}/docs/MCP.md" target="_blank" rel="noopener">MCP.md</a> covers OpenCode, the Claude app and keys.</p>`;
     },
   },
   {
@@ -1094,15 +1098,15 @@ const keyUi = { token: null }; // a key just made or rotated, shown once
 
 function keysView() {
   const head = `<header class="view-head"><div><h1>Keys</h1>
-    <p class="sub">Each key has a name and reaches some boards. Agent keys work on their boards; an owner key on every board can also manage keys. Give each repo, tool or connector its own key so you can turn one off without touching the rest.</p></div></header>`;
+    <p class="sub">Agents use keys; people sign in. Each key has a name and reaches some boards. Give each repo, tool or connector its own key so you can turn one off without touching the rest.</p></div></header>`;
   if (detailError) {
-    const why = /403|owner/i.test(detailError) ? 'Only an owner key that reaches every board can manage keys.' : detailError;
+    const why = /403|admin/i.test(detailError) ? 'Only a signed-in admin can manage keys.' : detailError;
     return `${head}<p class="empty">${esc(why)}</p>`;
   }
   const k = detail;
   if (!k) return `${head}<p class="empty">Loading…</p>`;
-  if (!k.managed)
-    return `${head}<p class="empty">This board runs with a single key from BOARD_TOKEN, or none on this machine. To name keys, start it with BOARD_TOKENS_FILE pointing at a file, then make keys here or with <code>npm run token</code>.</p>`;
+  if (!k.hosted)
+    return `${head}<p class="empty">This board runs on your machine, so agents connect with no key: <code>${esc(location.origin)}/mcp</code>. Keys come in once you host it with <code>BOARD_URL</code> set (<a href="${REPO}/docs/HOSTING.md" target="_blank" rel="noopener">HOSTING.md</a>).</p>`;
   const shown = keyUi.token
     ? `<div class="new-key" role="status"><p><b>${esc(keyUi.token.name)}</b>: copy this key now. It isn't shown again.</p>
         <code class="secret">${esc(keyUi.token.token)}</code>
@@ -1110,27 +1114,87 @@ function keysView() {
     : '';
   const rows = k.keys
     .map(
-      (x) => `<tr><td><b>${esc(x.name)}</b>${x.name === k.you ? ' <span class="chip">this page</span>' : ''}</td>
-        <td>${esc(x.scope)}</td>
-        <td>${x.boards === '*' ? 'every board' : (x.boards || ['default']).map(esc).join(', ')}</td>
+      (x) => `<tr><td><b>${esc(x.name)}</b></td>
+        <td>${x.boards === '*' ? 'every board' : x.boards.map(esc).join(', ')}</td>
         <td>${esc(x.created ? ago(x.created) : '')}</td>
-        <td class="key-actions">${x.name === k.you ? '' : `<button class="quiet" data-key-rotate="${esc(x.name)}">New secret</button>
-          <button class="quiet danger" data-key-remove="${esc(x.name)}">Remove</button>`}</td></tr>`,
+        <td class="key-actions"><button class="quiet" data-key-rotate="${esc(x.name)}">New secret</button>
+          <button class="quiet danger" data-key-remove="${esc(x.name)}">Remove</button></td></tr>`,
     )
     .join('');
   const boxes = boardList
     .map((b) => `<label class="tick"><input type="checkbox" name="board" value="${esc(b)}" ${b === route.project ? 'checked' : ''}> ${esc(b)}</label>`)
     .join('');
   return `${head}${shown}
-    <table class="keys"><thead><tr><th>Name</th><th>Scope</th><th>Boards</th><th>Made</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    ${rows ? `<table class="keys"><thead><tr><th>Name</th><th>Boards</th><th>Made</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="empty">No keys yet.</p>'}
     <h2 class="section">New key</h2>
     <form id="new-key" class="new-key-form">
       <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" placeholder="laptop-claude-code"></label>
-      <label>Scope <select name="scope"><option value="agent">agent</option><option value="owner">owner</option></select></label>
       <fieldset><legend>Boards</legend>
         <label class="tick"><input type="checkbox" name="all" value="*"> every board, now and later</label>${boxes}</fieldset>
       <button type="submit">Make key</button>
     </form>`;
+}
+
+// ---------------------------------------------------------------- You
+
+const youUi = { link: null }; // a sign-in link just made, shown until you leave the view
+const NAME_ASKED = 'board-name-asked';
+
+function nameForm(id) {
+  return `<form id="${id}" class="name-form"><label>Your name <input name="name" required maxlength="40" value="${esc(me.named ? me.name : '')}" placeholder="what the board calls you"></label>
+    <button type="submit">Save</button></form>`;
+}
+
+/** On your own machine the board doesn't know your name until you say it. Asked once, above any view. */
+function nameAsk() {
+  if (!me || me.hosted || me.named || localStorage.getItem(NAME_ASKED) === '1' || route.view === 'you') return '';
+  return `<div class="name-ask" role="region" aria-label="Your name"><p>What should the board call you? Your messages and moves show this name.</p>
+    ${nameForm('name-ask')}<button class="quiet" data-name-skip>Not now</button></div>`;
+}
+
+function youView() {
+  if (!me) return '<p class="empty">Loading…</p>';
+  const head = `<header class="view-head"><div><h1>You</h1>
+    <p class="sub">${me.hosted ? `Signed in as <b>${esc(me.person?.name || '')}</b>${me.person?.admin ? ', an admin' : ''}.` : "This board runs on your machine, so there's no sign-in: anyone at this computer is you."}</p></div></header>`;
+  const name = `<h2 class="section">Your name</h2><p class="sub">Your messages, answers and card moves show as this.</p>${nameForm('name')}`;
+  if (!me.hosted || !me.person) return head + name;
+  const link = youUi.link
+    ? `<div class="new-key" role="status"><p>Open this on the other device within ${esc(Math.round((new Date(youUi.link.expires) - Date.now()) / 60000))} minutes. It works once, and that device stays signed in until ${esc(when(youUi.link.until))}, as this one does.</p>
+        <code class="secret">${esc(youUi.link.url)}</code>
+        <button class="quiet" data-link-dismiss>Done</button></div>`
+    : '';
+  const sessions = detail?.sessions || [];
+  const rows = sessions
+    .map(
+      (x) => `<tr><td><b>${esc(x.label || 'A browser')}</b>${x.current ? ' <span class="chip">this browser</span>' : ''}</td>
+        <td>${esc(ago(x.lastSeen || x.created))}</td><td>${esc(when(x.expires))}</td>
+        <td class="key-actions">${x.current ? '' : `<button class="quiet danger" data-session-end="${esc(x.id)}">Sign out</button>`}</td></tr>`,
+    )
+    .join('');
+  return `${head}${name}
+    <h2 class="section">Signed-in browsers</h2>
+    ${rows ? `<table class="keys"><thead><tr><th>Browser</th><th>Last used</th><th>Until</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    ${link}
+    <p class="sub">To sign out everywhere at once, run <code>npm run signout -- ${esc(me.person.name)}</code> on the board's machine.</p>
+    <p class="you-actions"><button data-signin-link>Sign in another device</button> <button class="quiet danger" data-sign-out>Sign out of this browser</button></p>`;
+}
+
+/** No session: say how to get one. Nothing to type here, since the link comes from the board's machine. */
+function showSignedOut() {
+  if (signedOut) return;
+  signedOut = true;
+  // Forget the board, so nothing repaints it over this screen.
+  state = null;
+  detail = null;
+  streamAbort?.abort();
+  clearTimeout(streamTimer);
+  setLive(false, 'signed out');
+  document.body.classList.add('signed-out');
+  $('#main').innerHTML = `<div class="signin-help"><h1>Sign in to this board</h1>
+    <p>On the machine that runs it, in the board's folder:</p>
+    <pre><code>npm run signin -- &lt;your name&gt;</code></pre>
+    <p>and open the link it prints, here, within 15 minutes. A browser that's already signed in can make one too, under <b>You</b> &gt; <b>Sign in another device</b>.</p></div>`;
+  $('#main').__html = null;
 }
 
 async function newBoard() {
@@ -1239,13 +1303,20 @@ document.addEventListener('submit', async (ev) => {
     const boards = data.get('all') ? '*' : data.getAll('board');
     if (boards !== '*' && !boards.length) return toast('Pick at least one board.');
     try {
-      const made = await api('POST', '/api/keys', { name: data.get('name'), scope: data.get('scope'), boards });
+      const made = await api('POST', '/api/keys', { name: data.get('name'), boards });
       keyUi.token = { name: made.key.name, token: made.token };
       form.reset();
     } catch (err) {
       toast(err.message);
     }
     return refresh();
+  }
+  if (form.id === 'name' || form.id === 'name-ask') {
+    const name = new FormData(form).get('name');
+    return act(async () => {
+      me = await api('PUT', '/api/me', { name });
+      toast(`The board calls you ${me.name} now.`);
+    });
   }
   if (form.id === 'add-card') {
     const title = (drafts['card-title'] || '').trim();
@@ -1364,6 +1435,19 @@ document.addEventListener('click', async (ev) => {
     });
   }
   if (b.dataset.keyDismiss !== undefined) return (keyUi.token = null), render();
+  if (b.dataset.linkDismiss !== undefined) return (youUi.link = null), render();
+  if (b.dataset.nameSkip !== undefined) return localStorage.setItem(NAME_ASKED, '1'), render();
+  if (b.dataset.signinLink !== undefined) return act(async () => (youUi.link = await api('POST', '/api/signin-links')));
+  if (b.dataset.sessionEnd) return act(() => api('DELETE', `/api/sessions/${enc(b.dataset.sessionEnd)}`));
+  if (b.dataset.signOut !== undefined) {
+    if (!confirm('Sign out of this browser?')) return;
+    try {
+      await api('POST', '/api/signout');
+    } catch (err) {
+      return toast(err.message);
+    }
+    return showSignedOut();
+  }
   if (b.dataset.keyRotate) {
     if (!confirm(`Make a new secret for ${b.dataset.keyRotate}? The old one stops working now.`)) return;
     return act(async () => {
@@ -1497,6 +1581,7 @@ window.addEventListener('hashchange', () => {
   if (route.view !== 'threads' || route.rest[0] === 't') ui.compose = null;
   if (route.view !== 'board') ui2.columns = false;
   if (route.view !== 'keys') keyUi.token = null; // a new key's secret doesn't outlive the page it was shown on
+  if (route.view !== 'you') youUi.link = null;
   $('#main').scrollTop = 0;
   window.scrollTo(0, 0);
   if (route.project !== before) {
@@ -1510,18 +1595,17 @@ window.addEventListener('hashchange', () => {
 // Keep "5m ago" honest without a server change.
 setInterval(() => state && render(), 60_000);
 
-// The live stream is read with fetch, not EventSource, so the key goes in a
-// header like every other call. Keys never ride in the address.
+// The live stream is read with fetch, which sends the session cookie like every
+// other call, and lets a refused stream be told apart from a dropped one.
 let streamAbort = null;
 let streamTimer = null;
 let streamWait = 3000; // grows to 30 s while the server is away
-let streamStopped = false; // the key was refused; wait for a new one
 function setLive(on, text) {
   $('#live').classList.toggle('on', on);
   $('#live').textContent = text || (on ? 'live' : 'reconnecting');
 }
 async function readStream(signal, onOpen) {
-  const res = await fetch(p('/stream'), { signal, headers: token ? { authorization: `Bearer ${token}` } : {} });
+  const res = await fetch(p('/stream'), { signal });
   if (!res.ok || !res.body) throw Object.assign(new Error(`stream ${res.status}`), { status: res.status });
   setLive(true);
   streamWait = 3000;
@@ -1544,8 +1628,6 @@ async function readStream(signal, onOpen) {
 function connect(fresh = true) {
   streamAbort?.abort();
   clearTimeout(streamTimer);
-  streamStopped = false;
-  const used = token;
   const ctl = new AbortController();
   streamAbort = ctl;
   if (fresh) {
@@ -1557,22 +1639,38 @@ function connect(fresh = true) {
     .then(() => null, (err) => err)
     .then((err) => {
       if (ctl.signal.aborted) return;
-      if ((err?.status === 401 || err?.status === 403) && token === used) {
-        // Retrying a refused key would only ask for it again and again; the next call that asks restarts this.
-        streamStopped = true;
-        return setLive(false, 'signed out');
-      }
+      if (err?.status === 401) return showSignedOut();
+      // This board isn't one you can see; retrying won't change that.
+      if (err?.status === 403) return setLive(false, 'no access');
       setLive(false);
       streamTimer = setTimeout(() => connect(false), streamWait);
       streamWait = Math.min(streamWait * 2, 30_000);
     });
 }
 
-loadProjects()
+async function boot() {
+  if (signinCode) {
+    // A link someone sends you would quietly switch this browser to their account. Ask first.
+    const now = await fetch('/api/me').then((r) => (r.ok ? r.json() : null), () => null);
+    const go = !now?.person || confirm(`This browser is already signed in as ${now.person.name}. Use the link to sign in again, maybe as someone else?`);
+    if (go) {
+      try {
+        await api('POST', '/api/signin', { code: signinCode });
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+  }
+  me = await api('GET', '/api/me');
+  await loadProjects();
+}
+
+boot()
   .then(() => {
     if (!location.hash.startsWith('#/')) history.replaceState(null, '', href(route.view));
     connect();
   })
   .catch((err) => {
+    if (err.status === 401) return showSignedOut();
     $('#main').innerHTML = `<p class="empty">Couldn't load the board: ${esc(err.message)}</p>`;
   });

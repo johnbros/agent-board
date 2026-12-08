@@ -3,8 +3,8 @@
 // the stdio server in mcp.js; each MCP session gets its own server instance,
 // which holds that session's open runs.
 //
-// Two doors: /api/mcp reaches every board the key does, and every tool takes a
-// board; /api/p/<board>/mcp is one board, for clients set up before boards.
+// One door, /mcp. It reaches every board the key does; with one, tools need no
+// board, and an X-Board header can narrow a connection to one of them.
 //
 // What it speaks: the 2025-11-25 transport with plain JSON responses. POST one
 // JSON-RPC message; initialize returns an Mcp-Session-Id to send from then on;

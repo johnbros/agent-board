@@ -8,10 +8,16 @@
 //   SHOTS=board,thread LOOKS=light,dark ...      only those views and looks
 //                                                (the drag test runs only when SHOTS is unset)
 //
+// With every view and the light look, it also signs in to a hosted board (BOARD_URL
+// set) the way a person would: the signed-out page, a link from `npm run signin`,
+// the You view, and signing out.
+//
 // CI runs this on pull requests that touch the page; see .github/workflows/screenshots.yml.
-import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 
 const out = process.argv[2] || 'screenshots';
@@ -35,6 +41,7 @@ const shots = pick([
   ['docs', '/docs/design/share-gate.md'],
   ['runs', '/runs'],
   ['keys', '/keys'],
+  ['you', '/you'],
   // A board nobody has used yet, where the first-run tour opens by itself.
   ['tour', '#/fresh/board'],
 ], process.env.SHOTS, ([n]) => n);
@@ -98,8 +105,65 @@ try {
   await browser.close();
   server.kill();
 }
+
+// A hosted board, signed in for real. The browser maps board.test to this machine,
+// so the page runs at a hosted address, as behind a proxy or tunnel.
+let hostedShots = 0;
+if (dragged) {
+  const hport = port + 1;
+  const site = `http://board.test:${hport}`;
+  const dir = mkdtempSync(join(tmpdir(), 'board-shots-'));
+  const env = { ...process.env, BOARD_URL: site, BOARD_DATA: dir, PORT: String(hport), HOST: '127.0.0.1' };
+  const hosted = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server.js'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const hb = await chromium.launch({ args: [`--host-resolver-rules=MAP board.test 127.0.0.1`] });
+  try {
+    await new Promise((resolve, reject) => {
+      let seen = '';
+      hosted.stdout.on('data', (d) => {
+        seen += d;
+        if (seen.includes('MCP for agents')) resolve();
+      });
+      hosted.on('exit', (code) => reject(new Error(`the hosted board exited with ${code}`)));
+    });
+    const ctx = await hb.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(() => localStorage.setItem('board-tour-closed', '1'));
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => errors.push(`hosted: ${e.message}`));
+    // A signed-out page asks for sign-in, so its 401s are expected; anything else isn't.
+    page.on('console', (m) => m.type() === 'error' && !/401/.test(m.text()) && errors.push(`hosted: ${m.text()}`));
+    page.on('dialog', (d) => d.accept());
+    await page.goto(`${site}/`);
+    await page.waitForSelector('.signin-help', { timeout: 10_000 });
+    await page.screenshot({ path: join(out, 'signin-light.png') });
+
+    const { stdout } = await promisify(execFile)(process.execPath, ['--disable-warning=ExperimentalWarning', 'bin/board-admin.js', 'signin', 'John'], { env });
+    const link = stdout.trim();
+    if (!link.startsWith(`${site}/signin#sgn_`)) throw new Error(`Unexpected sign-in link: ${link}`);
+    await page.goto(link);
+    await page.waitForSelector('#live.on', { state: 'attached', timeout: 10_000 });
+    if (page.url().includes('sgn_')) throw new Error('The sign-in code stayed in the address');
+    await page.goto(`${site}/#/default/you`);
+    await page.waitForSelector('[data-signin-link]', { timeout: 10_000 });
+    await page.click('[data-signin-link]');
+    await page.waitForSelector('.new-key code.secret', { timeout: 10_000 });
+    await page.screenshot({ path: join(out, 'you-hosted-light.png') });
+    await page.click('[data-sign-out]');
+    await page.waitForSelector('.signin-help', { timeout: 10_000 });
+    await page.reload();
+    await page.waitForSelector('.signin-help', { timeout: 10_000 });
+    hostedShots = 2;
+    await ctx.close();
+  } catch (err) {
+    errors.push(`hosted: ${err.message}`);
+  } finally {
+    await hb.close();
+    hosted.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 if (errors.length) {
   console.error(`The page logged errors:\n${errors.join('\n')}`);
   process.exit(1);
 }
-console.log(`Saved ${shots.length * looks.length + (dragged ? 1 : 0)} screenshots to ${out}/`);
+console.log(`Saved ${shots.length * looks.length + (dragged ? 1 : 0) + hostedShots} screenshots to ${out}/`);

@@ -1,11 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { Store } from '../src/store.js';
-import { createBoardServer } from '../src/server.js';
-import { Auth, hashToken, writeTokensFile } from '../src/auth.js';
+import { hostedBoard } from './hosted.js';
 import { connectMcp } from '../src/mcp-client.js';
 
 function clock() {
@@ -122,25 +118,9 @@ test('library: write, version, read, and others hear about it', () => {
 });
 
 async function bootHttp() {
-  const dir = mkdtempSync(join(tmpdir(), 'board-mb-'));
-  const file = join(dir, 'tokens.json');
-  writeTokensFile(file, [
-    { name: 'me', scope: 'owner', projects: '*', hash: hashToken('own'), created: '' },
-    { name: 'agents', scope: 'agent', projects: '*', hash: hashToken('agent'), created: '' },
-  ]);
-  const store = new Store(':memory:', { owner: 'John' });
-  const server = createBoardServer({ store, auth: new Auth({ tokensFile: file }), mcp: true });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  const call = async (token, method, path, body) => {
-    const res = await fetch(`${url}/api/p/demo${path}`, {
-      method,
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: body && JSON.stringify(body),
-    });
-    return { status: res.status, data: await res.json() };
-  };
-  return { store, url, call, close: () => (server.close(), rmSync(dir, { recursive: true, force: true })) };
+  const b = await hostedBoard({ store: new Store(':memory:', { owner: 'John' }), people: { own: 'John' }, keys: { agent: { name: 'agents' } } });
+  const call = (who, method, path, body) => b.call(who, method, `/p/demo${path}`, body);
+  return { ...b, call };
 }
 
 test('HTTP: agents post as their run; only the owner posts without one or sets a needs-you aside', async () => {

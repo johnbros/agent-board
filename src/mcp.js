@@ -624,7 +624,7 @@ const withBoard = (tools) => tools.map((t) => ({ ...t, inputSchema: { ...t.input
  * is just one, and the files of each board sit under its name.
  * @param {{
  *   api: (method: string, path: string, body?: object, board?: string) => Promise<any>,
- *   board?: string,                          one fixed board (a /api/p/<board>/mcp connection)
+ *   board?: string,                          one fixed board (a connection sent with X-Board)
  *   listBoards?: () => Promise<string[]>,    or: the boards this connection's key reaches
  *   run?: string, docsDir?: string,
  * }} opts

@@ -4,11 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.js';
-import { createBoardServer } from '../src/server.js';
 import { boardApi } from '../src/client.js';
 import { createMcpServer } from '../src/mcp.js';
 import { checkWorkPath, ftsQuery } from '../src/memory.js';
-import { Auth, hashToken, writeTokensFile } from '../src/auth.js';
+import { hostedBoard } from './hosted.js';
 
 const P = 'work';
 
@@ -164,20 +163,9 @@ test('an existing database gets a search index built on first open', () => {
 });
 
 test('over HTTP: agents write as their run, only the owner edits notes and decides categories', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'board-mem-'));
-  const file = join(dir, 'tokens.json');
-  writeTokensFile(file, [
-    { name: 'john', scope: 'owner', projects: '*', hash: hashToken('own'), created: '' },
-    { name: 'agents', scope: 'agent', projects: ['p1'], hash: hashToken('ag'), created: '' },
-  ]);
   const store = new Store(':memory:', { owner: 'John' });
-  const server = createBoardServer({ store, auth: new Auth({ tokensFile: file, recheckMs: 0 }) });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}/api/p/p1`;
-  const call = async (token, method, path, body) => {
-    const res = await fetch(url + path, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
-    return { status: res.status, data: await res.json() };
-  };
+  const b = await hostedBoard({ store, people: { own: 'John' }, keys: { ag: { name: 'agents', boards: ['p1'] } } });
+  const call = (who, method, path, body) => b.call(who, method, `/p/p1${path}`, body);
   try {
     assert.equal((await call('ag', 'POST', '/notes', { text: 'x', category: 'gotcha' })).status, 403, 'no run means the owner');
     assert.equal((await call('ag', 'POST', '/work/start', { path: 'a/b' })).status, 400);
@@ -202,16 +190,14 @@ test('over HTTP: agents write as their run, only the owner edits notes and decid
     assert.ok(st.memory.tree.length === 3 && st.memory.categories.some((c) => c.name === 'people'));
     assert.equal((await call('ag', 'GET', '/work/nope')).status, 404);
   } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    b.close();
   }
 });
 
 test('MCP: start work in one call, remember where you are, recall, and read the memory as files', async () => {
   const store = new Store(':memory:', { owner: 'John' });
-  const http = createBoardServer({ store, token: 'secret' });
-  await new Promise((r) => http.listen(0, '127.0.0.1', r));
-  const api = boardApi({ url: `http://127.0.0.1:${http.address().port}`, token: 'secret', project: P });
+  const { server: http, url } = await hostedBoard({ store, keys: { secret: { name: 'agent' } } });
+  const api = boardApi({ url, token: 'secret', project: P });
   let id = 0;
   const session = () => {
     const mcp = createMcpServer({ api });

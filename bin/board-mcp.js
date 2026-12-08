@@ -3,7 +3,7 @@
 // this process; it talks to the board server over HTTP, like the CLI does.
 //
 //   BOARD_URL      default http://localhost:4747
-//   BOARD_TOKEN    bearer token, if the server has one
+//   BOARD_TOKEN    an agent key, if the board is hosted
 //   BOARD_PROJECT  optional: one board. Leave it out to reach every board the
 //                  token does; with several, every tool then names its board.
 //   BOARD_RUN      optional, with BOARD_PROJECT: act for a run that was already started (e.g. by the CLI)

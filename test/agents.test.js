@@ -1,14 +1,15 @@
 // One shared agent key, many agents: named agents of a role, input checks,
-// upgrades from the per-role token era, and sharing the session cap.
+// upgrades from the per-role token era and the tokens file, and sharing the session cap.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/store.js';
-import { createBoardServer } from '../src/server.js';
-import { Auth, hashToken, readTokensFile, writeTokensFile } from '../src/auth.js';
+import { hashToken } from '../src/auth.js';
+import { importTokensFile } from '../src/access.js';
+import { hostedBoard } from './hosted.js';
 
 function seeded() {
   const s = new Store(':memory:', { owner: 'John' });
@@ -67,33 +68,54 @@ test('an older database gains the new columns and keeps its runs', () => {
   }
 });
 
-test('a token still limited to roles is refused, not quietly widened', () => {
+test('importing an old tokens file: agent keys come over, owner keys and role-limited keys do not', () => {
   const dir = mkdtempSync(join(tmpdir(), 'board-tok-'));
   try {
     const file = join(dir, 'tokens.json');
-    const entry = { name: 'my-qa', scope: 'agent', hash: hashToken('qa') };
-    writeFileSync(file, JSON.stringify({ tokens: [{ ...entry, roles: ['qa'] }] }));
-    assert.throws(() => readTokensFile(file), /limited to roles \["qa"\].*Delete its "roles" field/);
-    writeFileSync(file, JSON.stringify({ tokens: [{ ...entry, roles: '*' }] }));
-    assert.equal(readTokensFile(file)[0].scope, 'agent');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        tokens: [
+          { name: 'john', scope: 'owner', hash: hashToken('own') },
+          { name: 'my-qa', scope: 'agent', hash: hashToken('qa'), roles: ['qa'] },
+          { name: 'any-role', scope: 'agent', hash: hashToken('any'), roles: '*', projects: ['cards'] },
+          { name: 'every', scope: 'agent', hash: hashToken('every') },
+          { name: 'star-role', scope: 'agent', hash: hashToken('star'), roles: ['*'] },
+          { name: 'bad', scope: 'agent', hash: 'nope' },
+          { name: 'no-boards', scope: 'agent', hash: hashToken('none'), projects: [] },
+          { name: 'no-scope', hash: hashToken('ns') },
+        ],
+      }),
+    );
+    const s = new Store(':memory:');
+    const out = importTokensFile(s, file);
+    assert.deepEqual(out, { imported: ['any-role', 'every', 'star-role'], there: [], unreadable: ['bad', 'no-boards', 'no-scope'], roleLimited: ['my-qa'], owners: ['john'] });
+    assert.equal(s.keyFor('none'), null, 'an empty board list is never every board');
+    assert.deepEqual(s.keyFor('any').boards, ['cards']);
+    assert.equal(s.keyFor('every').boards, '*');
+    assert.equal(s.keyFor('qa'), null);
+    assert.equal(s.keyFor('own'), null, 'people sign in now; an owner key is not a key');
+    // Moved aside so it isn't read again, and a second start finds nothing to do.
+    assert.equal(existsSync(file), false);
+    assert.equal(existsSync(`${file}.imported`), true);
+    assert.equal(importTokensFile(s, file), null);
+    // Brought over twice (a restored file): the key already there is left alone.
+    writeFileSync(file, JSON.stringify({ tokens: [{ name: 'every', scope: 'agent', hash: hashToken('other') }] }));
+    assert.deepEqual(importTokensFile(s, file).there, ['every']);
+    assert.equal(s.keyFor('every').name, 'every');
+    writeFileSync(file, '{ not json');
+    assert.throws(() => importTokensFile(s, file), /isn't valid JSON/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('agents sharing a key share its MCP sessions, and a busy one is never cut off', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'board-cap-'));
-  const file = join(dir, 'tokens.json');
-  writeTokensFile(file, [{ name: 'agents', scope: 'agent', projects: '*', hash: hashToken('k'), created: '' }]);
   let clock = 1_000_000;
   const store = new Store(':memory:');
-  const server = createBoardServer({
-    store,
-    auth: new Auth({ tokensFile: file, recheckMs: 0 }),
-    mcp: { maxPerCaller: 2, busyMs: 60_000, now: () => clock },
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}/api/p/p/mcp`;
+  const b = await hostedBoard({ store, keys: { k: { name: 'agents' } }, mcp: { maxPerCaller: 2, busyMs: 60_000, now: () => clock } });
+  const server = b.server;
+  const url = `${b.url}/mcp`;
   const init = () =>
     fetch(url, {
       method: 'POST',
@@ -112,7 +134,6 @@ test('agents sharing a key share its MCP sessions, and a busy one is never cut o
     assert.equal(server.mcpSessions.size, 2);
     assert.ok(store.auditLog({ projects: '*', limit: 10 }).some((e) => e.status === 429));
   } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
+    b.close();
   }
 });

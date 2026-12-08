@@ -8,8 +8,8 @@
   "bin": {
     "board": "bin/board.js",
     "board-mcp": "bin/board-mcp.js",
-    "board-token": "bin/board-token.js",
-    "board-demo-agents": "bin/board-demo-agents.js"
+    "board-demo-agents": "bin/board-demo-agents.js",
+    "board-admin": "bin/board-admin.js"
   },
   "engines": {
     "node": ">=26"
@@ -17,6 +17,10 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "try": "node --disable-warning=ExperimentalWarning src/try.js",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
+    "signin": "node --disable-warning=ExperimentalWarning bin/board-admin.js signin",
+    "signout": "node --disable-warning=ExperimentalWarning bin/board-admin.js signout",
+    "people": "node --disable-warning=ExperimentalWarning bin/board-admin.js people",
+    "key": "node --disable-warning=ExperimentalWarning bin/board-admin.js key"
   }
 }

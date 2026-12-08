@@ -5,13 +5,13 @@
 /**
  * Open an MCP session.
  * @param {{url: string, token?: string, project?: string, headers?: object, timeoutMs?: number}} opts
- *   url: the board server, like http://localhost:4747. With project, the
- *   connection is that one board (/api/p/<project>/mcp); without, it reaches
- *   every board the key does (/api/mcp). headers: extra ones on every call,
- *   like {"x-board-role": "dev"}.
+ *   url: the board server, like http://localhost:4747; MCP is at /mcp. Without
+ *   project, the connection reaches every board the key does. With project, it
+ *   sends X-Board to narrow the connection to that one board. headers: extra
+ *   ones on every call, like {"x-board-role": "dev"}.
  */
 export async function connectMcp({ url, token = '', project = '', headers = {}, timeoutMs = 20_000 }) {
-  const endpoint = `${url.replace(/\/$/, '')}/api${project ? `/p/${encodeURIComponent(project)}` : ''}/mcp`;
+  const endpoint = `${url.replace(/\/$/, '')}/mcp`;
   let session = '';
   let version = '';
   let id = 0;
@@ -23,6 +23,7 @@ export async function connectMcp({ url, token = '', project = '', headers = {}, 
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
         ...headers,
+        ...(project ? { 'x-board': project } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         ...(session ? { 'mcp-session-id': session } : {}),
         ...(version ? { 'mcp-protocol-version': version } : {}),
@@ -74,7 +75,7 @@ export async function connectMcp({ url, token = '', project = '', headers = {}, 
       if (!session) return;
       await fetch(endpoint, {
         method: 'DELETE',
-        headers: { ...headers, 'mcp-session-id': session, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        headers: { ...headers, ...(project ? { 'x-board': project } : {}), 'mcp-session-id': session, ...(token ? { authorization: `Bearer ${token}` } : {}) },
         signal: AbortSignal.timeout(timeoutMs),
       }).catch(() => {});
       session = '';

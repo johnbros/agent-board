@@ -3,7 +3,7 @@ name: screenshots
 # change can be checked by eye. The PNGs are the run's "screenshots" artifact.
 on:
   pull_request:
-    paths: ['public/**', 'src/try.js', 'src/demo-agents.js', 'scripts/screenshots.mjs']
+    paths: ['public/**', 'src/try.js', 'src/demo-agents.js', 'src/server.js', 'src/access.js', 'bin/board-admin.js', 'scripts/screenshots.mjs']
   workflow_dispatch:
 permissions:
   contents: read
