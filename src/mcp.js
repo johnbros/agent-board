@@ -353,6 +353,7 @@ class NotFound extends Error {}
 function createBoardSession({ api, run = '', docsDir = DOCS_DIR, now = Date.now }) {
   // One MCP session serves one agent session, so it remembers that session's run on this board.
   let current = run ? { id: run, role: '' } : null;
+  let lastSeen = 0; // when this session last told the board its run is active
 
   // ---- files ---------------------------------------------------------------
 
@@ -505,6 +506,7 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR, now = Date.now 
         // No role: the server uses the connection's X-Board-Role, or "session".
         const out = await api('POST', '/runs', { ...(role ? { role } : {}), ...(name ? { name } : {}) });
         current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
+        lastSeen = now(); // starting already marked it active
         started = out;
       }
       const out = await api('POST', '/work/start', { run: current.id, path: on.trim().replace(/^work\//, '').replace(/\.md$/, ''), title, kind });
@@ -643,6 +645,7 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR, now = Date.now 
       if (name !== undefined && typeof name !== 'string') throw new ToolError('name must be a string');
       const out = await api('POST', '/runs', { role, ...(name ? { name } : {}) });
       current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
+        lastSeen = now(); // starting already marked it active
       return digestText({ ...out, owner: out.owner || 'the owner', role: out.run.role, via: 'mcp' });
     },
     async board_move({ path, to, before, after, position, title, note }) {
@@ -722,7 +725,6 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR, now = Date.now 
 
   // A tool call that wrote nothing still shows the run is active. Writes mark it
   // on the server; this covers reads and searches, at most once a minute.
-  let lastSeen = 0;
   async function touch() {
     if (!current || current.finished || now() - lastSeen < 60_000) return;
     lastSeen = now();

@@ -97,7 +97,9 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
       store.callbacksQueued = false;
       callbacks.kick();
     }
-    if (ctx.method !== 'GET' || status === 401 || status === 403) {
+    // A run's "still here" ping from the MCP server changes nothing worth auditing.
+    const ping = ctx.method === 'POST' && /^\/runs\/[^/]+\/seen$/.test(ctx.rest) && status < 400;
+    if ((ctx.method !== 'GET' && !ping) || status === 401 || status === 403) {
       safeAudit({
         who: ctx.who?.name, scope: auditScope(ctx.who), ip: ctx.ip, via: ctx.via, method: ctx.method,
         project: ctx.project, path: ctx.rest, status, role: ctx.role, agent: ctx.agent, source: ctx.labels?.source,

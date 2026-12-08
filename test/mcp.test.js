@@ -154,6 +154,9 @@ test('nothing needs closing: a run shows its last activity, and a new run starts
     await b.call('board_recall', { query: 'gate' });
     assert.equal(b.store.state(b.project).runs[0].lastAt, '2026-12-08T12:10:00.000Z', 'a read-only call counts too');
     assert.equal(b.store.state(b.project).runs[0].finishedAt, null, 'and nothing closed it');
+    const audit = b.store.auditLog({ projects: '*', limit: 200 });
+    assert.ok(audit.some((e) => e.path === '/kanban/move'), 'writes are audited');
+    assert.ok(!audit.some((e) => e.path.endsWith('/seen')), 'the ping stays out of the audit log');
 
     // The agent never finished. Another start just starts a fresh run.
     const again = await b.call('board_start_run', { role: 'dev' });

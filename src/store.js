@@ -268,8 +268,8 @@ export class Store {
   /** An agent's tool call that wrote nothing still shows it's active. */
   seenRun(project, runId) {
     return this.tx(project, () => {
-      this.run(project, runId);
-      this.touchRun(runId);
+      // A finished run stays as it was left.
+      if (!this.run(project, runId).finished_at) this.touchRun(runId);
       return publicRun(this.run(project, runId));
     });
   }

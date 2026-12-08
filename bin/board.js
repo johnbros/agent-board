@@ -110,7 +110,7 @@ async function currentRun({ required = false } = {}) {
   let files = await openRunFiles();
   if (opts.role) files = files.filter((n) => n.startsWith(`${runPrefix}${roleSlug(opts.role)}~`));
   if (files.length === 1) return files[0].slice(0, -4).split('~').pop();
-  if (files.length > 1) throw new Error('More than one run is open on this machine. Pass --run or set BOARD_RUN.');
+  if (files.length > 1) throw new Error('Runs of more than one role are open on this machine. Pass --role or --run, or set BOARD_RUN.');
   if (required) throw new Error('No open run. Pass --run or start one first.');
   return undefined;
 }
@@ -131,6 +131,8 @@ async function main() {
   if (cmd === 'start') {
     const role = args[1] || opts.role || 'session';
     const out = await api('POST', '/runs', { role, ...(opts.name ? { name: opts.name } : {}) });
+    // Finishing is optional, so a new start of a role takes over from that role's last run on this machine.
+    for (const f of await openRunFiles()) if (f.startsWith(`${runPrefix}${roleSlug(out.run.role)}~`)) await rm(join(tmpdir(), f), { force: true });
     await writeFile(runFile(out.run.role, out.run.id), out.run.id);
     if (opts.json) return console.log(JSON.stringify(out, null, 2));
     console.log(out.digest);
