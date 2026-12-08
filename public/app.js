@@ -59,12 +59,14 @@ function applyPanels() {
     else a.removeAttribute('title');
   });
 }
-function togglePanel(name) {
+function togglePanel(name, from) {
   panels[name] = !panels[name];
   try {
     localStorage.setItem(PANELS_KEY, JSON.stringify(panels));
   } catch {}
   applyPanels();
+  // Needs you swaps its fold button for the strip's open button; keep focus on whichever shows.
+  if (from && !from.offsetParent) [...document.querySelectorAll(`[data-fold="${name}"]`)].find((b) => b.offsetParent)?.focus();
 }
 applyPanels();
 
@@ -316,6 +318,7 @@ function renderNeeds() {
   $('#needs-count').textContent = needs.length || '';
   // When Needs you is folded, its open button carries the count.
   $('#needs-peek-count').textContent = needs.length || '';
+  $('#needs-peek').setAttribute('aria-label', needs.length ? `Open Needs you, ${plural(needs.length, 'question')} waiting` : 'Open Needs you, nothing waiting');
   $('#needs-peek').title = needs.length ? `${plural(needs.length, 'question')} waiting on you. Open Needs you (])` : 'Nothing is waiting on you. Open Needs you (])';
   document.querySelector('.needs').classList.toggle('has-needs', needs.length > 0);
   setHtml($('#needs'), needs.length
@@ -1453,6 +1456,8 @@ document.addEventListener('submit', async (ev) => {
 document.addEventListener('keydown', (ev) => {
   // [ and ] fold the sidebar and Needs you, when you're not typing.
   if ((ev.key === '[' || ev.key === ']') && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.target.closest('input, textarea, select, [contenteditable]')) {
+    // On a phone the rail is a bar across the top and doesn't fold.
+    if (ev.key === '[' && matchMedia('(max-width: 860px)').matches) return;
     ev.preventDefault();
     return togglePanel(ev.key === '[' ? 'rail' : 'needs');
   }
@@ -1466,7 +1471,7 @@ document.addEventListener('keydown', (ev) => {
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button');
   if (!b) return;
-  if (b.dataset.fold) return togglePanel(b.dataset.fold);
+  if (b.dataset.fold) return togglePanel(b.dataset.fold, b);
   if (b.dataset.tour) {
     const go = b.dataset.tour;
     if (go === 'close') {

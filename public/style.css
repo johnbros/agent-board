@@ -617,6 +617,7 @@ article.doc { background: var(--panel); border: 1px solid var(--line); border-ra
     background: var(--panel);
     border: 1px solid var(--line);
   }
+  .app.rail-folded .views .count:empty { display: none; }
   .app.rail-folded .views .count:has(.pending) { background: var(--badge); border-color: var(--badge); }
   .app.rail-folded .views .count .pending { color: var(--badge-ink); }
   .app.rail-folded .views .count .pulse { width: 5px; height: 5px; }
