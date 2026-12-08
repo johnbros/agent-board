@@ -5,7 +5,7 @@ Two ways to run it, both from the same clone:
 - **[On your laptop](#on-your-laptop):** one person, their own agent sessions, nothing leaves the machine. No sign-in and no keys.
 - **[Hosted](#hosted):** a board you reach from anywhere (your phone, cloud agent runs, other machines), behind HTTPS. People sign in with a one-time link, agents use keys.
 
-One setting picks between them: `BOARD_URL`, the address people and agents use to reach the board. Leave it out and the board is on your machine only. Set it, and it's hosted. Either way it's one Node process and one SQLite file, with nothing to build and no dependencies to install. [ACCESS.md](ACCESS.md) explains the model, and [SECURITY.md](SECURITY.md) every check behind it.
+One setting picks between them: `BOARD_URL`, the address people and agents use to reach the board. Leave it out and the board is on your machine only. Set it, and it's hosted. Either way it's one Node process and one SQLite file, with nothing to build and no dependencies to install. On a laptop that means `npm start`; on a server, [Docker](#with-docker-recommended) is the easiest way to run it, and [Node with systemd](#without-docker-node-and-systemd) works too. [ACCESS.md](ACCESS.md) explains the model, and [SECURITY.md](SECURITY.md) every check behind it.
 
 ## On your laptop
 
@@ -98,10 +98,114 @@ A board on a machine you control: a small VM, a home server, a box under a desk.
 
 ```
  browser, phone, agents ── HTTPS ──▶ front door ──▶ agent-board on 127.0.0.1:4747
-                                                      └─ /var/lib/agent-board/board.db
+                                                      └─ its data folder (board.db)
 ```
 
-What's been tested: the board started with `BOARD_URL`, the sign-in command and its link, the HTTPS-only cookie, keys, and `/mcp`, all on one machine and in a headless browser. The Ubuntu, Caddy, Cloudflare and Tailscale steps are a careful write-up of standard setups and haven't been run end to end on a fresh server.
+Two ways to run it there. [With Docker](#with-docker-recommended) is the short one: a compose file, a folder for the data, and updates by pulling a new image. [Without Docker](#without-docker-node-and-systemd), Node 26 and a systemd service do the same job. The front door, keys and agents are the same for both.
+
+What's been tested: the board started with `BOARD_URL`, the sign-in command and its link, the HTTPS-only cookie, keys, and `/mcp`, all on one machine and in a headless browser; and the Docker image built and run with the compose file below, keeping its people, sign-ins and keys across restarts and a restore from a copied data folder, with sign-in and keys made through `docker compose exec`. The Ubuntu, Caddy, Cloudflare and Tailscale steps are a careful write-up of standard setups and haven't been run end to end on a fresh server.
+
+### With Docker (recommended)
+
+#### 1. Docker and the compose file
+
+Install Docker Engine with its compose plugin (Docker's docs have the apt repository for Ubuntu); `docker compose version` should print a version. The commands below assume your user can run `docker` (it's in the `docker` group); otherwise put `sudo` in front.
+
+The compose file is in the repo, so clone it anywhere you like:
+
+```sh
+git clone https://github.com/johnbros/agent-board ~/agent-board
+cd ~/agent-board
+```
+
+#### 2. Set the address and make the data folder
+
+```sh
+echo "BOARD_URL=https://board.example.com" > .env
+mkdir -p data && sudo chown 1000:1000 data
+```
+
+`BOARD_URL` is the board's public address, with no path. `.env` sits next to `docker-compose.yml` and is git-ignored, so `git pull` never touches it. It can also hold `BOARD_CALLBACK_HOSTS` and `BOARD_RATE_LIMIT` ([SECURITY.md](SECURITY.md#hosting-checklist) explains both), `BOARD_PORT`, and `BOARD_VERSION`. The compose file fixes the address the board listens on and where its data goes, so a `HOST` or `BOARD_DATA` line in `.env` changes nothing. Without `BOARD_URL`, compose refuses to start and says why.
+
+Everything the board knows goes into `data/` (`board.db`, plus its WAL files while it runs), which is git-ignored too. The board runs as user 1000 inside the container, not as root, and that user has to own the folder and the files in it; if it doesn't, the board stops at start with a message saying so.
+
+Moving from the systemd setup below? Stop that service, then `sudo cp -a /var/lib/agent-board/. data/ && sudo chown -R 1000:1000 data`.
+
+#### 3. Start it
+
+```sh
+docker compose up -d
+docker compose logs board               # "Hosted at https://board.example.com: people sign in, agents use keys."
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4747/api/projects   # 401: sign-in is on
+```
+
+The first `up` pulls `ghcr.io/johnbros/agent-board`, which is published with each release of this repo (and has to be set to public in the package's settings on GitHub once, after the first release, so a server can pull it without logging in). Before there's a release, or if the pull fails, it builds the image from the clone instead. It restarts by itself after a crash or a reboot.
+
+The container uses the host's network, so the board listens on `127.0.0.1:4747` of the server and nowhere else, exactly as it does without Docker. That's deliberate: a published port would make every visitor look like Docker's own address, and the board reads the visitor's address from the front door on this machine. It also runs with a read-only file system, no Linux capabilities, and only `data/` writable. Port 4747 taken? Add `BOARD_PORT=4848` to `.env` and point the front door there.
+
+#### 4. A front door
+
+The same as without Docker: anything on the server that forwards HTTPS to `http://127.0.0.1:4747`. With a Cloudflare tunnel, after `cloudflared tunnel create agent-board` and `cloudflared tunnel route dns agent-board board.example.com`, the ingress is:
+
+```yaml
+ingress:
+  - hostname: board.example.com
+    service: http://127.0.0.1:4747
+  - service: http_status:404
+```
+
+[A front door](#3-a-front-door) below has the whole tunnel setup, plus Caddy, nginx and Tailscale. Run `cloudflared` on the server itself (or in a container with host networking), so its requests reach the board from this machine.
+
+#### 5. Sign in and make keys
+
+The board's commands run inside the container:
+
+```sh
+docker compose exec board npm run signin -- John         # prints a one-time link; open it within 15 minutes
+docker compose exec board npm run key -- add laptop --boards work
+docker compose exec board npm run people                 # who can sign in
+docker compose exec board npm run signout -- John        # sign out everywhere
+```
+
+Or use the page: **You** signs in another device, **Keys** makes, rotates and removes keys. [Keys for agents](#5-keys-for-agents) and [Connect agents](#6-connect-agents) below apply as they are.
+
+#### 6. Backups
+
+The `data/` folder is the whole board, so an archive of it is a backup. Stop the board for it (a second or two): copying a database while it writes can miss recent changes, and on stop the board folds everything back into `board.db`.
+
+```sh
+mkdir -p ~/agent-board-backups
+docker compose stop && sudo tar -czf ~/agent-board-backups/board-$(date +%F-%H%M).tgz data; docker compose start
+```
+
+A daily cron job, keeping two weeks. Save this as `/etc/cron.daily/agent-board-backup` with your own paths, and `chmod 755` it:
+
+```sh
+#!/bin/sh
+cd /home/you/agent-board || exit 1
+docker compose stop && tar -czf "/home/you/agent-board-backups/board-$(date +%F-%H%M).tgz" data
+docker compose start
+find /home/you/agent-board-backups -maxdepth 1 -name 'board-*.tgz' -mtime +14 -delete
+```
+
+Copy the backups off the machine too, and treat them as private: they hold everything agents and you wrote.
+
+**Restore:** `docker compose stop`, move `data` aside, `sudo tar -xzf <backup>.tgz` in the clone (it recreates `data/`, still owned by 1000), then `docker compose start`.
+
+#### 7. Updating
+
+```sh
+cd ~/agent-board
+git pull                    # the compose file and docs
+docker compose pull         # the newest released image
+docker compose up -d        # restarts the board on it
+```
+
+Before the first release, `docker compose pull` has nothing to fetch: use `git pull && docker compose up -d --build` instead, which rebuilds from the clone. To stay on one release, add `BOARD_VERSION=0.2.0` (its tag, without the `v`) to `.env`. The schema upgrades itself on start; back up first anyway, since the data model still changes.
+
+### Without Docker: Node and systemd
+
+The same board as a plain Node process, run by systemd. Steps 3, 5 and 6 (the front door, keys and connecting agents) hold for Docker too, with `docker compose exec board npm run …` in place of the `bin/board-admin.js` commands.
 
 ### 1. Node 26
 

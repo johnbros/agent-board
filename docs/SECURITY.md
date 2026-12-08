@@ -112,7 +112,7 @@ An agent that asks you something can give a `callback_url`, and the board POSTs 
 
 ## Hosting checklist
 
-1. **A machine** that runs Node 26: a small VM, or your own box. The board is one process and one SQLite file.
+1. **A machine** that runs Node 26: a small VM, or your own box. The board is one process and one SQLite file. With Docker ([HOSTING.md](HOSTING.md#with-docker-recommended)), the compose file sets `HOST`, `PORT`, `BOARD_DATA` and `BOARD_DB` itself, and the commands below run as `docker compose exec board npm run …`.
 2. **Settings** (environment variables):
 
    | Variable | Set to |

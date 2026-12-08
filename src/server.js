@@ -1,7 +1,7 @@
 import { CallbackSender, callbackHosts } from './callbacks.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { mkdirSync } from 'node:fs';
+import { accessSync, constants as fsConstants, mkdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, BoardError, checkName } from './store.js';
@@ -735,7 +735,29 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const site = boardSite(opts.publicUrl);
   const dataDir = opts.dataDir || join(here, '..', 'data');
   const dbPath = opts.db || join(dataDir, 'board.db');
-  if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
+  const inDocker = process.env.BOARD_CONTAINER === 'docker';
+  if (dbPath !== ':memory:') {
+    // The folder and any database files must be the board's to write; say so plainly rather than crash in SQLite.
+    const notOurs = [];
+    try {
+      mkdirSync(dirname(dbPath), { recursive: true });
+      accessSync(dirname(dbPath), fsConstants.W_OK);
+    } catch {
+      notOurs.push(dirname(dbPath));
+    }
+    for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+      try {
+        accessSync(f, fsConstants.W_OK);
+      } catch (err) {
+        if (err.code !== 'ENOENT') notOurs.push(f);
+      }
+    }
+    if (notOurs.length) {
+      console.error(`The board can't write to ${notOurs.join(', ')}. Its data folder and database must belong to the user the board runs as` +
+        (inDocker ? ' (uid 1000 in Docker: run `sudo chown -R 1000:1000 data` next to docker-compose.yml).' : '.'));
+      process.exit(1);
+    }
+  }
   const store = new Store(dbPath, { callbackHosts: callbackHosts(opts.callbackHosts, { host: opts.host, hosted: site.hosted }) });
   if (opts.legacy.owner && !store.setting('owner_name')) store.setSetting('owner_name', opts.legacy.owner);
   // The command line reads this to print sign-in links.
@@ -759,11 +781,28 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     left(imported.owners, 'owner keys are gone: people sign in with `npm run signin -- <your name>`');
   }
   const server = createBoardServer({ store, publicUrl: opts.publicUrl, rateLimit: opts.rateLimit });
+  // Close the database on stop, so SQLite folds its WAL back in and the data folder is one clean file.
+  let stopping = false;
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    process.on(signal, () => {
+      if (stopping) return;
+      stopping = true;
+      server.close();
+      server.closeAllConnections?.();
+      try {
+        store.close();
+      } catch (err) {
+        console.error('closing the database failed', err);
+      }
+      process.exit(0);
+    });
+  }
   server.listen(opts.port, opts.host, () => {
     console.log(`agent-board on http://${opts.host}:${opts.port}  (db: ${dbPath})`);
     if (site.hosted) {
       console.log(`Hosted at ${site.origin}: people sign in, agents use keys.`);
-      if (!store.people().length) console.log('No one can sign in yet. Run `npm run signin -- <your name>` here and open the link it prints.');
+      if (!store.people().length)
+        console.log(`No one can sign in yet. Run \`${inDocker ? 'docker compose exec board ' : ''}npm run signin -- <your name>\` here and open the link it prints.`);
     } else console.log('On this machine only: no sign-in and no keys. Set BOARD_URL to host it.');
     console.log('MCP for agents at /mcp');
     console.log(store.callbackHosts.length ? `Ask callbacks go to: ${store.callbackHosts.join(', ')}` : 'Ask callbacks are off (BOARD_CALLBACK_HOSTS).');

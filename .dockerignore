@@ -1,0 +1,8 @@
+# Only the code goes into the image: never data, keys or settings.
+*
+!package.json
+!LICENSE
+!bin/
+!src/
+!public/
+!mcp/
