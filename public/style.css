@@ -128,7 +128,19 @@ button.quiet { background: transparent; color: var(--muted); }
 button.quiet:hover { color: var(--text); }
 
 /* Layout */
-.app { display: grid; grid-template-columns: 236px minmax(0, 1fr) 330px; height: 100vh; }
+.app {
+  --rail-w: 236px;
+  --needs-w: 330px;
+  display: grid;
+  grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--needs-w);
+  height: 100vh;
+}
+/* Folded panels: the rail keeps its icons, Needs you keeps a strip with the count. */
+.app.rail-folded { --rail-w: 60px; }
+.app.needs-folded { --needs-w: 52px; }
+@media (prefers-reduced-motion: no-preference) {
+  .app { transition: grid-template-columns 0.18s ease; }
+}
 /* The middle of the page is the desk: a faint dot grid under the cards. */
 #main {
   overflow: auto;
@@ -152,7 +164,13 @@ button.quiet:hover { color: var(--text); }
   border-right: 1px solid var(--line);
   overflow: auto;
 }
-.brand { display: flex; align-items: center; gap: 9px; padding: 0 8px; color: var(--text); }
+.rail-top { display: flex; align-items: center; gap: 6px; }
+.brand { display: flex; align-items: center; gap: 9px; padding: 0 8px; color: var(--text); flex: 1; min-width: 0; }
+/* The buttons that fold a panel away: quiet until you point at them. */
+button.fold { display: inline-grid; place-items: center; padding: 4px; border-color: transparent; background: transparent; border-radius: 7px; flex: none; }
+button.fold:hover { border-color: var(--line); background: color-mix(in srgb, var(--text) 5%, transparent); }
+button.fold:hover .ico { stroke: var(--text); }
+button.fold:focus-visible, button.peek:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* The mark: a board with three columns of cards, one of them pinned. */
 .logo { width: 24px; height: 24px; flex: none; }
 .logo .frame { fill: var(--text); }
@@ -429,7 +447,10 @@ h2.section { margin: 28px 0 10px; }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 1.4em 0; }
 .md .table { overflow-x: auto; margin: 0.8em 0; }
 .md table { border-collapse: collapse; font-size: 13.5px; }
-.md th, .md td { border: 1px solid var(--line); padding: 5px 10px; text-align: left; vertical-align: top; }
+/* Cells break only between words, so a wide table scrolls sideways instead of
+   squeezing to a letter per line. */
+.md th, .md td { border: 1px solid var(--line); padding: 5px 10px; text-align: left; vertical-align: top; overflow-wrap: normal; word-break: normal; }
+.md th { white-space: nowrap; }
 .md th { background: var(--sunk); font-weight: 600; }
 .md .task { display: inline-block; width: 13px; height: 13px; border: 1.5px solid var(--faint); border-radius: 4px; margin: 0 7px -2px -2px; }
 .md .task.done { background: var(--ok); border-color: var(--ok); }
@@ -439,6 +460,14 @@ a.doclink code { color: var(--accent); }
 /* Docs */
 .docs-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 28px; align-items: start; }
 .tree { position: sticky; top: 0; font-size: 13.5px; max-height: calc(100vh - 56px); overflow: auto; }
+.tree-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 0 6px 6px; }
+.tree-label { font: 600 11px/1.4 var(--mono); text-transform: uppercase; letter-spacing: 0.08em; color: var(--faint); }
+/* Folded, the list is a thin strip with its name running down it. */
+.app.tree-folded .docs-layout { grid-template-columns: 34px minmax(0, 1fr); }
+.app.tree-folded .tree > :not(.tree-head) { display: none; }
+.app.tree-folded .tree-head { flex-direction: column-reverse; justify-content: flex-end; gap: 10px; padding: 0; }
+.app.tree-folded .tree-label { writing-mode: vertical-rl; }
+.app.tree-folded .tree-head .ico { transform: scaleX(-1); }
 .tree ul { list-style: none; margin: 0; padding: 0; }
 .tree ul ul { padding-left: 12px; border-left: 1px solid var(--line); margin-left: 7px; }
 .tree summary { cursor: pointer; padding: 4px 6px; font-weight: 600; color: var(--muted); border-radius: 6px; list-style: none; display: flex; align-items: center; gap: 6px; }
@@ -450,7 +479,10 @@ a.doclink code { color: var(--accent); }
 .file-title { display: block; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-meta { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--faint); }
 .file-meta .dot, .doc-cards .dot { width: 6px; height: 6px; }
-.doc-pane { min-width: 0; max-width: 780px; }
+/* A doc takes the room it's given, up to a point; its paragraphs keep a readable
+   line length while tables and code use the full width. */
+.doc-pane { min-width: 0; max-width: 1120px; }
+.doc-body > :is(p, ul, ol, blockquote, h2, h3, h4, h5) { max-width: 46rem; }
 article.doc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 26px clamp(18px, 3vw, 40px) 36px; }
 .crumbs { font: 12px var(--mono); color: var(--faint); display: flex; gap: 4px; }
 .doc-head h1 { font-size: 32px; margin-top: 6px; }
@@ -482,6 +514,9 @@ article.doc { background: var(--panel); border: 1px solid var(--line); border-ra
 .ev:not([style]) .ev-dot { background: var(--faint); }
 .ev.human .ev-text { font-weight: 600; }
 .ev .note { font-size: 12.5px; color: var(--muted); }
+/* An empty feed is a sentence, with no timeline line running through it. */
+.feed:has(> .empty)::before { display: none; }
+.feed > .empty { padding: 4px 0; }
 
 /* Needs you */
 .needs {
@@ -491,6 +526,9 @@ article.doc { background: var(--panel); border: 1px solid var(--line); border-ra
   overflow: auto;
 }
 .needs-head { display: flex; align-items: center; gap: 10px; }
+.needs-head .fold { margin-left: auto; }
+/* Folded, Needs you is a strip: one button with the count and the panel's name. */
+.peek { display: none; }
 .needs-head h2 { font-size: 21px; font-weight: 600; }
 .needs-count:not(:empty) { background: var(--badge); color: var(--badge-ink); font-weight: 700; font-size: 12px; border-radius: 999px; padding: 1px 8px; }
 .needs-hint { font-size: 12.5px; color: var(--muted); margin: 4px 0 14px; }
@@ -550,11 +588,77 @@ article.doc { background: var(--panel); border: 1px solid var(--line); border-ra
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+/* The folded rail: the mark, the fold button and the views as icons, with their
+   counts as small badges. An orange badge still means something waits on you. */
+@media (min-width: 861px) {
+  .app.rail-folded .rail { padding: 16px 8px; align-items: center; overflow-x: hidden; }
+  .app.rail-folded .rail-top { flex-direction: column; gap: 10px; }
+  .app.rail-folded .brand { padding: 0; flex: none; }
+  .app.rail-folded .brand-name,
+  .app.rail-folded .project,
+  .app.rail-folded .rail-section,
+  .app.rail-folded .tour-open { display: none; }
+  .app.rail-folded .rail-top .fold .ico { transform: scaleX(-1); }
+  .app.rail-folded .views { align-items: center; }
+  .app.rail-folded .views a { position: relative; padding: 9px; justify-content: center; }
+  .app.rail-folded .view-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .app.rail-folded .views .count:not(:empty) {
+    position: absolute;
+    top: 0;
+    right: -3px;
+    margin: 0;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    justify-content: center;
+    border-radius: 999px;
+    font: 600 10px/1 var(--mono);
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+  .app.rail-folded .views .count:has(.pending) { background: var(--badge); border-color: var(--badge); }
+  .app.rail-folded .views .count .pending { color: var(--badge-ink); }
+  .app.rail-folded .views .count .pulse { width: 5px; height: 5px; }
+  .app.rail-folded .rail-foot { padding: 0; justify-content: center; }
+  .app.rail-folded .live { font-size: 0; gap: 0; }
+
+  /* Folded Needs you: a strip with the open button, the count and the panel's name. */
+  .app.needs-folded .needs { padding: 14px 6px; overflow: hidden; }
+  .app.needs-folded .needs > :not(.peek) { display: none; }
+  .app.needs-folded .peek {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 0 12px;
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+  }
+  .app.needs-folded .peek:hover { border-color: var(--line); background: color-mix(in srgb, var(--text) 4%, transparent); color: var(--text); }
+  .peek-label { writing-mode: vertical-rl; font: 600 15px/1 var(--display); font-variation-settings: 'SOFT' 60; letter-spacing: 0.01em; }
+  .peek-count:not(:empty) { background: var(--badge); color: var(--badge-ink); font-weight: 700; font-size: 12px; border-radius: 999px; padding: 1px 7px; }
+  /* Nothing waiting: a small check in place of the count. */
+  .peek-count:empty { width: 16px; height: 16px; border-radius: 50%; background: var(--ok); position: relative; }
+  .peek-count:empty::after { content: ''; position: absolute; left: 5.5px; top: 3px; width: 3.5px; height: 7px; border: solid var(--ok-bg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .needs:has(.peek-count:not(:empty)) .peek { color: var(--need); }
+}
+
 /* Narrower screens: the Needs column gets slimmer, then everything stacks. */
 @media (max-width: 1180px) {
-  .app { grid-template-columns: 210px minmax(0, 1fr) 290px; }
+  .app { --rail-w: 210px; --needs-w: 290px; }
+  .app.rail-folded { --rail-w: 60px; }
+  .app.needs-folded { --needs-w: 52px; }
   .docs-layout { grid-template-columns: 1fr; }
   .tree { position: static; max-height: none; }
+  /* The list sits above the doc here, so folded it's just its heading row. */
+  .app.tree-folded .docs-layout { grid-template-columns: minmax(0, 1fr); }
+  .app.tree-folded .tree-head { flex-direction: row; justify-content: space-between; padding: 0 0 0 6px; }
+  .app.tree-folded .tree-label { writing-mode: horizontal-tb; }
+  .tree-head .ico { transform: rotate(90deg); }
+  .app.tree-folded .tree-head .ico { transform: rotate(-90deg); }
 }
 @media (max-width: 860px) {
   .app { display: flex; flex-direction: column; height: auto; min-height: 100vh; }
@@ -566,6 +670,12 @@ article.doc { background: var(--panel); border: 1px solid var(--line); border-ra
   .views a { padding: 6px 8px; }
   .needs { order: 2; border-left: 0; border-bottom: 1px solid var(--line); padding: 16px; }
   .needs:not(.has-needs) .need-list, .needs:not(.has-needs) .needs-hint { display: none; }
+  /* The rail is a bar up here, so it doesn't fold; Needs you folds to its heading. */
+  .rail-top .fold { display: none; }
+  .rail-top { order: 0; }
+  .app.needs-folded .needs > :not(.needs-head) { display: none; }
+  .app.needs-folded .needs-head .fold .ico { transform: rotate(90deg); }
+  .needs-head .fold .ico { transform: rotate(-90deg); }
   #main { order: 3; overflow: visible; padding: 20px 16px 60px; }
   .inline-add, .inline-add input { width: 100%; }
 }
@@ -643,6 +753,7 @@ article.doc { background: var(--panel); border: 1px solid var(--line); border-ra
 .links .link button.icon { margin-left: auto; padding: 0 6px; }
 .link-form { margin: 0 0 18px; }
 .link-form input { flex: 1 1 240px; }
+.link-form select { flex: 0 1 auto; max-width: 100%; }
 .thread-links { margin: 0 0 12px; }
 .versions { margin-top: 18px; color: var(--muted); }
 .versions ul { list-style: none; padding: 0; display: grid; gap: 6px; }

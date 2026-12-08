@@ -816,6 +816,14 @@ Testers' most common complaint: two devices edit the same note offline, and on s
 - A conflicts list under the editor, one line per conflict, that jumps to it.
 - No pop-ups and no banner.
 
+## Options considered
+
+| Option | Where it shows | Touches | Tester feedback | Verdict |
+|---|---|---|---|---|
+| Red banner (today) | Top of the editor, far from the paragraph | \`editor/banner.ts\` | "I never know which paragraph it means" | Drop |
+| Pop-up per conflict | Over the text, blocks typing | \`editor/conflict-dialog.ts\`, \`sync/merge-queue.ts\` | Closed without reading in #190 | Drop |
+| Marker plus a conflicts list | On the paragraph, and a list under the editor | \`editor/gutter-markers.ts\`, \`editor/conflicts-list.ts\`, \`sync/ranges.ts\` | Preferred by 7 of 9 testers | **Go** |
+
 ## Consequences
 
 - The sync engine has to return paragraph ranges, not just note ids. It mostly does already.

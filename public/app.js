@@ -32,6 +32,42 @@ const tour = { step: null, auto: localStorage.getItem(TOUR_KEY) !== '1', addedOn
 const drafts = {}; // data-draft key -> what you typed
 const ui = { compose: null }; // the new-thread composer, when open: { channel, to, doc }
 const closedFolders = new Set(); // docs tree folders you collapsed
+// The rail, Needs you and the docs and work tree lists each fold away to give the middle
+// of the page more room. What's folded is kept per browser.
+const PANELS_KEY = 'board-panels';
+const PANEL_NAMES = { rail: 'the sidebar', needs: 'Needs you', tree: 'the list' };
+const PANEL_KEYS = { rail: '[', needs: ']' };
+const panels = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(PANELS_KEY)) || {};
+  } catch {
+    return {};
+  }
+})();
+function applyPanels() {
+  const app = $('.app');
+  for (const name of Object.keys(PANEL_NAMES)) app.classList.toggle(`${name}-folded`, !!panels[name]);
+  document.querySelectorAll('[data-fold]').forEach((b) => {
+    const name = b.dataset.fold;
+    const key = PANEL_KEYS[name] ? ` (${PANEL_KEYS[name]})` : '';
+    b.setAttribute('aria-expanded', String(!panels[name]));
+    if (b.classList.contains('fold')) b.title = `${panels[name] ? 'Open' : 'Fold'} ${PANEL_NAMES[name]}${key}`;
+  });
+  // A folded rail shows only icons, so name each view on hover.
+  document.querySelectorAll('.views a').forEach((a) => {
+    if (panels.rail) a.title = a.querySelector('.view-name').textContent;
+    else a.removeAttribute('title');
+  });
+}
+function togglePanel(name) {
+  panels[name] = !panels[name];
+  try {
+    localStorage.setItem(PANELS_KEY, JSON.stringify(panels));
+  } catch {}
+  applyPanels();
+}
+applyPanels();
+
 /** Replace an element's HTML only when it changed, so selections and scroll survive. */
 function setHtml(el, html) {
   if (el.__html !== html) {
@@ -215,6 +251,7 @@ function render() {
   renderRail();
   renderNeeds();
   if (dragPath === null) renderMain();
+  applyPanels();
 
   // Put back what you were typing, and where.
   document.querySelectorAll('[data-draft]').forEach((el) => {
@@ -277,6 +314,9 @@ function renderRail() {
 function renderNeeds() {
   const needs = state.needs;
   $('#needs-count').textContent = needs.length || '';
+  // When Needs you is folded, its open button carries the count.
+  $('#needs-peek-count').textContent = needs.length || '';
+  $('#needs-peek').title = needs.length ? `${plural(needs.length, 'question')} waiting on you. Open Needs you (])` : 'Nothing is waiting on you. Open Needs you (])';
   document.querySelector('.needs').classList.toggle('has-needs', needs.length > 0);
   setHtml($('#needs'), needs.length
     ? needs
@@ -724,6 +764,12 @@ function docTree(docs, active) {
   return `<ul class="tree-root">${walk(root, '')}</ul>`;
 }
 
+/** The top of the docs or work tree list, with the button that folds it away. */
+function treeHead(label) {
+  return `<div class="tree-head"><span class="tree-label">${esc(label)}</span>
+    <button class="fold" data-fold="tree" aria-expanded="true"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 5l-5 5 5 5"/></svg><span class="sr">${esc(label)} list</span></button></div>`;
+}
+
 function docsView() {
   const docs = state.docs;
   const active = route.rest.join('/');
@@ -781,7 +827,7 @@ function docsView() {
     </article>`;
   } else body = '';
   return `<div class="docs-layout">
-    <nav class="tree" aria-label="Library">${docs.length ? docTree(docs, active) : '<p class="empty">Empty library.</p>'}</nav>
+    <nav class="tree" aria-label="Library">${treeHead('Library')}${docs.length ? docTree(docs, active) : '<p class="empty">Empty library.</p>'}</nav>
     <div class="doc-pane">${body}</div>
   </div>`;
 }
@@ -852,7 +898,7 @@ function memoryView() {
   else if (route.rest[0] === 'c') body = categoryPane(categories.find((c) => c.name === route.rest[1]), detail ? detail.notes : notes.filter((n) => n.category === route.rest[1]));
   else body = memoryHome(categories, notes);
   return `<div class="docs-layout">
-    <nav class="tree" aria-label="Work tree">${searchBox(route.rest[0] === 's' ? route.rest[1] : '')}${workTreeNav(tree, active)}</nav>
+    <nav class="tree" aria-label="Work tree">${treeHead('Work tree')}${searchBox(route.rest[0] === 's' ? route.rest[1] : '')}${workTreeNav(tree, active)}</nav>
     <div class="doc-pane">${body}</div>
   </div>`;
 }
@@ -1405,6 +1451,11 @@ document.addEventListener('submit', async (ev) => {
 });
 
 document.addEventListener('keydown', (ev) => {
+  // [ and ] fold the sidebar and Needs you, when you're not typing.
+  if ((ev.key === '[' || ev.key === ']') && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.target.closest('input, textarea, select, [contenteditable]')) {
+    ev.preventDefault();
+    return togglePanel(ev.key === '[' ? 'rail' : 'needs');
+  }
   // Cmd/Ctrl+Enter sends from any text box.
   if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && ev.target.matches('textarea')) {
     ev.preventDefault();
@@ -1415,6 +1466,7 @@ document.addEventListener('keydown', (ev) => {
 document.addEventListener('click', async (ev) => {
   const b = ev.target.closest('button');
   if (!b) return;
+  if (b.dataset.fold) return togglePanel(b.dataset.fold);
   if (b.dataset.tour) {
     const go = b.dataset.tour;
     if (go === 'close') {
