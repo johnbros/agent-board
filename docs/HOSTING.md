@@ -125,9 +125,11 @@ echo "BOARD_URL=https://board.example.com" > .env
 mkdir -p data && sudo chown 1000:1000 data
 ```
 
-`BOARD_URL` is the board's public address, with no path. `.env` sits next to `docker-compose.yml` and is git-ignored, so `git pull` never touches it; other settings from [SECURITY.md](SECURITY.md#hosting-checklist), like `BOARD_CALLBACK_HOSTS`, go in it too. Without `BOARD_URL`, compose refuses to start and says why.
+`BOARD_URL` is the board's public address, with no path. `.env` sits next to `docker-compose.yml` and is git-ignored, so `git pull` never touches it. It can also hold `BOARD_CALLBACK_HOSTS` and `BOARD_RATE_LIMIT` ([SECURITY.md](SECURITY.md#hosting-checklist) explains both), `BOARD_PORT`, and `BOARD_VERSION`. The compose file fixes the address the board listens on and where its data goes, so a `HOST` or `BOARD_DATA` line in `.env` changes nothing. Without `BOARD_URL`, compose refuses to start and says why.
 
-Everything the board knows goes into `data/` (`board.db` and its WAL files), which is git-ignored too. The board runs as user 1000 inside the container, not as root, and that user has to own the folder; if it doesn't, the board stops at start with a message saying so.
+Everything the board knows goes into `data/` (`board.db`, plus its WAL files while it runs), which is git-ignored too. The board runs as user 1000 inside the container, not as root, and that user has to own the folder and the files in it; if it doesn't, the board stops at start with a message saying so.
+
+Moving from the systemd setup below? Stop that service, then `sudo cp -a /var/lib/agent-board/. data/ && sudo chown -R 1000:1000 data`.
 
 #### 3. Start it
 
@@ -137,7 +139,7 @@ docker compose logs board               # "Hosted at https://board.example.com: 
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4747/api/projects   # 401: sign-in is on
 ```
 
-The first `up` pulls `ghcr.io/johnbros/agent-board` (published with each release of this repo). Before there's a release, or if the pull fails, it builds the image from the clone instead. It restarts by itself after a crash or a reboot.
+The first `up` pulls `ghcr.io/johnbros/agent-board`, which is published with each release of this repo (and has to be set to public in the package's settings on GitHub once, after the first release, so a server can pull it without logging in). Before there's a release, or if the pull fails, it builds the image from the clone instead. It restarts by itself after a crash or a reboot.
 
 The container uses the host's network, so the board listens on `127.0.0.1:4747` of the server and nowhere else, exactly as it does without Docker. That's deliberate: a published port would make every visitor look like Docker's own address, and the board reads the visitor's address from the front door on this machine. It also runs with a read-only file system, no Linux capabilities, and only `data/` writable. Port 4747 taken? Add `BOARD_PORT=4848` to `.env` and point the front door there.
 
@@ -152,7 +154,7 @@ ingress:
   - service: http_status:404
 ```
 
-[A front door](#3-a-front-door) below has the whole tunnel setup, plus Caddy, nginx and Tailscale. Run `cloudflared` on the server itself, not in another container, so its requests come from this machine.
+[A front door](#3-a-front-door) below has the whole tunnel setup, plus Caddy, nginx and Tailscale. Run `cloudflared` on the server itself (or in a container with host networking), so its requests reach the board from this machine.
 
 #### 5. Sign in and make keys
 
@@ -169,11 +171,11 @@ Or use the page: **You** signs in another device, **Keys** makes, rotates and re
 
 #### 6. Backups
 
-The `data/` folder is the whole board, so a copy of it is a backup. Stop the board for the copy (a few seconds), since copying a database while it writes can miss recent changes:
+The `data/` folder is the whole board, so an archive of it is a backup. Stop the board for it (a second or two): copying a database while it writes can miss recent changes, and on stop the board folds everything back into `board.db`.
 
 ```sh
 mkdir -p ~/agent-board-backups
-docker compose stop && sudo cp -a data ~/agent-board-backups/data-$(date +%F) && docker compose start
+docker compose stop && sudo tar -czf ~/agent-board-backups/board-$(date +%F-%H%M).tgz data; docker compose start
 ```
 
 A daily cron job, keeping two weeks. Save this as `/etc/cron.daily/agent-board-backup` with your own paths, and `chmod 755` it:
@@ -181,14 +183,14 @@ A daily cron job, keeping two weeks. Save this as `/etc/cron.daily/agent-board-b
 ```sh
 #!/bin/sh
 cd /home/you/agent-board || exit 1
-docker compose stop && cp -a data "/home/you/agent-board-backups/data-$(date +%F)"
+docker compose stop && tar -czf "/home/you/agent-board-backups/board-$(date +%F-%H%M).tgz" data
 docker compose start
-find /home/you/agent-board-backups -maxdepth 1 -name 'data-*' -mtime +14 -exec rm -r {} +
+find /home/you/agent-board-backups -maxdepth 1 -name 'board-*.tgz' -mtime +14 -delete
 ```
 
 Copy the backups off the machine too, and treat them as private: they hold everything agents and you wrote.
 
-**Restore:** `docker compose stop`, move `data` aside, copy a backup folder in as `data` (with `sudo cp -a`, so it stays owned by 1000), then `docker compose start`.
+**Restore:** `docker compose stop`, move `data` aside, `sudo tar -xzf <backup>.tgz` in the clone (it recreates `data/`, still owned by 1000), then `docker compose start`.
 
 #### 7. Updating
 

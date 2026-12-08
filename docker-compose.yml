@@ -20,11 +20,16 @@ services:
     # Publishing a port instead would make every visitor look like Docker's
     # bridge address. Linux only; on a laptop, use `npm start`.
     network_mode: host
+    # These win over anything in .env: the board stays on 127.0.0.1, with its
+    # data in ./data.
     environment:
       BOARD_URL: ${BOARD_URL:?Set BOARD_URL to the board's address, like https://board.example.com, in .env next to this file}
+      HOST: 127.0.0.1
       PORT: ${BOARD_PORT:-4747}
-    # Anything else from docs/SECURITY.md (BOARD_CALLBACK_HOSTS, BOARD_RATE_LIMIT)
-    # goes in .env too.
+      BOARD_DATA: /data
+      BOARD_DB: /data/board.db
+    # .env can also hold BOARD_CALLBACK_HOSTS and BOARD_RATE_LIMIT (docs/SECURITY.md),
+    # BOARD_PORT, and BOARD_VERSION to stay on one release.
     env_file:
       - path: .env
         required: false

@@ -4,9 +4,10 @@ name: docker
 # updates with `docker compose pull && docker compose up -d`. Run it from the
 # Actions tab to publish the default branch as `edge`.
 #
-# On a pull request that touches the image, it builds it for this machine only
-# and checks that it starts, answers /healthz and makes a sign-in link. Nothing
-# is pushed from a pull request.
+# Before anything is pushed, and on a pull request that touches the image, it
+# builds it for this machine and checks that it starts the way
+# docker-compose.yml runs it, answers /healthz, asks for sign-in and makes a
+# sign-in link. Nothing is pushed from a pull request.
 on:
   release:
     types: [published]
@@ -16,6 +17,7 @@ on:
       - Dockerfile
       - .dockerignore
       - docker-compose.yml
+      - package.json
       - .github/workflows/docker.yml
 permissions:
   contents: read
@@ -23,7 +25,6 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 jobs:
   check:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -43,6 +44,7 @@ jobs:
       - if: failure()
         run: docker compose logs
   publish:
+    needs: check
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -64,6 +66,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
+          # Only the rule below moves latest: not a pre-release, and not a hand run.
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

@@ -4,6 +4,7 @@ FROM node:26-slim
 
 ENV NODE_ENV=production \
     BOARD_DATA=/data \
+    BOARD_CONTAINER=docker \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
     NPM_CONFIG_CACHE=/tmp/.npm
 
@@ -18,7 +19,6 @@ COPY mcp ./mcp
 # (uid 1000), so it can write its data folder and nothing else.
 RUN mkdir /data && chown node:node /data
 USER node
-VOLUME /data
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 4747) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
