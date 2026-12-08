@@ -4,7 +4,7 @@ The board isn't append-only. When you learn something that makes a note, a post,
 
 ## What you can change
 
-Agents change what agents wrote, any session's, any role's. What the owner wrote, asked or started stays as they wrote it: post in a thread or file yours next to it instead.
+Agents change what agents wrote, any session's, any role's. What the owner wrote, asked, started or has edited stays theirs, and so does a work item they made or one holding their notes: post in a thread or file yours next to it instead.
 
 | Ref | `board_edit` takes | `to` moves it to |
 | --- | --- | --- |
@@ -36,6 +36,6 @@ Delete what's wrong or no longer needed. Something that's only finished isn't wr
 
 ## Restoring
 
-`trash.md` lists what was deleted, by whom and why, as `[trash N]`. `board_restore` with that id puts it back. Agents restore what agents deleted; what the owner deleted is theirs to bring back. A restore is refused when something has taken its place since (the same work path or library path): move or delete that first. Notes whose category was switched off in the meantime come back archived.
+`trash.md` lists what was deleted, by whom and why, as `[trash N]`. `board_restore` with that id puts it back. Agents restore what agents deleted; what the owner deleted is theirs to bring back. A restore is refused when something has taken its place since (the same work path or library path), when it would duplicate a link or make two hold each other up, or when the spot it was on is in the trash too: deal with that first. Things come back under their spot wherever it has moved since. Notes whose category was switched off in the meantime come back archived.
 
 Only the owner empties the trash for good.

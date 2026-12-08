@@ -107,9 +107,19 @@ export const editMethods = {
     };
   },
 
-  /** An agent can't change the owner's things. */
-  notOwners(a, row, what) {
-    if (a.run && row.kind === 'human') throw new BoardError(403, `${what} is ${this.owner}'s; agents can't change it. Post in a thread or file yours next to it.`);
+  /**
+   * An agent can't change the owner's things, or what the owner has edited
+   * (pass the revision ref to check that).
+   */
+  notOwners(a, row, what, ref) {
+    if (!a.run) return;
+    if (row.kind === 'human') throw new BoardError(403, `${what} is ${this.owner}'s; agents can't change it. Post in a thread or file yours next to it.`);
+    if (ref && this.ownerEdited(row.project, ref)) throw new BoardError(403, `${this.owner} edited ${what}, so it's theirs now; agents can't change it. Post in a thread or file yours next to it.`);
+  },
+
+  /** Whether the owner has ever edited this thing. */
+  ownerEdited(project, ref) {
+    return Boolean(this.db.prepare("SELECT 1 FROM revisions WHERE project = ? AND ref = ? AND by_kind = 'human' LIMIT 1").get(project, ref));
   },
 
   /**
@@ -167,7 +177,7 @@ export const editMethods = {
     return this.tx(project, () => {
       const a = this.actorOf(project, runId);
       const p = this.postRow(project, id);
-      this.notOwners(a, p, `Post ${p.id}`);
+      this.notOwners(a, p, `Post ${p.id}`, `post:${p.id}`);
       if (p.text === body) return this.thread(project, p.thread_id);
       const at = this.stamp();
       this.addRevision(project, `post:${p.id}`, { text: p.text }, a);
@@ -194,6 +204,7 @@ export const editMethods = {
       const a = this.actorOf(project, runId);
       const t = this.threadRow(project, id);
       if (a.run && t.started_kind === 'human') throw new BoardError(403, `Thread ${t.id} is ${this.owner}'s; agents can't retitle it.`);
+      if (a.run && this.ownerEdited(project, `thread:${t.id}`)) throw new BoardError(403, `${this.owner} edited thread ${t.id}, so it's theirs now; agents can't retitle it.`);
       if (t.title === title) return this.thread(project, t.id);
       this.addRevision(project, `thread:${t.id}`, { title: t.title }, a);
       this.db.prepare('UPDATE threads SET title = ? WHERE id = ?').run(title, t.id);
@@ -284,6 +295,7 @@ export const editMethods = {
       if (!l) throw new BoardError(404, `No link ${id}`);
       if (l.removed_at) throw new BoardError(409, `Link ${l.id} was removed. Restore it from the trash first.`);
       if (a.run && l.kind === 'human') throw new BoardError(403, `Link ${l.id} is ${this.owner}'s; agents can't change it.`);
+      if (a.run && this.ownerEdited(project, `link:${l.id}`)) throw new BoardError(403, `${this.owner} edited link ${l.id}, so it's theirs now; agents can't change it.`);
       const set = {};
       if (given(from)) set.from_ref = this.resolveRef(project, from).key;
       if (given(to)) set.to_ref = this.resolveRef(project, to).key;
@@ -325,7 +337,10 @@ export const editMethods = {
    */
   moveItem(project, { runId, ref, to }) {
     const r = parseItemRef(ref);
-    if (r.kind === 'note') return this.editNote(project, r.id, { runId, on: to ?? '' });
+    if (r.kind === 'note') {
+      if (typeof to !== 'string') throw new BoardError(400, 'to is required: the spot the note goes on, or "" for board-wide');
+      return this.editNote(project, r.id, { runId, on: to });
+    }
     if (typeof to !== 'string' || (!to.trim() && r.kind !== 'note')) throw new BoardError(400, 'to is required: where it goes');
     if (r.kind === 'work') return this.moveWork(project, { runId, path: r.id, to });
     if (r.kind === 'doc') return this.moveDoc(project, { runId, path: r.id, to });
@@ -480,7 +495,7 @@ export const editMethods = {
       for (const [table, rows] of Object.entries(item.rows)) {
         if (KEEP_IDS.has(table)) for (const row of rows) reserve.run(table, row.id);
       }
-      item.remove();
+      item.remove(trashId);
       this.addEvent(project, {
         actor: a.actor,
         actorKind: a.actorKind,
@@ -505,13 +520,14 @@ export const editMethods = {
     if (r.kind === 'note') {
       const n = this.db.prepare('SELECT * FROM notes WHERE project = ? AND id = ?').get(project, r.id);
       if (!n) throw new BoardError(404, `No note ${r.id}`);
-      this.notOwners(a, n, `Note ${n.id}`);
+      this.notOwners(a, n, `Note ${n.id}`, `note:${n.id}`);
       return {
         ref: `note:${n.id}`,
         what: `note ${n.id}`,
         title: short(n.title || n.body, 120),
         summary: '',
-        rows: { notes: [n] },
+        // Where it lived, in case that spot is gone for good when it comes back.
+        rows: { notes: [n], _on: n.node_id ? this.pathOf(n.node_id) : null },
         remove: () => {
           del('notes', 'id', [n.id]);
           this.unindexSearch(project, 'note', n.id);
@@ -520,7 +536,7 @@ export const editMethods = {
     }
     if (r.kind === 'post') {
       const p = this.postRow(project, r.id);
-      this.notOwners(a, p, `Post ${p.id}`);
+      this.notOwners(a, p, `Post ${p.id}`, `post:${p.id}`);
       const t = this.threadRow(project, p.thread_id);
       if (this.db.prepare('SELECT COUNT(*) AS n FROM posts WHERE thread_id = ?').get(t.id).n <= 1) {
         throw new BoardError(409, `Post ${p.id} is the only post in thread ${t.id}. Delete the thread instead (thread:${t.id}).`);
@@ -569,8 +585,16 @@ export const editMethods = {
         what: `library/${path}`,
         title: d.title,
         summary: versions.length ? plural(versions.length + 1, 'version') : '',
-        rows: { docs: [d], doc_versions: versions },
-        remove: () => {
+        rows: {
+          docs: [d],
+          doc_versions: versions,
+          _threads: this.db.prepare('SELECT id FROM threads WHERE project = ? AND doc_path = ?').all(project, path).map((t) => t.id),
+        },
+        remove: (trashId) => {
+          // Its links and threads wait for it under the trash entry, so a new doc
+          // written at this path doesn't pick them up.
+          this.swapDocRef(project, `doc:${path}`, `trashed:${trashId}:doc:${path}`);
+          this.db.prepare("UPDATE threads SET doc_path = '' WHERE project = ? AND doc_path = ?").run(project, path);
           this.db.prepare('DELETE FROM doc_versions WHERE project = ? AND path = ?').run(project, path);
           this.db.prepare('DELETE FROM docs WHERE project = ? AND path = ?').run(project, path);
           this.unindexSearch(project, 'doc', path);
@@ -600,9 +624,13 @@ export const editMethods = {
     const ids = tree.map((n) => n.id);
     const marks = ids.map(() => '?').join(', ');
     const notes = this.db.prepare(`SELECT * FROM notes WHERE project = ? AND node_id IN (${marks}) ORDER BY id`).all(project, ...ids);
-    const owners = notes.filter((n) => n.kind === 'human' && n.status === 'active');
+    const owners = notes.filter((n) => n.kind === 'human');
     if (a.run && owners.length) {
       throw new BoardError(403, `${w.path} has ${this.owner}'s notes on it (${owners.map((n) => `note:${n.id}`).join(', ')}); agents can't delete them. Ask ${this.owner}, or move those notes first.`);
+    }
+    const made = tree.filter((n) => n.created_by === this.owner);
+    if (a.run && made.length) {
+      throw new BoardError(403, `${this.owner} made ${made.map((n) => n.path).join(', ')}; agents can't delete it. Ask ${this.owner}, or move what's yours out from under it.`);
     }
     const nodeRuns = this.db.prepare(`SELECT * FROM node_runs WHERE node_id IN (${marks})`).all(...ids);
     const under = tree.length - 1;
@@ -631,6 +659,37 @@ export const editMethods = {
       .prepare('INSERT INTO trash (project, kind, ref, title, summary, rows, by, by_kind, run_id, reason, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(project, 'link', `link:${l.id}`, `${v.from.ref} ${l.type.replace(/-/g, ' ')} ${v.to.ref}`, '', JSON.stringify({ links: [l] }), a.by, a.actorKind, a.runId ?? null, oneLine(reason, 300), this.stamp());
     return Number(t.lastInsertRowid);
+  },
+
+  /** Repoint every link from one ref to another. */
+  swapDocRef(project, from, to) {
+    this.db.prepare('UPDATE links SET from_ref = ? WHERE project = ? AND from_ref = ?').run(to, project, from);
+    this.db.prepare('UPDATE links SET to_ref = ? WHERE project = ? AND to_ref = ?').run(to, project, from);
+  },
+
+  /** The trash entry (not restored) that holds a work spot, by its id. */
+  trashHoldingWork(project, nodeId) {
+    for (const t of this.db.prepare("SELECT id, ref, rows FROM trash WHERE project = ? AND kind = 'work' AND restored_at IS NULL ORDER BY id DESC").all(project)) {
+      const w = (JSON.parse(t.rows).work_nodes || []).find((n) => n.id === nodeId);
+      if (w) return { id: t.id, ref: t.ref, path: w.path };
+    }
+    return null;
+  },
+
+  /**
+   * The spot a restored thing goes back under: the one it was on if it's
+   * still there (wherever it has moved), made again if it's gone for good.
+   * Refused while that spot is itself in the trash, so restoring that later
+   * doesn't collide with a stand-in.
+   */
+  spotForRestore(project, nodeId, path, a) {
+    if (!nodeId) return null;
+    const live = this.db.prepare('SELECT * FROM work_nodes WHERE project = ? AND id = ?').get(project, nodeId);
+    if (live) return live;
+    const held = this.trashHoldingWork(project, nodeId);
+    if (held) throw new BoardError(409, `It was on ${held.path}, which is in the trash too (entry ${held.id}). Restore that first.`);
+    if (!path) throw new BoardError(409, "The spot it was on is gone for good, and the trash doesn't say where it was.");
+    return this.ensureNode(project, path, { by: a.by });
   },
 
   /** What's in the trash, newest first. */
@@ -666,13 +725,31 @@ export const editMethods = {
       else if (t.kind === 'work') notes.push(...this.restoreWork(project, rows, a));
       else {
         if (t.kind === 'post' && !this.db.prepare('SELECT 1 FROM threads WHERE project = ? AND id = ?').get(project, rows.posts[0].thread_id)) {
-          throw new BoardError(409, `The thread this post was in is gone too. Restore thread:${rows.posts[0].thread_id} from the trash first.`);
+          const held = this.db.prepare("SELECT id FROM trash WHERE project = ? AND ref = ? AND restored_at IS NULL").get(project, `thread:${rows.posts[0].thread_id}`);
+          throw new BoardError(409, held ? `The thread this post was in is in the trash too (entry ${held.id}). Restore that first.` : 'The thread this post was in is gone for good, so it has nowhere to go back to.');
+        }
+        if (t.kind === 'note') {
+          const n = rows.notes[0];
+          n.node_id = this.spotForRestore(project, n.node_id, rows._on, a)?.id ?? null;
+        }
+        if (t.kind === 'thread') {
+          const channel = rows.threads[0].channel;
+          const known = this.db.prepare('SELECT 1 FROM channels WHERE project = ? AND name = ?').get(project, channel);
+          if (!known && this.db.prepare('SELECT COUNT(*) AS n FROM channels WHERE project = ?').get(project).n >= MAX_CHANNELS) {
+            throw new BoardError(409, `#${channel} is gone and this board has ${MAX_CHANNELS} channels already. Remove one first.`);
+          }
         }
         if (t.kind === 'doc' && this.db.prepare('SELECT 1 FROM docs WHERE project = ? AND path = ?').get(project, rows.docs[0].path)) {
           throw new BoardError(409, `library/${rows.docs[0].path} has been written again since. Move or delete that one first.`);
         }
         if (t.kind === 'note') notes.push(...this.fitNotes(project, rows.notes));
-        for (const [table, list] of Object.entries(rows)) for (const row of list) this.putRow(table, row);
+        for (const [table, list] of Object.entries(rows)) if (!table.startsWith('_')) for (const row of list) this.putRow(table, row);
+        if (t.kind === 'doc') {
+          const path = rows.docs[0].path;
+          this.swapDocRef(project, `trashed:${t.id}:doc:${path}`, `doc:${path}`);
+          const back = this.db.prepare("UPDATE threads SET doc_path = ? WHERE project = ? AND id = ? AND doc_path = ''");
+          for (const id of rows._threads || []) back.run(path, project, id);
+        }
         if (t.kind === 'thread') {
           const channel = rows.threads[0].channel;
           this.db.prepare('INSERT OR IGNORE INTO channels (project, name, created_at) VALUES (?, ?, ?)').run(project, channel, this.stamp());
@@ -708,13 +785,9 @@ export const editMethods = {
   /** Put a work subtree back, under its parent's path as it is now. */
   restoreWork(project, rows, a) {
     const tree = rows.work_nodes;
-    for (const n of tree) {
-      const there = this.db.prepare('SELECT path FROM work_nodes WHERE project = ? AND pkey = ?').get(project, n.pkey);
-      if (there) throw new BoardError(409, `${there.path} is in the work tree again. Move or delete it first, then restore.`);
-    }
     const top = tree[0];
     const parentPath = top.path.includes('/') ? top.path.slice(0, top.path.lastIndexOf('/')) : '';
-    const parent = parentPath ? this.ensureNode(project, parentPath, { by: a.by }) : null;
+    const parent = this.spotForRestore(project, top.parent_id, parentPath, a);
     top.parent_id = parent?.id ?? null;
     // Under the parent's spelling as it is now.
     const base = parent ? `${parent.path}/${top.name}` : top.name;
@@ -722,6 +795,8 @@ export const editMethods = {
     for (const n of tree) {
       n.path = base + n.path.slice(old.length);
       n.pkey = n.path.toLowerCase();
+      const there = this.db.prepare('SELECT path FROM work_nodes WHERE project = ? AND pkey = ?').get(project, n.pkey);
+      if (there) throw new BoardError(409, `${there.path} is in the work tree again. Move or delete it first, then restore.`);
     }
     const archived = this.fitNotes(project, rows.notes || []);
     for (const n of tree) this.putRow('work_nodes', n);
@@ -736,6 +811,12 @@ export const editMethods = {
     if (!live) throw new BoardError(404, `Link ${l.id} is gone for good`);
     for (const end of [live.from_ref, live.to_ref]) {
       if (this.refView(project, end).gone) throw new BoardError(409, `One end of link ${l.id} (${end}) isn't on the board any more. Restore it first.`);
+    }
+    const t = this.acceptedType(project, 'link', live.type);
+    const dup = this.db.prepare('SELECT id FROM links WHERE project = ? AND type = ? AND removed_at IS NULL AND from_ref = ? AND to_ref = ?').get(project, live.type, live.from_ref, live.to_ref);
+    if (dup) throw new BoardError(409, `That link is there again already (link ${dup.id}).`);
+    if (t.spec.blocking && this.db.prepare('SELECT 1 FROM links WHERE project = ? AND type = ? AND removed_at IS NULL AND from_ref = ? AND to_ref = ?').get(project, live.type, live.to_ref, live.from_ref)) {
+      throw new BoardError(409, `The other end ${live.type.replace(/-/g, ' ')} this one now; the two can't hold each other up. Remove that link first.`);
     }
     this.db.prepare('UPDATE links SET removed_at = NULL WHERE id = ?').run(live.id);
   },
@@ -777,10 +858,8 @@ export const editMethods = {
         ...(rows.notes || []).map((n) => `note:${n.id}`),
         ...(rows.threads || []).map((x) => `thread:${x.id}`),
       ];
-      // A doc's links go only if nothing has been written at its path since.
-      for (const d of rows.docs || []) {
-        if (!this.db.prepare('SELECT 1 FROM docs WHERE project = ? AND path = ?').get(project, d.path)) refs.push(`doc:${d.path}`);
-      }
+      // A doc's links wait under its trash entry.
+      for (const d of rows.docs || []) refs.push(`trashed:${t.id}:doc:${d.path}`);
       const at = this.stamp();
       const gone = this.db.prepare('UPDATE links SET removed_at = ? WHERE project = ? AND removed_at IS NULL AND (from_ref = ? OR to_ref = ?)');
       for (const ref of refs) gone.run(at, project, ref, ref);

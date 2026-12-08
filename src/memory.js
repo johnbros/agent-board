@@ -603,7 +603,7 @@ export const memoryMethods = {
       const a = this.actorOf(project, runId);
       const n = this.db.prepare('SELECT * FROM notes WHERE project = ? AND id = ?').get(project, Number(id));
       if (!n) throw new BoardError(404, `No note ${id}`);
-      this.notOwners(a, n, `Note ${n.id}`);
+      this.notOwners(a, n, `Note ${n.id}`, `note:${n.id}`);
       const set = {};
       if (text !== undefined) {
         const body = clean(text, NOTE_MAX + 1);

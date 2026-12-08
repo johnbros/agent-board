@@ -133,7 +133,7 @@ test('threads and posts: a thread takes its posts; a lone post is deleted with i
   assert.throws(() => s.thread(P, t.id), /No thread/);
   assert.equal(del.summary, '1 post');
   const postEntry = s.trash(P).find((x) => x.kind === 'post');
-  assert.throws(() => s.restoreItem(P, postEntry.id, { runId: run }), /Restore thread:\d+ from the trash first/);
+  assert.throws(() => s.restoreItem(P, postEntry.id, { runId: run }), /in the trash too \(entry \d+\)\. Restore that first/);
   s.restoreItem(P, del.id, { runId: run });
   s.restoreItem(P, postEntry.id, { runId: run });
   assert.deepEqual(s.thread(P, t.id).posts.map((p) => p.text), ['first', 'second']);
@@ -191,14 +191,102 @@ test('a work item goes with everything under it; its links lie dormant and come 
   assert.throws(() => s.restoreItem(P, again.id, { runId: run }), /in the work tree again/);
 });
 
-test('restoring a work item whose parent was deleted too puts the parent back as a plain spot', () => {
+test('a work item whose parent is in the trash waits for it; a parent gone for good is made again', () => {
   const { s, run } = board();
   s.putNode(P, { runId: run, path: 'a/b/c', title: 'Deep' });
   const c = s.trashItem(P, { runId: run, ref: 'a/b/c' });
-  s.trashItem(P, { runId: run, ref: 'a' });
+  const a = s.trashItem(P, { runId: run, ref: 'a' });
+  // Restoring c first would leave a stand-in a/b that blocks a's restore.
+  assert.throws(() => s.restoreItem(P, c.id, { runId: run }), /a\/b, which is in the trash too \(entry \d+\)/);
+  s.restoreItem(P, a.id, { runId: run });
   s.restoreItem(P, c.id, { runId: run });
   assert.equal(s.node(P, 'a/b/c').title, 'Deep');
-  assert.ok(s.nodeRow(P, 'a/b'));
+
+  // Under a parent that has moved since, it goes back under the parent where it is now.
+  const c2 = s.trashItem(P, { runId: run, ref: 'a/b/c' });
+  s.moveItem(P, { runId: run, ref: 'a', to: 'z' });
+  s.restoreItem(P, c2.id, { runId: run });
+  assert.ok(s.nodeRow(P, 'z/b/c'));
+
+  // Parent emptied for good: made again as a plain spot.
+  const c3 = s.trashItem(P, { runId: run, ref: 'z/b/c' });
+  s.purgeItem(P, s.trashItem(P, { runId: run, ref: 'z' }).id);
+  s.restoreItem(P, c3.id, { runId: run });
+  assert.equal(s.node(P, 'z/b/c').title, 'Deep');
+});
+
+test('a note comes back onto its spot, which waits in the trash or is made again', () => {
+  const { s, run } = board();
+  s.putNode(P, { runId: run, path: 'lan/LAN-1' });
+  const n = s.remember(P, { runId: run, on: 'lan/LAN-1', text: 'the cache is per pod', category: 'gotcha' });
+  const del = s.trashItem(P, { runId: run, ref: `note:${n.id}` });
+  const spot = s.trashItem(P, { runId: run, ref: 'lan/LAN-1' });
+  assert.throws(() => s.restoreItem(P, del.id, { runId: run }), /lan\/LAN-1, which is in the trash too/);
+  s.purgeItem(P, spot.id);
+  s.restoreItem(P, del.id, { runId: run });
+  assert.equal(s.notes(P, { on: 'lan/LAN-1' }).some((x) => x.id === n.id), true);
+});
+
+test('agents can\'t delete spots the owner made or that hold any of the owner\'s notes, or change what the owner edited', () => {
+  const { s, run } = board();
+  s.putNode(P, { path: 'own/X' });
+  assert.throws(() => s.trashItem(P, { runId: run, ref: 'own' }), /John made own/);
+  s.putNode(P, { runId: run, path: 'lan/LAN-1' });
+  const n = s.remember(P, { on: 'lan/LAN-1', text: 'old', category: 'gotcha' });
+  s.editNote(P, n.id, { status: 'archived' });
+  assert.throws(() => s.trashItem(P, { runId: run, ref: 'lan' }), /John's notes on it/);
+
+  const t = s.post(P, { runId: run, channel: 'dev', title: 'Plan', text: 'first' });
+  const postId = t.posts[0].id;
+  s.editPost(P, postId, { text: 'corrected by John' });
+  assert.throws(() => s.editPost(P, postId, { runId: run, text: 'reverted' }), /John edited/);
+  const mine = s.remember(P, { runId: run, text: 'agent note', category: 'gotcha' });
+  s.editNote(P, mine.id, { text: 'fixed by John' });
+  assert.throws(() => s.editNote(P, mine.id, { runId: run, text: 'back' }), /John edited/);
+  assert.throws(() => s.trashItem(P, { runId: run, ref: `note:${mine.id}` }), /John edited/);
+});
+
+test('a link comes back only if it wouldn\'t duplicate or hold up another', () => {
+  const { s, run } = board();
+  s.putNode(P, { runId: run, path: 'a' });
+  s.putNode(P, { runId: run, path: 'b' });
+  const ab = s.addLink(P, { runId: run, from: 'a', type: 'blocks', to: 'b' });
+  const del = s.trashItem(P, { runId: run, ref: `link:${ab.id}` });
+  const ba = s.addLink(P, { runId: run, from: 'b', type: 'blocks', to: 'a' });
+  assert.throws(() => s.restoreItem(P, del.id, { runId: run }), /hold each other up/);
+  s.trashItem(P, { runId: run, ref: `link:${ba.id}` });
+  s.addLink(P, { runId: run, from: 'a', type: 'blocks', to: 'b' });
+  assert.throws(() => s.restoreItem(P, del.id, { runId: run }), /there again already/);
+});
+
+test('a deleted doc\'s links and threads wait for it; a new doc at its path doesn\'t get them', () => {
+  const { s, run } = board();
+  s.putNode(P, { runId: run, path: 'w' });
+  s.writeDoc(P, { runId: run, path: 'x.md', body: '# X' });
+  s.writeDoc(P, { runId: run, path: 'y.md', body: '# Y' });
+  s.addLink(P, { runId: run, from: 'w', type: 'relates-to', to: 'doc:x.md' });
+  const t = s.post(P, { runId: run, channel: 'dev', title: 'About x', text: 'see the doc', doc: 'x.md' });
+  const del = s.trashItem(P, { runId: run, ref: 'doc:x.md' });
+  assert.equal(s.linksFor(P, 'w').length, 0);
+  s.moveItem(P, { runId: run, ref: 'doc:y.md', to: 'x.md' });
+  assert.equal(s.linksFor(P, 'w').length, 0);
+  assert.equal(s.thread(P, t.id).doc, '');
+  s.moveItem(P, { runId: run, ref: 'doc:x.md', to: 'y.md' });
+  s.restoreItem(P, del.id, { runId: run });
+  assert.equal(s.linksFor(P, 'w')[0].to?.ref ?? s.linksFor(P, 'w')[0].other?.ref, 'doc:x.md');
+  assert.equal(s.thread(P, t.id).doc, 'x.md');
+
+  // Emptied for good: its links go, and a new doc at the path starts clean.
+  const again = s.trashItem(P, { runId: run, ref: 'doc:x.md' });
+  s.purgeItem(P, again.id);
+  s.writeDoc(P, { runId: run, path: 'x.md', body: '# New X' });
+  assert.equal(s.linksFor(P, 'w').length, 0);
+});
+
+test('moving a note needs somewhere to go', () => {
+  const { s, run } = board();
+  const n = s.remember(P, { runId: run, text: 'a note', category: 'gotcha' });
+  assert.throws(() => s.moveItem(P, { runId: run, ref: `note:${n.id}` }), /to is required/);
 });
 
 test('notes in a category switched off since come back archived', () => {

@@ -439,6 +439,8 @@ export const declaredMethods = {
       const open = t.needs_status ? t.needs_status === 'waiting' : t.status === 'open';
       return { kind, ref: `thread:${t.id}`, id: t.id, title: t.title, channel: t.channel, ask: Boolean(t.needs_status), open };
     }
+    // A deleted doc's links wait under its trash entry, so a new doc at that path doesn't pick them up.
+    if (kind === 'trashed') return { kind: 'doc', ref: key, title: '(in the trash)', open: null, gone: true };
     const d = this.db.prepare('SELECT path, title FROM docs WHERE project = ? AND path = ?').get(project, id);
     return d ? { kind: 'doc', ref: `doc:${d.path}`, path: d.path, title: d.title, open: null } : { kind: 'doc', ref: key, title: '(gone)', open: null, gone: true };
   },
@@ -494,6 +496,7 @@ export const declaredMethods = {
       if (!l) throw new BoardError(404, `No link ${id}`);
       if (l.removed_at) return this.link(project, l.id);
       if (run && l.kind === 'human') throw new BoardError(403, `Link ${l.id} is ${this.owner}'s; agents can't remove it.`);
+      if (run && this.ownerEdited(project, `link:${l.id}`)) throw new BoardError(403, `${this.owner} edited link ${l.id}, so it's theirs now; agents can't remove it.`);
       this.db.prepare('UPDATE links SET removed_at = ? WHERE id = ?').run(this.stamp(), l.id);
       const by = run ? runLabel(run) : this.owner;
       this.trashLink(project, l, { by, actorKind: run ? 'agent' : 'human', runId: run?.id }, reason);

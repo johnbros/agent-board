@@ -194,6 +194,17 @@ export class Store {
   }
 
   tx(project, fn) {
+    // One write can be made of others (a thread retitled and moved at once): they share it.
+    if (this.inTx) return fn();
+    this.inTx = true;
+    try {
+      return this.txOnce(project, fn);
+    } finally {
+      this.inTx = false;
+    }
+  }
+
+  txOnce(project, fn) {
     this.db.exec('BEGIN IMMEDIATE');
     let out;
     try {

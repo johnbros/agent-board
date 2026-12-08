@@ -330,10 +330,14 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
     if ((x = rest.match(/^\/threads\/(\d+)$/)) && method === 'POST') {
       const b = await body();
       author(ctx, project, b, who);
-      let thread;
-      if (b.channel !== undefined) thread = store.moveThread(project, { runId: b.run || undefined, id: Number(x[1]), channel: b.channel });
-      if (b.title !== undefined) thread = store.editThread(project, Number(x[1]), { runId: b.run || undefined, title: b.title });
-      if (!thread) throw new BoardError(400, 'say what changes: title, channel, or both');
+      if (b.channel === undefined && b.title === undefined) throw new BoardError(400, 'say what changes: title, channel, or both');
+      // Both or neither.
+      const thread = store.tx(project, () => {
+        let t;
+        if (b.channel !== undefined) t = store.moveThread(project, { runId: b.run || undefined, id: Number(x[1]), channel: b.channel });
+        if (b.title !== undefined) t = store.editThread(project, Number(x[1]), { runId: b.run || undefined, title: b.title });
+        return t;
+      });
       return ok({ thread });
     }
     if ((x = rest.match(/^\/messages\/(\d+)$/)) && method === 'POST') {
