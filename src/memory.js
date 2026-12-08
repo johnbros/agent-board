@@ -382,10 +382,10 @@ export const memoryMethods = {
         const fullPath = parent ? `${parent.path}/${segs[i]}` : segs[i];
         const r = this.db
           .prepare(
-            `INSERT INTO work_nodes (project, path, pkey, parent_id, name, title, record_only, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO work_nodes (id, project, path, pkey, parent_id, name, title, record_only, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(project, fullPath, fullPath.toLowerCase(), parent?.id ?? null, segs[i], (last && title) || segs[i], last && recordOnly ? 1 : 0, by, at, at);
+          .run(this.freshId('work_nodes'), project, fullPath, fullPath.toLowerCase(), parent?.id ?? null, segs[i], (last && title) || segs[i], last && recordOnly ? 1 : 0, by, at, at);
         row = this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(Number(r.lastInsertRowid));
         this.indexSearch(project, 'work', row.id, `${row.path} ${row.title}`, row.summary);
       }
@@ -410,8 +410,10 @@ export const memoryMethods = {
       const typed = this.checkItem(project, before, { kind, status, fields });
       const node = this.ensureNode(project, path, { title, recordOnly, by });
       const changes = [];
+      const prev = {};
       const set = (col, v) => {
         if (v === undefined || node[col] === v) return;
+        prev[col === 'record_only' ? 'recordOnly' : col] = col === 'fields' ? JSON.parse(node[col] || '{}') : col === 'record_only' ? Boolean(node[col]) : node[col];
         this.db.prepare(`UPDATE work_nodes SET ${col} = ? WHERE id = ?`).run(v, node.id);
         changes.push(col);
       };
@@ -422,6 +424,7 @@ export const memoryMethods = {
       set('summary', summary);
       if (recordOnly !== undefined) set('record_only', recordOnly ? 1 : 0);
       if (changes.length) {
+        if (before) this.addRevision(project, `work:${node.id}`, prev, { by, actorKind: run ? 'agent' : 'human', runId: run?.id });
         this.db.prepare('UPDATE work_nodes SET updated_at = ? WHERE id = ?').run(this.stamp(), node.id);
         const n = this.db.prepare('SELECT * FROM work_nodes WHERE id = ?').get(node.id);
         this.indexSearch(project, 'work', n.id, `${n.path} ${n.title}`, n.summary);
@@ -566,10 +569,10 @@ export const memoryMethods = {
       const at = this.stamp();
       const r = this.db
         .prepare(
-          `INSERT INTO notes (project, node_id, category, lifespan, title, body, kind, role, agent, run_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO notes (id, project, node_id, category, lifespan, title, body, kind, role, agent, run_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(project, nodeId, category, lifespan || cat.lifespan, title, body, run ? 'agent' : 'human', run?.role ?? '', run?.agent ?? '', run?.id ?? null, at, at);
+        .run(this.freshId('notes'), project, nodeId, category, lifespan || cat.lifespan, title, body, run ? 'agent' : 'human', run?.role ?? '', run?.agent ?? '', run?.id ?? null, at, at);
       const id = Number(r.lastInsertRowid);
       if (old) {
         this.db.prepare(`UPDATE notes SET status = 'replaced', replaced_by = ?, updated_at = ? WHERE id = ?`).run(id, at, old.id);
@@ -590,11 +593,17 @@ export const memoryMethods = {
     });
   },
 
-  /** The owner edits a note: move it, change its category or lifespan, rewrite it, or archive it. */
-  editNote(project, id, { text, title, category, lifespan, on, status }) {
+  /**
+   * Edit a note: move it, change its category or lifespan, rewrite it, or archive it.
+   * With no run it's the owner; agents edit agents' notes, not the owner's.
+   * What an edit replaced is kept as a revision.
+   */
+  editNote(project, id, { runId, text, title, category, lifespan, on, status }) {
     return this.tx(project, () => {
+      const a = this.actorOf(project, runId);
       const n = this.db.prepare('SELECT * FROM notes WHERE project = ? AND id = ?').get(project, Number(id));
       if (!n) throw new BoardError(404, `No note ${id}`);
+      this.notOwners(a, n, `Note ${n.id}`, `note:${n.id}`);
       const set = {};
       if (text !== undefined) {
         const body = clean(text, NOTE_MAX + 1);
@@ -609,7 +618,7 @@ export const memoryMethods = {
         set.category = c.name;
       }
       if (lifespan !== undefined) set.lifespan = checkLifespan(lifespan) || n.lifespan;
-      if (on !== undefined) set.node_id = on === null || on === '' ? null : this.ensureNode(project, on, { by: this.owner }).id;
+      if (on !== undefined) set.node_id = on === null || on === '' ? null : this.ensureNode(project, on, { by: a.by }).id;
       if (status !== undefined) {
         if (!['active', 'archived'].includes(status)) throw new BoardError(400, 'status is "active" or "archived"');
         if (status === 'active' && n.status === 'replaced') throw new BoardError(409, `Note ${n.id} was replaced by ${n.replaced_by}; edit that one instead`);
@@ -622,18 +631,21 @@ export const memoryMethods = {
       const cols = Object.keys(set).filter((k) => set[k] !== n[k]);
       if (!cols.length) return this.publicNote(n);
       const at = this.stamp();
+      this.addRevision(project, `note:${n.id}`, Object.fromEntries(cols.map((c) => [c === 'node_id' ? 'on' : c === 'body' ? 'text' : c, c === 'node_id' ? this.pathOf(n.node_id) : n[c]])), a);
       this.db.prepare(`UPDATE notes SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...cols.map((c) => set[c]), at, n.id);
       const now = this.db.prepare('SELECT * FROM notes WHERE id = ?').get(n.id);
       if (now.status === 'active') this.indexSearch(project, 'note', now.id, now.title, now.body);
       else this.unindexSearch(project, 'note', now.id);
       const what = cols.includes('status')
         ? now.status === 'archived' ? 'archived' : 'restored'
+        : cols.length === 1 && cols[0] === 'node_id' ? 'moved'
         : cols.includes('lifespan') && now.lifespan === 'lasting' ? 'kept for good' : 'edited';
       this.addEvent(project, {
-        actor: this.owner,
-        actorKind: 'human',
+        actor: a.actor,
+        actorKind: a.actorKind,
+        runId: a.runId,
         kind: 'note.edited',
-        text: `${this.owner} ${what} note ${now.id}: ${short(now.title || now.body, 90)}`,
+        text: `${a.by} ${what} note ${now.id}: ${short(now.title || now.body, 90)}`,
         data: { noteId: now.id, changed: cols },
       });
       return this.publicNote(now);
@@ -671,6 +683,10 @@ export const memoryMethods = {
       .prepare(`SELECT * FROM notes WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ?`)
       .all(...args, limit)
       .map((n) => this.publicNote(n));
+  },
+
+  pathOf(nodeId) {
+    return nodeId ? this.db.prepare('SELECT path FROM work_nodes WHERE id = ?').get(nodeId)?.path ?? null : null;
   },
 
   publicNote(n) {

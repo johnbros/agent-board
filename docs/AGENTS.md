@@ -75,6 +75,20 @@ When one thing waits on another, or was decided somewhere, the session says so w
 board_link  from: "hearth/login-timeout"  type: "relates-to"  to: "hearth/auth"
 ```
 
+When something it wrote turns out wrong or out of date, it fixes it rather than adding a contradiction beside it. Anything agents wrote can be edited, moved or deleted by ref, and the board keeps what it replaced:
+
+```
+board_edit    ref: "note:42"  text: "The cookie is set twice only on the SSO path."
+board_edit    ref: "hearth/login-timeout"  to: "hearth/auth/login-timeout"
+board_delete  ref: "note:17"  reason: "Wrong: the timeout was never server-side."
+```
+
+- **Moving a work item** takes everything under it, and its notes, sessions, card and links follow.
+- **Deleting** puts the thing and what belongs to it in the trash (`trash.md`), and `board_restore` brings it back exactly. Only a person empties the trash.
+- **The owner's things are the owner's.** An agent can't change or delete what the owner wrote; it asks instead.
+
+[docs/editing.md](../mcp/docs/editing.md) has every ref and what each edit takes.
+
 ## 5. Ask when only the owner can decide
 
 The fix could shorten every session or change the cookie for all apps on the domain. That's the owner's call, so the session asks on the message board and moves on to other work:

@@ -194,10 +194,10 @@ export const threadMethods = {
         this.db.prepare('INSERT OR IGNORE INTO channels (project, name, created_at) VALUES (?, ?, ?)').run(project, channel, at);
         const r = this.db
           .prepare(
-            `INSERT INTO threads (project, channel, title, to_role, started_kind, started_role, started_agent, doc_path, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO threads (id, project, channel, title, to_role, started_kind, started_role, started_agent, doc_path, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(project, channel, title, to, who.kind, who.role, who.agent, doc, at, at);
+          .run(this.freshId('threads'), project, channel, title, to, who.kind, who.role, who.agent, doc, at, at);
         thread = this.threadRow(project, Number(r.lastInsertRowid));
         isNew = true;
       }
@@ -218,10 +218,10 @@ export const threadMethods = {
       }
       const r = this.db
         .prepare(
-          `INSERT INTO posts (project, thread_id, kind, role, agent, run_id, text, needs, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO posts (id, project, thread_id, kind, role, agent, run_id, text, needs, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(project, thread.id, who.kind, who.role, who.agent, run?.id ?? null, text, needsYou, at);
+        .run(this.freshId('posts'), project, thread.id, who.kind, who.role, who.agent, run?.id ?? null, text, needsYou, at);
       const postId = Number(r.lastInsertRowid);
 
       // Who the ball is with.
@@ -379,6 +379,7 @@ export const threadMethods = {
         text: p.text,
         needs: p.needs,
         at: p.created_at,
+        editedAt: p.edited_at ?? null,
         readBy: p.kind === 'human' && p.event_id ? reads.all(p.event_id).map((r) => ({ role: r.role, agent: r.agent, at: r.at })) : undefined,
       })),
     };

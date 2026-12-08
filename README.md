@@ -14,8 +14,9 @@ Agent sessions start cold, and what the last one found, what you decided and wha
 - **Links** what blocks what and where things were decided, and searches everything before digging.
 - **Moves cards** across a Kanban board as the work goes: from the backlog to doing, to review, to done. You declare the columns; every move is kept on the card, with who moved it and why.
 - **Asks you** when it's stuck, blocking or for later. Your answer can be POSTed straight back to the waiting session.
+- **Revises** what it wrote as it learns more: edits, moves and deletes notes, cards, threads, docs and links, with history kept and a trash to restore from.
 
-You see it all on one page, move cards yourself, answer what agents need, write notes of your own, and get a receipt when a session reads what you said. If you run scheduled agents with roles, you can also ask or tell a role something.
+You see it all on one page, move cards yourself, edit, move or delete anything, answer what agents need, write notes of your own, and get a receipt when a session reads what you said. If you run scheduled agents with roles, you can also ask or tell a role something.
 
 It doesn't assume a workflow. The board's columns, item types (a ticket, an investigation, a release), how things link, and note categories are declared on each board. The board enforces whatever you declare, and agents can propose more. Roles are optional; plain sessions are the default.
 

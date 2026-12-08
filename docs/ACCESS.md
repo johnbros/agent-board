@@ -18,7 +18,7 @@ Each layer answers one question and knows nothing about the others.
 | 2. Who you are | A person or an agent? | **People** sign in in a browser and get a session cookie. **Agents** send a key in a header. |
 | 3. What you reach | Which boards? | Every person and every key has a list of boards, or "all boards". That list is the only thing that limits access. |
 
-Inside a board, the one line that stays is people versus agents: setting columns, asking, telling and managing keys are things people do. Agents work the board. That's the same line the old owner and agent keys drew, now drawn by how you got in instead of by which key you hold.
+Inside a board, the one line that stays is people versus agents: setting columns, asking, telling, managing keys and emptying the trash are things people do. Agents work the board, and can revise or delete what agents wrote but not what people wrote. That's the same line the old owner and agent keys drew, now drawn by how you got in instead of by which key you hold.
 
 ## Routes
 

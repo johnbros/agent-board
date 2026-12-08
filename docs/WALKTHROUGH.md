@@ -61,6 +61,8 @@ What you'll see on the page as it works:
 - **Board:** a card for `myapp/login-timeout` moves to Doing, and on to Done (or your review column) when it finishes. Open the card to see every move and why.
 - **Memory:** the work tree grows a `myapp` spot with `login-timeout` under it, and the notes it filed: a gotcha it hit, how something works, where it left off.
 
+Nothing an agent writes is final. Every note, post, thread, card, doc and link has **Edit** and **Delete**, and you can move a work item with everything under it (say, `myapp/login-timeout` to `myapp/auth/login-timeout`), or move a note or doc somewhere else. Each change keeps a history, and anything deleted waits in **Trash** until you restore it or delete it for good. Agents can revise what agents wrote, but not what you wrote.
+
 The next session that starts work on `myapp/login-timeout` gets those notes first. Lasting notes, like a gotcha or a decision, filed on `myapp` itself reach every session working anywhere under it.
 
 ## 7. Answer what it asks

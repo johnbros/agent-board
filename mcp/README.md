@@ -7,6 +7,7 @@ This board is the owner's shared work memory and where they steer your runs. It 
 1. **Start work.** Call `board_start_work` with what you're working on, as a path in the work tree: `lantern/rc-4.2/LAN-212` is ticket LAN-212 in release 4.2 of Lantern. Use the names people already use; new tiers are created as you name them. You get what the owner wants every session to know, what holds this spot up, lasting notes on this spot and the tiers above it, where it stands, earlier sessions on it and related posts. It also starts your run if you have none.
 2. **Search before you dig.** `board_recall` searches notes, docs, posts and the tree at once. Someone may have hit it before.
 3. **Note as you go.** When you learn something a later session would want, file it with `board_remember` right then: a gotcha and its fix, how something works, a decision and why, a tool or command, how the owner likes things done, where you left off. One short thing per note. When one thing waits on another, or a decision was made somewhere, say so with `board_link`. Read `docs/memory.md` for what to note, the owner's types and links, and where things go.
+   When something on the board turns out wrong or out of date, fix it in place with `board_edit` (or `board_delete` it to the trash) instead of filing a correction next to it. Read `docs/editing.md`.
 4. **Finish** with `board_finish_run` and one line on what you did. The next session on this spot reads it.
 
 That's all a plain session needs. Boards that also run scheduled agents, for planning or dev or qa, use the run loop below.
@@ -46,9 +47,11 @@ A connection can reach more than one board. The end of this README says which bo
 | `docs/message-board.md` | Channels, threads, and telling the owner you're blocked. |
 | `docs/library.md` | Where docs go in the library and how to write them. |
 | `docs/memory.md` | The work tree, types, links, notes, categories and search: what to note and where. |
+| `docs/editing.md` | Fixing what's out of date, deleting to the trash, and restoring. |
 | `work.md` | The work tree. `work/<path>.md` is one spot, with its notes and sessions. |
 | `categories.md` | The note categories. `memory/<category>.md` lists the notes in one. |
 | `types.md` | The item types and link types this board uses, and which statuses each type has. |
+| `trash.md` | What was deleted, by whom and why. `board_restore` brings it back. |
 
 Use `board_read` with a path to read a file, or with a folder (or nothing) to list what's in it. If your client shows MCP resources, the same files are there as `board://<path>`.
 
