@@ -88,6 +88,7 @@ test('on your own machine: no keys or sign-in, and only this machine gets an ans
       assert.equal(r.status, 403, JSON.stringify(h));
       assert.match(r.body, /Set BOARD_URL/);
     }
+    assert.equal((await rawGet(b.port, '/api/p/x/state', { host: at, 'x-forwarded-for': '203.0.113.9' })).status, 403);
     // Another site's page in your browser can't use it either.
     assert.equal((await rawGet(b.port, '/api/p/x/state', { host: at, origin: 'https://evil.example' })).status, 403);
     assert.equal((await rawGet(b.port, '/api/p/x/state', { host: at, origin: `http://${at}` })).status, 200);
@@ -112,6 +113,9 @@ test('a hosted board asks for a key or a sign-in, even from this machine', async
     assert.equal((await b.call('dev', 'GET', '/p/p1/state')).status, 200);
     assert.equal((await b.call('', 'GET', '/p/p1/state', undefined, { 'x-api-key': 'dev' })).status, 200);
     assert.equal((await b.call('own', 'GET', '/p/p1/state')).status, 200);
+    // A key is never passed over for a cookie: a wrong key with a good cookie is refused.
+    assert.equal((await b.call('nope', 'GET', '/p/p1/state', undefined, { cookie: b.cookies.own })).status, 401);
+    assert.equal((await b.call('dev', 'PUT', '/p/p1/kanban/columns', { columns: ['a'] }, { cookie: b.cookies.own, origin: SITE })).status, 403, 'with both, the key decides');
     // The page and its files need nothing.
     assert.equal((await fetch(`${b.url}/`)).status, 200);
     assert.equal((await fetch(`${b.url}/signin`)).status, 200);
@@ -227,10 +231,14 @@ test('signing in: a one-time link becomes an HttpOnly cookie for this address', 
     assert.equal(sessions[0].current, true);
 
     // A link for another device, made from a signed-in browser.
+    now += 10 * 86_400_000;
     res = await b.call('', 'POST', '/signin-links', {}, { cookie, origin: SITE });
     assert.equal(res.status, 201);
     assert.match(res.data.url, /^https:\/\/board\.test\/signin#sgn_/);
-    const second = (await signIn(res.data.url.split('#')[1])).headers.get('set-cookie').split(';')[0];
+    // That device is signed in no longer than this one, so a stolen cookie can't renew itself.
+    const secondSet = (await signIn(res.data.url.split('#')[1])).headers.get('set-cookie');
+    assert.match(secondSet, /Max-Age=1728000;/, '20 days, what this browser has left');
+    const second = secondSet.split(';')[0];
     sessions = (await b.call('', 'GET', '/sessions', undefined, { cookie })).data.sessions;
     assert.equal(sessions.length, 2);
     const other = sessions.find((s) => !s.current);
@@ -293,6 +301,8 @@ test('keys: a signed-in admin manages them; removing or rotating one stops it at
     const made = (await b.call('own', 'POST', '/keys', { name: 'ci', boards: ['p1'] })).data;
     assert.match(made.token, /^brd_/);
     assert.equal((await b.call(made.token, 'GET', '/p/p1/state')).status, 200);
+    // An empty list is a mistake, never every board.
+    assert.equal((await b.call('own', 'POST', '/keys', { name: 'oops', boards: [] })).status, 400);
     b.store.removeKey('my-dev');
     assert.equal((await b.call('dev', 'GET', '/p/p1/state')).status, 401);
     const { token } = (await b.call('own', 'POST', '/keys/ci/rotate')).data;
@@ -349,6 +359,8 @@ test('board-admin: sign-in links and keys from the board\'s machine, while the b
     await assert.rejects(cli('key', 'add', 'laptop-claude'), /already a key named laptop-claude/);
     await assert.rejects(cli('key', 'add', 'boss', '--owner'), /Keys are for agents/);
     await assert.rejects(cli('key', 'add', 'x', '--boards'), /--boards needs a value/);
+    await assert.rejects(cli('key', 'add', 'x', '--boards', ''), /at least one board/);
+    await assert.rejects(cli('key', 'add', 'x', '--boards', ','), /at least one board/);
     const rotated = (await cli('key', 'rotate', 'laptop-claude')).stdout.trim();
     assert.equal(store.keyFor(key), null);
     assert.equal(store.keyFor(rotated).name, 'laptop-claude');
@@ -465,6 +477,10 @@ test('MCP over HTTP: sessions, X-Board, protocol checks and revocation', async (
     // X-Board keeps a connection on one of the key's boards, and never widens it.
     const one = mcpClient(b.url, { authorization: 'Bearer all', 'x-board': 'p2' });
     assert.match((await one.init()).instructions, /one board, "p2"/);
+    assert.ok(!(await one.tool('board_start_run', { role: 'dev' })).isError);
+    const other = await one.tool('board_move', { board: 'p1', path: 'kept', title: 'Kept off p1', to: 'backlog' });
+    assert.ok(other.isError && /No board "p1" on this connection/.test(other.text), 'a board named in a call is not another way out');
+    assert.ok(!JSON.stringify(b.store.kanban('p1')).includes('kept'));
     assert.equal((await mcpClient(b.url, { authorization: 'Bearer dev', 'x-board': 'p2' }).rpc('initialize', {})).status, 403);
     assert.equal((await mcpClient(b.url, { authorization: 'Bearer dev', 'x-board': '../x' }).rpc('initialize', {})).status, 400);
 
@@ -519,7 +535,8 @@ test('review fixes: bad URLs, guessing, the proxy\'s address, streams, owner ite
     assert.match(raw, /^HTTP\/1\.1 (400|500)/);
     assert.equal((await b.call('own', 'GET', '/p/p1/state')).status, 200, 'still up');
 
-    // Guessing keys or sessions is throttled per address, before it fills the audit log.
+    // Wrong keys, cookies and codes are capped per address, so guessing can't fill the audit
+    // log. A right secret still works: at 256 bits, guessing is no way in.
     const before = b.store.auditLog({ limit: 1000 }).length;
     let last;
     for (let i = 0; i < 35; i++) last = await b.call(`guess${i}`, 'GET', '/p/p1/state', undefined, { 'x-forwarded-for': '9.9.9.9' });

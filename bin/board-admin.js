@@ -49,6 +49,7 @@ function parse(argv) {
 
 const boardsText = (b) => (b === '*' ? 'every board' : b.join(','));
 const list = (v) => (v === undefined || v === '*' ? '*' : String(v).split(',').map((s) => s.trim()).filter(Boolean));
+// --boards "$BOARD" with BOARD unset must not make a key for every board.
 const err = (...a) => console.error(...a);
 
 function open(opts) {

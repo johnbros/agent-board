@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS signin_links (
   person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
   created TEXT NOT NULL,
   expires TEXT NOT NULL,
-  used TEXT
+  used TEXT,
+  -- A link made from a signed-in browser signs in no longer than that browser is.
+  session_until TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
@@ -64,7 +66,9 @@ const later = (from, ms) => new Date(from.getTime() + ms).toISOString();
 
 /** "*" or a list of board names, from what a caller gave. */
 export function checkBoards(boards) {
-  if (boards === undefined || boards === '*' || (Array.isArray(boards) && (!boards.length || boards.includes('*')))) return '*';
+  if (boards === undefined || boards === '*' || (Array.isArray(boards) && boards.includes('*'))) return '*';
+  // An empty list is a mistake (an unset variable, say), never "every board".
+  if (Array.isArray(boards) && !boards.length) throw new BoardError(400, 'Name at least one board, or "*" for every board');
   if (!Array.isArray(boards) || boards.some((b) => typeof b !== 'string' || !BOARD.test(b.trim())))
     throw new BoardError(400, 'boards is "*" or a list of board names (letters, numbers, - and _)');
   return [...new Set(boards.map((b) => b.trim()))];
@@ -110,15 +114,22 @@ export const accessMethods = {
   },
 
   // ---- sign-in links
-  /** A one-time sign-in code for a person: works once, for LINK_MINUTES. */
-  makeSignInLink(name) {
+  /**
+   * A one-time sign-in code for a person: works once, for LINK_MINUTES. until: the
+   * latest the session it opens may last. A browser making a link for another
+   * device passes its own expiry, so a stolen cookie can't renew itself forever;
+   * only `npm run signin` on the board's machine starts a fresh 30 days.
+   */
+  makeSignInLink(name, { until = null } = {}) {
     const person = this.person(name);
     if (!person) throw new BoardError(404, `No one is named ${name}`);
     const code = secret('sgn');
     const now = this.now();
     const expires = later(now, LINK_MINUTES * 60_000);
     this.db.prepare('DELETE FROM signin_links WHERE expires < ? OR used IS NOT NULL').run(now.toISOString());
-    this.db.prepare('INSERT INTO signin_links (hash, person_id, created, expires) VALUES (?, ?, ?, ?)').run(hashToken(code), person.id, now.toISOString(), expires);
+    this.db
+      .prepare('INSERT INTO signin_links (hash, person_id, created, expires, session_until) VALUES (?, ?, ?, ?, ?)')
+      .run(hashToken(code), person.id, now.toISOString(), expires, until);
     return { code, expires, person: person.name };
   },
   /** Use a code: on success, a new session (its secret is shown once). null for a wrong, used or old code. */
@@ -133,7 +144,7 @@ export const accessMethods = {
         return null;
       }
       this.db.prepare('UPDATE signin_links SET used = ? WHERE hash = ?').run(now.toISOString(), link.hash);
-      const out = this.startSession(link.person_id, label);
+      const out = this.startSession(link.person_id, label, link.session_until);
       this.db.exec('COMMIT');
       return out;
     } catch (err) {
@@ -143,11 +154,12 @@ export const accessMethods = {
   },
 
   // ---- sessions
-  startSession(personId, label = '') {
+  startSession(personId, label = '', until = null) {
     const value = secret('ses');
     const id = randomBytes(6).toString('base64url');
     const now = this.now();
-    const expires = later(now, SESSION_DAYS * 86_400_000);
+    const full = later(now, SESSION_DAYS * 86_400_000);
+    const expires = until && until < full ? until : full;
     this.db.prepare('DELETE FROM sessions WHERE expires < ?').run(now.toISOString());
     this.db
       .prepare('INSERT INTO sessions (id, hash, person_id, label, created, last_seen, expires) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -163,7 +175,7 @@ export const accessMethods = {
     if (!s || s.expires <= now.toISOString()) return null;
     if (now.getTime() - new Date(s.last_seen).getTime() > TOUCH_MS) this.db.prepare('UPDATE sessions SET last_seen = ? WHERE id = ?').run(now.toISOString(), s.id);
     const person = personOut(this.db.prepare('SELECT * FROM people WHERE id = ?').get(s.person_id));
-    return person && { session: s.id, person };
+    return person && { session: s.id, expires: s.expires, person };
   },
   sessions(personId) {
     const now = this.now().toISOString();
@@ -248,25 +260,42 @@ Object.assign(AccessDb.prototype, accessMethods);
  */
 export function importTokensFile(db, file) {
   if (!file || !existsSync(file)) return null;
-  const data = JSON.parse(readFileSync(file, 'utf8') || '{}');
-  const out = { imported: [], skipped: [], owners: [] };
-  for (const e of data.tokens || []) {
-    if (!e || typeof e !== 'object') continue;
-    if (e.scope === 'owner') {
-      out.owners.push(String(e.name));
+  let data;
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8') || '{}');
+  } catch (err) {
+    throw new Error(`${file} isn't valid JSON (${err.message}). Fix it or move it aside, then start the board again.`);
+  }
+  // There: already in the database. Unreadable: not a key the old version would have
+  // accepted. Role-limited: from before agents could act as any role, so importing it
+  // would widen it. Owners: people sign in now.
+  const out = { imported: [], there: [], unreadable: [], roleLimited: [], owners: [] };
+  for (const e of Array.isArray(data.tokens) ? data.tokens : []) {
+    const name = String(e?.name ?? '?');
+    if (!e || typeof e !== 'object' || (e.scope !== 'agent' && e.scope !== 'owner')) {
+      out.unreadable.push(name);
       continue;
     }
-    // A key from before agents could act as any role, still limited to some: importing
-    // it would widen it, so it's left out for you to remake.
-    if (Array.isArray(e.roles)) {
-      out.skipped.push(String(e.name));
+    if (e.scope === 'owner') {
+      out.owners.push(name);
+      continue;
+    }
+    const r = e.roles;
+    if (r !== undefined && r !== '*' && !(Array.isArray(r) && r.length === 1 && r[0] === '*')) {
+      out.roleLimited.push(name);
+      continue;
+    }
+    const p = e.projects;
+    const listed = Array.isArray(p) && p.length && p.every((x) => typeof x === 'string' && x.trim());
+    if (p !== undefined && p !== '*' && !listed) {
+      out.unreadable.push(name);
       continue;
     }
     try {
-      if (db.importKey({ name: e.name, hash: e.hash, boards: e.projects ?? '*', created: e.created })) out.imported.push(e.name);
-      else out.skipped.push(e.name);
+      if (db.importKey({ name: e.name, hash: e.hash, boards: p ?? '*', created: e.created })) out.imported.push(name);
+      else out.there.push(name);
     } catch {
-      out.skipped.push(String(e.name));
+      out.unreadable.push(name);
     }
   }
   renameSync(file, `${file}.imported`);

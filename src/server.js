@@ -36,6 +36,8 @@ const PROXY_HEADERS = [
   'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-server', 'forwarded', 'via',
   'x-real-ip', 'x-client-ip', 'x-original-forwarded-for', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'fly-client-ip', 'cdn-loop',
 ];
+// Wrong keys, cookies and sign-in codes, per address, so guessing can't fill the
+// audit log. A right one still works: secrets are 256 bits, so guessing isn't a way in.
 const FAILED_AUTH_PER_MINUTE = 30;
 const STREAMS_PER_TOKEN = 10;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -148,8 +150,9 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
       }
       if (r === 'POST /signin-links') {
         const person = needPerson(who);
-        const link = store.makeSignInLink(person.name);
-        return reply(201, { url: `${site.origin}/signin#${link.code}`, expires: link.expires });
+        // The new browser is signed in no longer than this one is.
+        const link = store.makeSignInLink(person.name, { until: person.until });
+        return reply(201, { url: `${site.origin}/signin#${link.code}`, expires: link.expires, until: person.until });
       }
       // Keys, for the page's Keys view. Agents only; a signed-in admin manages them.
       if (rest === '/keys' || rest.startsWith('/keys/')) {
@@ -417,7 +420,7 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
     }
     if (keysOnly) return null;
     const s = store.sessionFor(cookieOf(req));
-    return s && { kind: 'person', name: s.person.name, scope: 'owner', projects: s.person.boards, admin: s.person.admin, personId: s.person.id, session: s.session };
+    return s && { kind: 'person', name: s.person.name, scope: 'owner', projects: s.person.boards, admin: s.person.admin, personId: s.person.id, session: s.session, until: s.expires };
   }
 
   function cookieOf(req) {
@@ -459,7 +462,9 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
       return refuse(req, res, ip, '/api/signin', 401, 'That sign-in link has expired or was already used. Make a new one.');
     }
     safeAudit({ who: out.person.name, scope: 'person', ip, method: 'POST', path: '/signin', status: 200 });
-    return send(res, 200, { name: out.person.name }, { 'set-cookie': sessionCookie(out.value, SESSION_SECONDS) });
+    // The cookie lasts as long as the session: 30 days, or less for a link made from another browser.
+    const maxAge = Math.min(SESSION_SECONDS, Math.max(0, Math.round((Date.parse(out.expires) - store.now().getTime()) / 1000)));
+    return send(res, 200, { name: out.person.name }, { 'set-cookie': sessionCookie(out.value, maxAge) });
   }
 
   function signOut(res, who, ip) {
@@ -736,10 +741,21 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   // The command line reads this to print sign-in links.
   store.setSetting('public_url', site.origin);
   for (const note of startupNotes(opts)) console.log(note);
-  const imported = importTokensFile(store, opts.legacy.tokensFile || join(dataDir, 'tokens.json'));
+  let imported;
+  try {
+    imported = importTokensFile(store, opts.legacy.tokensFile || join(dataDir, 'tokens.json'));
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
   if (imported) {
-    console.log(`Brought ${imported.imported.length} agent key${imported.imported.length === 1 ? '' : 's'} over from the tokens file into the database${imported.skipped.length ? ` (skipped ${imported.skipped.join(', ')}: already there or unreadable)` : ''}.`);
-    if (imported.owners.length) console.log(`Owner keys aren't brought over (${imported.owners.join(', ')}): people sign in now. Run \`npm run signin -- <your name>\`.`);
+    const n = imported.imported.length;
+    console.log(`Brought ${n} agent key${n === 1 ? '' : 's'} over from the tokens file into the database, and renamed the file to tokens.json.imported.`);
+    const left = (list, why) => list.length && console.log(`Not brought over: ${list.join(', ')} (${why}).`);
+    left(imported.there, 'a key by that name is already in the database');
+    left(imported.unreadable, "the entry isn't a valid key");
+    left(imported.roleLimited, 'limited to some roles, which keys no longer are; make a new key with `npm run key -- add`');
+    left(imported.owners, 'owner keys are gone: people sign in with `npm run signin -- <your name>`');
   }
   const server = createBoardServer({ store, publicUrl: opts.publicUrl, rateLimit: opts.rateLimit });
   server.listen(opts.port, opts.host, () => {

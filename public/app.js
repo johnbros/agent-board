@@ -169,9 +169,12 @@ async function refresh() {
     again = true;
     return refreshing;
   }
+  if (signedOut) return;
   refreshing = (async () => {
     try {
-      state = await api('GET', p('/state'));
+      const fresh = await api('GET', p('/state'));
+      if (signedOut) return;
+      state = fresh;
       detail = null;
       detailError = '';
       detailLinks = null;
@@ -1156,7 +1159,7 @@ function youView() {
   const name = `<h2 class="section">Your name</h2><p class="sub">Your messages, answers and card moves show as this.</p>${nameForm('name')}`;
   if (!me.hosted || !me.person) return head + name;
   const link = youUi.link
-    ? `<div class="new-key" role="status"><p>Open this on the other device within ${esc(Math.round((new Date(youUi.link.expires) - Date.now()) / 60000))} minutes. It works once.</p>
+    ? `<div class="new-key" role="status"><p>Open this on the other device within ${esc(Math.round((new Date(youUi.link.expires) - Date.now()) / 60000))} minutes. It works once, and that device stays signed in until ${esc(when(youUi.link.until))}, as this one does.</p>
         <code class="secret">${esc(youUi.link.url)}</code>
         <button class="quiet" data-link-dismiss>Done</button></div>`
     : '';
@@ -1172,6 +1175,7 @@ function youView() {
     <h2 class="section">Signed-in browsers</h2>
     ${rows ? `<table class="keys"><thead><tr><th>Browser</th><th>Last used</th><th>Until</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : ''}
     ${link}
+    <p class="sub">To sign out everywhere at once, run <code>npm run signout -- ${esc(me.person.name)}</code> on the board's machine.</p>
     <p class="you-actions"><button data-signin-link>Sign in another device</button> <button class="quiet danger" data-sign-out>Sign out of this browser</button></p>`;
 }
 
@@ -1179,6 +1183,9 @@ function youView() {
 function showSignedOut() {
   if (signedOut) return;
   signedOut = true;
+  // Forget the board, so nothing repaints it over this screen.
+  state = null;
+  detail = null;
   streamAbort?.abort();
   clearTimeout(streamTimer);
   setLive(false, 'signed out');
@@ -1643,10 +1650,15 @@ function connect(fresh = true) {
 
 async function boot() {
   if (signinCode) {
-    try {
-      await api('POST', '/api/signin', { code: signinCode });
-    } catch (err) {
-      toast(err.message);
+    // A link someone sends you would quietly switch this browser to their account. Ask first.
+    const now = await fetch('/api/me').then((r) => (r.ok ? r.json() : null), () => null);
+    const go = !now?.person || confirm(`This browser is already signed in as ${now.person.name}. Use the link to sign in again, maybe as someone else?`);
+    if (go) {
+      try {
+        await api('POST', '/api/signin', { code: signinCode });
+      } catch (err) {
+        toast(err.message);
+      }
     }
   }
   me = await api('GET', '/api/me');

@@ -80,13 +80,17 @@ test('importing an old tokens file: agent keys come over, owner keys and role-li
           { name: 'my-qa', scope: 'agent', hash: hashToken('qa'), roles: ['qa'] },
           { name: 'any-role', scope: 'agent', hash: hashToken('any'), roles: '*', projects: ['cards'] },
           { name: 'every', scope: 'agent', hash: hashToken('every') },
+          { name: 'star-role', scope: 'agent', hash: hashToken('star'), roles: ['*'] },
           { name: 'bad', scope: 'agent', hash: 'nope' },
+          { name: 'no-boards', scope: 'agent', hash: hashToken('none'), projects: [] },
+          { name: 'no-scope', hash: hashToken('ns') },
         ],
       }),
     );
     const s = new Store(':memory:');
     const out = importTokensFile(s, file);
-    assert.deepEqual(out, { imported: ['any-role', 'every'], skipped: ['my-qa', 'bad'], owners: ['john'] });
+    assert.deepEqual(out, { imported: ['any-role', 'every', 'star-role'], there: [], unreadable: ['bad', 'no-boards', 'no-scope'], roleLimited: ['my-qa'], owners: ['john'] });
+    assert.equal(s.keyFor('none'), null, 'an empty board list is never every board');
     assert.deepEqual(s.keyFor('any').boards, ['cards']);
     assert.equal(s.keyFor('every').boards, '*');
     assert.equal(s.keyFor('qa'), null);
@@ -95,6 +99,12 @@ test('importing an old tokens file: agent keys come over, owner keys and role-li
     assert.equal(existsSync(file), false);
     assert.equal(existsSync(`${file}.imported`), true);
     assert.equal(importTokensFile(s, file), null);
+    // Brought over twice (a restored file): the key already there is left alone.
+    writeFileSync(file, JSON.stringify({ tokens: [{ name: 'every', scope: 'agent', hash: hashToken('other') }] }));
+    assert.deepEqual(importTokensFile(s, file).there, ['every']);
+    assert.equal(s.keyFor('every').name, 'every');
+    writeFileSync(file, '{ not json');
+    assert.throws(() => importTokensFile(s, file), /isn't valid JSON/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

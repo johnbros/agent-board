@@ -75,7 +75,7 @@ export class RateLimit {
     const t = this.now();
     let w = this.windows.get(key);
     if (!w || t - w.start >= 60_000) {
-      if (this.windows.size > 10_000) this.windows.clear();
+      if (this.windows.size > 10_000) this.sweep(t);
       w = { start: t, count: 0 };
       this.windows.set(key, w);
     }
@@ -83,5 +83,11 @@ export class RateLimit {
       const retryAfter = Math.ceil((w.start + 60_000 - t) / 1000);
       throw new AuthError(429, 'Too many requests; slow down', { retryAfter });
     }
+  }
+
+  // Drop finished windows only, so many fresh keys can't wipe out a busy one's count.
+  sweep(t) {
+    for (const [k, w] of this.windows) if (t - w.start >= 60_000) this.windows.delete(k);
+    if (this.windows.size > 50_000) this.windows.clear(); // a flood of fresh keys within one minute
   }
 }
