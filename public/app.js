@@ -1,4 +1,4 @@
-// The owner's page: Board, Threads, Memory, Docs and Runs in the middle, and what's
+// The owner's page: Board, Threads, Memory, Docs and Feed in the middle, and what's
 // waiting on you on the right. Everything re-renders from the server's state;
 // what you're typing is kept across re-renders (see `drafts`).
 import { renderMarkdown, plainText } from '/md.js';
@@ -150,6 +150,8 @@ function when(iso) {
     ? time
     : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
+/** Did something in the last ten minutes. Nothing has to be closed for this to go quiet. */
+const recent = (iso) => !!iso && Date.now() - new Date(iso).getTime() < 10 * 60 * 1000;
 function ago(iso) {
   if (!iso) return '';
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
@@ -286,7 +288,6 @@ function renderRail() {
     a.setAttribute('aria-current', a.dataset.view === route.view ? 'page' : 'false');
   });
   const open = state.threads.filter((t) => t.status === 'open').length;
-  const working = state.runs.filter((r) => !r.finishedAt).length;
   const k = state.kanban;
   const active = k.columns.filter((c) => !c.done).reduce((n, c) => n + c.count, 0);
   $('#count-board').textContent = active || '';
@@ -294,7 +295,6 @@ function renderRail() {
   $('#count-docs').textContent = state.docs.length || '';
   const proposed = [...state.memory.categories, ...state.memory.itemTypes, ...state.memory.linkTypes].filter((c) => c.status === 'proposed').length;
   $('#count-memory').innerHTML = proposed ? `<span class="pending" title="${plural(proposed, 'proposal')} to decide">${proposed}</span>` : state.memory.notes.length || '';
-  $('#count-runs').innerHTML = working ? `<span class="pulse"></span>${working}` : '';
 
   const activeChannel = route.view === 'threads' && route.rest[0] === 'c' ? route.rest[1] : route.view === 'threads' && detail?.channel;
   $('#rail-channels').innerHTML = state.channels.length
@@ -311,8 +311,8 @@ function renderRail() {
     ? `<h3>Roles</h3><ul>${state.roles
         .map((role) => {
           const r = lastRun(role);
-          const status = !r ? 'no check-in yet' : r.finishedAt ? `checked out ${ago(r.finishedAt)}` : 'working now';
-          return `<li title="${esc(status)}"><span class="dot ${r && !r.finishedAt ? 'on' : ''}" ${roleStyle(role)}></span>${esc(label(role))}</li>`;
+          const status = r ? `last active ${ago(r.lastAt)}` : 'no check-in yet';
+          return `<li title="${esc(status)}"><span class="dot ${r && recent(r.lastAt) ? 'on' : ''}" ${roleStyle(role)}></span>${esc(label(role))}</li>`;
         })
         .join('')}</ul>`
     : '';
@@ -377,7 +377,7 @@ function renderNeeds() {
 
 function renderMain() {
   const main = $('#main');
-  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: runsView, trash: trashView, keys: keysView, you: youView }[route.view] || kanbanView;
+  const view = { board: kanbanView, threads: threadsView, memory: memoryView, docs: docsView, runs: feedView, trash: trashView, keys: keysView, you: youView }[route.view] || kanbanView;
   if (tour.step === null && tour.auto && boardIsEmpty()) tour.step = 0;
   setHtml(main, tourHtml() + nameAsk() + view());
   main.dataset.view = route.view;
@@ -1176,8 +1176,8 @@ function nodePane(n) {
       .join('')}</ol>` : ''}
     <h2 class="section">Sessions</h2>
     <ol class="feed sessions">${n.sessions
-      .map((x) => `<li class="ev"><span class="ev-dot"></span><div><div class="ev-text"><b>${esc(x.by)}</b> ${x.summary ? esc(x.summary) : x.finishedAt ? '<span class="sub">no summary</span>' : '<span class="sub">working now</span>'}</div>
-        <div class="when">${when(x.startedAt)}</div></div></li>`)
+      .map((x) => `<li class="ev"><span class="ev-dot"></span><div><div class="ev-text"><b>${esc(x.by)}</b> ${x.summary ? esc(x.summary) : '<span class="sub">no summary</span>'}</div>
+        <div class="when">${when(x.startedAt)}${x.lastAt && x.lastAt.slice(0, 16) !== x.startedAt.slice(0, 16) ? `, last active ${when(x.lastAt)}` : ''}</div></div></li>`)
       .join('') || '<li class="empty">No sessions yet.</li>'}</ol>
   </article>`;
 }
@@ -1345,21 +1345,9 @@ async function newBoard() {
   }
 }
 
-// ---------------------------------------------------------------- Runs
+// ---------------------------------------------------------------- Feed
 
-function runsView() {
-  const runs = state.runs;
-  const cards = runs.length
-    ? runs
-        .map(
-          (r) => `<li class="run ${r.finishedAt ? '' : 'working'}" ${roleStyle(r.role)}>
-            <div class="run-top">${avatar({ kind: 'agent', role: r.role, agent: r.agent })}
-              <div><div class="run-name">${esc(runLabel(r.role, r.agent))}${r.source ? ` <span class="via">via ${esc(r.source)}</span>` : ''}</div>
-              <div class="run-when">${r.finishedAt ? `Checked out ${esc(ago(r.finishedAt))}` : `<span class="pulse"></span>Working since ${when(r.startedAt)}`}</div></div></div>
-            ${r.summary ? `<div class="run-summary">${esc(r.summary)}</div>` : ''}</li>`,
-        )
-        .join('')
-    : '<li class="empty">No agent has checked in yet.</li>';
+function feedView() {
   const roleOf = (e) => (e.actorKind === 'human' ? '' : (e.actor || '').split(' (')[0].toLowerCase());
   const feed = state.events.length
     ? state.events
@@ -1379,10 +1367,8 @@ function runsView() {
         .join('')
     : '<li class="empty">Nothing yet.</li>';
   return `
-    <header class="view-head"><div><h1>Runs</h1>
-      <p class="sub">Each agent's latest check-in, and everything that happened on the board. The board starts nothing; agents check in when they run.</p></div></header>
-    <ul class="runs-grid">${cards}</ul>
-    <h2 class="section">Feed</h2>
+    <header class="view-head"><div><h1>Feed</h1>
+      <p class="sub">Everything agents and you did on the board, newest first. The board starts nothing; agents show up here when they work.</p></div></header>
     <ol class="feed">${feed}</ol>`;
 }
 

@@ -24,7 +24,8 @@ export const INSTRUCTIONS =
   "The agent board is the owner's shared work memory and message board. Before anything else, read README.md " +
   '(board_read with path "README.md", or the resource board://README.md). In short: call board_start_work with ' +
   'what you are working on to get its notes, file what a later session would want with board_remember, search with ' +
-  'board_recall, and finish with board_finish_run.';
+  'board_recall. Nothing needs closing: the board sees when you were last active. If you like, end with a one-line ' +
+  'summary through board_finish_run; the next session on this spot reads it.';
 
 // Notes in these categories are about the owner, not one piece of work.
 
@@ -330,7 +331,9 @@ export const TOOLS = [
   {
     name: 'board_finish_run',
     title: 'Finish the run',
-    description: 'Finish your run with a one-line summary of what you did. That line is what the owner reads in the feed.',
+    description:
+      'Optional: leave a one-line summary of what you did. The owner reads it in the feed and the next session on this spot ' +
+      'reads it under earlier sessions. Nothing needs closing without it: the board already shows when you were last active.',
     inputSchema: {
       type: 'object',
       properties: { summary: { type: 'string' } },
@@ -347,7 +350,7 @@ class NotFound extends Error {}
  * One board as one agent session sees it: its files and its tools.
  * @param {{api: Function, run?: string, docsDir?: string}} opts
  */
-function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
+function createBoardSession({ api, run = '', docsDir = DOCS_DIR, now = Date.now }) {
   // One MCP session serves one agent session, so it remembers that session's run on this board.
   let current = run ? { id: run, role: '' } : null;
 
@@ -508,7 +511,7 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
       current.work = out.context.node.path;
       const parts = [out.text];
       if (started) {
-        parts.push('', '---', '', `You started run ${started.run.id} as ${started.run.role}. Finish it with board_finish_run and a one-line summary; that line is what the next session on this reads.`, '');
+        parts.push('', '---', '', `You started run ${started.run.id} as ${started.run.role}. Nothing needs closing; if you like, leave a one-line summary with board_finish_run when you're done, and the next session on this reads it.`, '');
         parts.push(digestText({ ...started, owner: started.owner || 'the owner', role: started.run.role, via: 'mcp' }));
       }
       return parts.join('\n');
@@ -638,8 +641,6 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
     async board_start_run({ role, name }) {
       if (role !== undefined && role !== null && typeof role !== 'string') throw new ToolError('role must be a string');
       if (name !== undefined && typeof name !== 'string') throw new ToolError('name must be a string');
-      if (current && !current.finished)
-        throw new ToolError(`Run ${current.id}${current.role ? ` (${current.role})` : ''} is still open. Finish it with board_finish_run first.`);
       const out = await api('POST', '/runs', { role, ...(name ? { name } : {}) });
       current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
       return digestText({ ...out, owner: out.owner || 'the owner', role: out.run.role, via: 'mcp' });
@@ -719,7 +720,16 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR }) {
     },
   };
 
-  return { handlers, readPath, listPath, files, get run() { return current; } };
+  // A tool call that wrote nothing still shows the run is active. Writes mark it
+  // on the server; this covers reads and searches, at most once a minute.
+  let lastSeen = 0;
+  async function touch() {
+    if (!current || current.finished || now() - lastSeen < 60_000) return;
+    lastSeen = now();
+    await api('POST', `/runs/${encodeURIComponent(current.id)}/seen`, {}).catch(() => {});
+  }
+
+  return { handlers, readPath, listPath, files, touch, get run() { return current; } };
 }
 
 const BOARD_PROP = {
@@ -736,10 +746,10 @@ const withBoard = (tools) => tools.map((t) => ({ ...t, inputSchema: { ...t.input
  *   api: (method: string, path: string, body?: object, board?: string) => Promise<any>,
  *   board?: string,                          one fixed board (a connection sent with X-Board)
  *   listBoards?: () => Promise<string[]>,    or: the boards this connection's key reaches
- *   run?: string, docsDir?: string,
+ *   run?: string, docsDir?: string, now?: () => number,   a clock, for tests
  * }} opts
  */
-export function createMcpServer({ api, board = '', listBoards, run = '', docsDir = DOCS_DIR }) {
+export function createMcpServer({ api, board = '', listBoards, run = '', docsDir = DOCS_DIR, now = Date.now }) {
   const fixed = !listBoards;
   const sessions = new Map();
   const tools = withBoard(TOOLS);
@@ -752,7 +762,7 @@ export function createMcpServer({ api, board = '', listBoards, run = '', docsDir
   function session(name) {
     let s = sessions.get(name);
     if (!s) {
-      s = createBoardSession({ api: (m, p, b) => api(m, p, b, name), run: fixed ? run : '', docsDir });
+      s = createBoardSession({ api: (m, p, b) => api(m, p, b, name), run: fixed ? run : '', docsDir, now });
       sessions.set(name, s);
     }
     return s;
@@ -912,6 +922,7 @@ export function createMcpServer({ api, board = '', listBoards, run = '', docsDir
             delete args.board;
             text = await session(b).handlers[name](args);
           }
+          for (const sess of sessions.values()) await sess.touch();
           return { content: [{ type: 'text', text }] };
         } catch (err) {
           // Board errors go back to the model as a tool result it can read and act on.
@@ -1162,9 +1173,9 @@ function trashText(trash) {
 
 function runText(run) {
   if (!run) return '# Your run\n\nNo run yet. Call board_start_run with your role to start one and get your digest.';
-  if (run.finished) return `# Your run\n\nRun ${run.id} (${run.role}) is finished. Start another with board_start_run only if you are doing a new run.`;
+  if (run.finished) return `# Your run\n\nRun ${run.id} (${run.role}) has its summary. Start another with board_start_run only if you are doing a new run.`;
   const role = run.role || '(started elsewhere; role unknown here)';
-  return [`# Your run`, '', `- id: ${run.id}`, `- role: ${role}`, run.agent ? `- name: ${run.agent}` : '', run.startedAt ? `- started: ${run.startedAt}` : '', '', 'Finish with board_finish_run when you are done.']
+  return [`# Your run`, '', `- id: ${run.id}`, `- role: ${role}`, run.agent ? `- name: ${run.agent}` : '', run.startedAt ? `- started: ${run.startedAt}` : '', '', 'Nothing needs closing. If you like, leave a one-line summary with board_finish_run when you are done.']
     .filter((l, i, a) => l !== '' || a[i - 1] !== '')
     .join('\n');
 }
@@ -1175,7 +1186,7 @@ function runsText(st) {
     '# Latest run of each role (and each named agent)',
     '',
     ...st.runs.map(
-      (r) => `- **${r.role}**${r.agent ? ` (${r.agent})` : ''} ${r.id}, started ${r.startedAt}${r.finishedAt ? `, finished ${r.finishedAt}${r.summary ? `: ${r.summary}` : ''}` : ', still open'}`,
+      (r) => `- **${r.role}**${r.agent ? ` (${r.agent})` : ''} ${r.id}, started ${r.startedAt}, last active ${r.lastAt || r.startedAt}${r.summary ? `: ${r.summary}` : ''}`,
     ),
   ].join('\n');
 }

@@ -32,7 +32,7 @@ Usage:
   board post --thread <id> "text" Reply in a thread. Add --resolve to close it.
   board doc <path> [file|-]       Write a markdown doc to the library, like
                                   design/gate.md. Reads stdin if no file.
-  board finish [--summary "text"] Finish the run and post its receipt.
+  board finish [--summary "text"] Optional: leave a one-line summary for the feed.
 
 Work memory:
   board work <path> [--title t]   Say what this run works on, like lantern/rc-4.2/LAN-212,

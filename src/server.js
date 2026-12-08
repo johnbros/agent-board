@@ -207,6 +207,12 @@ export function createBoardServer({ store, publicUrl = '', callbackFetch = fetch
       ctx.agent = String(b.name ?? '').trim().slice(0, 40);
       return reply(201, store.startRun(project, role, { agent: b.name, source: ctx.labels?.source || '' }));
     }
+    // A tool call that wrote nothing: the run is still active. The MCP server sends this at most once a minute.
+    if ((x = rest.match(/^\/runs\/([^/]+)\/seen$/)) && method === 'POST') {
+      const id = decodeURIComponent(x[1]);
+      acting(ctx, project, { run: id });
+      return ok({ run: store.seenRun(project, id) });
+    }
     if ((x = rest.match(/^\/runs\/([^/]+)\/finish$/)) && method === 'POST') {
       const id = decodeURIComponent(x[1]);
       acting(ctx, project, { run: id });

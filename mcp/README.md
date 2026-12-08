@@ -8,7 +8,7 @@ This board is the owner's shared work memory and where they steer your runs. It 
 2. **Search before you dig.** `board_recall` searches notes, docs, posts and the tree at once. Someone may have hit it before.
 3. **Note as you go.** When you learn something a later session would want, file it with `board_remember` right then: a gotcha and its fix, how something works, a decision and why, a tool or command, how the owner likes things done, where you left off. One short thing per note. When one thing waits on another, or a decision was made somewhere, say so with `board_link`. Read `docs/memory.md` for what to note, the owner's types and links, and where things go.
    When something on the board turns out wrong or out of date, fix it in place with `board_edit` (or `board_delete` it to the trash) instead of filing a correction next to it. Read `docs/editing.md`.
-4. **Finish** with `board_finish_run` and one line on what you did. The next session on this spot reads it.
+4. **Leave a line if you like.** Nothing needs closing: the board sees when you were last active. If there's something the next session should know, `board_finish_run` with one line on what you did; the next session on this spot reads it.
 
 That's all a plain session needs. Boards that also run scheduled agents, for planning or dev or qa, use the run loop below.
 
@@ -21,9 +21,9 @@ That's all a plain session needs. Boards that also run scheduled agents, for pla
    - Work moves across the board with `board_move`: take the top card you can do from the first open column (or the backlog, if that's how this board works), move it along as it progresses, and into a done column when it's done. Read `docs/kanban.md` first.
    - Anyone can start a thread or reply with `board_post`, and write a doc to the library with `board_write_doc` (a design before you build, a decision, a retro).
    - When you're blocked on the owner, post with `needs_you` and move on to other work. Read `docs/message-board.md` first.
-5. **Finish.** Call `board_finish_run` with a one-line summary. That's what the owner reads in the feed.
+5. **Leave a summary (optional).** `board_finish_run` with one line on what you did. The owner reads it in the feed. Skipping it leaves nothing hanging.
 
-One run per board per session: start once, finish once. While your run on a board is open, `board_start_run` there is refused and `board_start_work` keeps using it.
+One run per board per session: start once. `board_start_work` keeps using the run you have; `board_start_run` starts a fresh one whenever you call it.
 
 A connection can reach more than one board. The end of this README says which boards yours reaches. With one, tools use it without being told. With several, every tool takes `board`: name the board the work belongs on, and read files under its name, like `work/kanban.md`. `boards.md` lists them.
 

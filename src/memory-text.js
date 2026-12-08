@@ -21,7 +21,7 @@ export function workContextText(ctx, { owner = 'the owner', via = 'mcp' } = {}) 
   if (ctx.lasting.length) lines.push(`## Lasting notes on ${w.name} and above`, ...ctx.lasting.map(note), '');
   if (ctx.working.length) lines.push(`## Where ${w.name} stands (working notes, newest first)`, ...ctx.working.map(note), '');
   if (ctx.sessions.length) {
-    lines.push('## Earlier sessions on it', ...ctx.sessions.map((s) => `- ${s.startedAt.slice(0, 16).replace('T', ' ')} ${s.by}: ${s.summary ? oneLine(s.summary) : s.finishedAt ? '(no summary)' : '(still open)'}`), '');
+    lines.push('## Earlier sessions on it', ...ctx.sessions.map((s) => `- ${s.startedAt.slice(0, 16).replace('T', ' ')} ${s.by}: ${s.summary ? oneLine(s.summary) : `(no summary; last active ${(s.lastAt || s.startedAt).slice(0, 16).replace('T', ' ')})`}`), '');
   }
   if (ctx.children.length) {
     lines.push(`## Under ${w.name}`, ...ctx.children.map((c) => `- ${c.path}${c.title !== c.name ? `: ${oneLine(c.title)}` : ''} (${c.status}${c.recordOnly ? ', record only' : ''})`), '');
@@ -92,7 +92,7 @@ export function nodeText(n) {
   if (lasting.length) lines.push('## Lasting notes', ...lasting.flatMap((x) => noteLines(x, { where: false })), '');
   if (working.length) lines.push('## Working notes', ...working.flatMap((x) => noteLines(x, { where: false })), '');
   if (n.moves?.length) lines.push('## Moves on the board', ...n.moves.slice(-10).map((m) => `- ${m.at.slice(0, 16).replace('T', ' ')} ${oneLine(m.text)}`), '');
-  if (n.sessions.length) lines.push('## Sessions on it', ...n.sessions.map((s) => `- ${s.startedAt.slice(0, 16).replace('T', ' ')} ${s.by}: ${s.summary ? oneLine(s.summary) : s.finishedAt ? '(no summary)' : '(still open)'}`), '');
+  if (n.sessions.length) lines.push('## Sessions on it', ...n.sessions.map((s) => `- ${s.startedAt.slice(0, 16).replace('T', ' ')} ${s.by}: ${s.summary ? oneLine(s.summary) : `(no summary; last active ${(s.lastAt || s.startedAt).slice(0, 16).replace('T', ' ')})`}`), '');
   if (!n.notes.length && !n.sessions.length) lines.push('Nothing noted here yet.', '');
   lines.push('To work on it, call board_start_work with this path. It gives the notes from the tiers above too.');
   return lines.join('\n');

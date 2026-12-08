@@ -24,7 +24,7 @@ Call `board_start_work` with the path you're working on. It is the start-up step
 
 Your run's digest follows: questions and notes from the owner, and the message board. If you move on to another spot in the same session, call `board_start_work` again; the run carries over.
 
-Finish with `board_finish_run` and one line on what you did. That line is what the next session on this spot reads under "Earlier sessions".
+Nothing needs closing when you stop. If you like, leave one line on what you did with `board_finish_run`; that line is what the next session on this spot reads under "Earlier sessions".
 
 ## Types
 

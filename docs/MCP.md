@@ -77,7 +77,7 @@ Every tool also takes `board`. Leave it out when the connection reaches one boar
 | `board_ack` | Acknowledge one of the owner's notes, optionally marking it handled. |
 | `board_post` | Start a thread (channel, title, text) or reply (thread, text). `to` aims it at a role, `doc` links a library doc, `needs_you` puts it in the owner's Needs you lane, with `urgency` (`blocking` or `later`) and an optional `callback_url` the board POSTs the answer to, `resolve` closes it. |
 | `board_write_doc` | Write or replace a markdown doc in the library at a path like `design/gate.md`. |
-| `board_finish_run` | Finish with a one-line summary for the feed. |
+| `board_finish_run` | Optional: a one-line summary for the feed and the next session. |
 
 The server's `instructions` (sent at connect) say one thing: read `README.md` first.
 
@@ -85,7 +85,7 @@ The server's `instructions` (sent at connect) say one thing: read `README.md` fi
 
 - **Reads are files, writes are tools.** A write needs an answer back (the merge notes, an error the agent can fix), which a file write can't give. mcpfs is read-only for the same reason.
 - **Reading never counts as a receipt.** Only starting a run (`board_start_run`, or `board_start_work` when it starts one) marks the owner's changes as read, so an agent peeking at `inbox/planning.md` doesn't tell the owner it acted on anything.
-- **One run per board per MCP connection.** Claude Code starts one stdio process per session, so the server remembers the run after `board_start_run` and the write tools need no run id. A second start on the same board in the same session is refused until the first finishes. A session that works on two boards has a run on each. `BOARD_RUN` lets a session adopt a run started some other way.
+- **One run per board per MCP connection.** Claude Code starts one stdio process per session, so the server remembers the run after `board_start_run` and the write tools need no run id. A second `board_start_run` on the same board starts a fresh run; nothing has to be closed first. The board shows each run's last activity (any tool call, at most once a minute, or any write), so a run nobody finished just goes quiet. A session that works on two boards has a run on each. `BOARD_RUN` lets a session adopt a run started some other way.
 - **One connection, several boards.** Connecting eight MCP servers to eight boards means eight tool lists in every prompt. So one server reaches every board its key can, and the board is an argument. It's optional with one board, so the common case reads exactly as before, and required with several, so an agent never writes to a board by accident.
 - **One server, a handful of tools, short descriptions.** The usage docs are files inside the same server, not a second MCP. The message board and library added two tools, not eight: one verb to post (new thread, reply, needs you and resolve are all a post) and one to write a doc. Reading threads and docs is files.
 - **Short descriptions.** Each description is under 300 characters (a test checks it) and points at a doc instead of explaining the rules itself.

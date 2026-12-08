@@ -520,7 +520,7 @@ export const memoryMethods = {
          WHERE nr.node_id = ? ORDER BY nr.at DESC LIMIT ?`,
       )
       .all(nodeId, limit)
-      .map((r) => ({ run: r.id, by: runLabel(r), startedAt: r.started_at, finishedAt: r.finished_at, summary: r.summary }));
+      .map((r) => ({ run: r.id, by: runLabel(r), startedAt: r.started_at, finishedAt: r.finished_at, lastAt: r.last_at || r.finished_at || r.started_at, summary: r.summary }));
   },
 
   // ---- notes ---------------------------------------------------------------
