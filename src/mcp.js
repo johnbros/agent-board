@@ -645,7 +645,7 @@ function createBoardSession({ api, run = '', docsDir = DOCS_DIR, now = Date.now 
       if (name !== undefined && typeof name !== 'string') throw new ToolError('name must be a string');
       const out = await api('POST', '/runs', { role, ...(name ? { name } : {}) });
       current = { id: out.run.id, role: out.run.role, agent: out.run.agent || '', startedAt: out.run.startedAt };
-        lastSeen = now(); // starting already marked it active
+      lastSeen = now(); // starting already marked it active
       return digestText({ ...out, owner: out.owner || 'the owner', role: out.run.role, via: 'mcp' });
     },
     async board_move({ path, to, before, after, position, title, note }) {

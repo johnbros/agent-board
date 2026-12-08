@@ -69,7 +69,7 @@ test('CLI round trip: start, move, owner move, receipt, history', async () => {
     assert.equal(JSON.parse(out.stdout).card.path, 'app/a');
     // Two roles open: finish needs to be told which one.
     await board('start', 'dev');
-    await assert.rejects(board('finish'), /more than one role are open/);
+    await assert.rejects(board('finish'), /More than one run is open/);
     out = await board('finish', '--role', 'dev');
     assert.match(out.stdout, /Finished dev/);
     out = await board('finish');
